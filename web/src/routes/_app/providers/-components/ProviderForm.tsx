@@ -38,6 +38,7 @@ const KIND_HINTS: Record<Provider["kind"], string> = {
   "openai-compatible": "Any server that speaks the OpenAI API.",
   "typesafe-compatible": "An endpoint that returns typed decisions.",
   soniox: "Transcribes audio to text.",
+  surplus: "Routes through Surplus Intelligence with an optional discount floor.",
 };
 
 // A selectable tile: the whole box is the radio, the accent border marks the choice.

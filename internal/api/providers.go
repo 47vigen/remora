@@ -9,6 +9,7 @@ import (
 
 	"github.com/47vigen/remora/internal/alias"
 	"github.com/47vigen/remora/internal/api/gen"
+	"github.com/47vigen/remora/internal/store"
 )
 
 // providerNamePattern: provider names prefix "<provider>/<model>" refs, so they are lower-case slugs.
@@ -126,6 +127,14 @@ func toGenProvider(p Provider, h providerHealth) gen.Provider {
 	if p.BaseURL != "" {
 		out.BaseUrl = &p.BaseURL
 	}
+	if p.Kind == string(store.KindSurplus) {
+		if p.MinDiscount != nil && *p.MinDiscount != 0 {
+			v := *p.MinDiscount
+			out.MinDiscount = &v
+		}
+		z := p.ZDR
+		out.Zdr = &z
+	}
 	return out
 }
 
@@ -147,19 +156,39 @@ func fromGenProvider(b *gen.Provider, create bool) (Provider, error) {
 		return Provider{}, badRequest("name must be 1 to 63 lower-case letters, digits or '-', starting with a letter or digit")
 	}
 	if !b.Kind.Valid() {
-		return Provider{}, badRequest(fmt.Sprintf("kind must be one of builtin, openai-compatible, typesafe-compatible, soniox; got %q", b.Kind))
+		return Provider{}, badRequest(fmt.Sprintf("kind must be one of builtin, openai-compatible, typesafe-compatible, soniox, surplus; got %q", b.Kind))
 	}
 	p := Provider{
 		Name: b.Name, Kind: string(b.Kind), Type: deref(b.Type), BaseURL: deref(b.BaseUrl),
 		AllowPrivateNetwork: deref(b.AllowPrivateNetwork),
 	}
 	switch {
-	case b.Kind == gen.Builtin && p.Type == "":
+	case b.Kind == gen.ProviderKindBuiltin && p.Type == "":
 		return Provider{}, badRequest("a builtin provider needs a type")
-	case b.Kind != gen.Builtin && p.Type != "":
+	case b.Kind != gen.ProviderKindBuiltin && p.Type != "":
 		return Provider{}, badRequest("type is only for builtin providers")
-	case (b.Kind == gen.OpenaiCompatible || b.Kind == gen.TypesafeCompatible) && p.BaseURL == "":
+	case (b.Kind == gen.ProviderKindOpenaiCompatible || b.Kind == gen.ProviderKindTypesafeCompatible) && p.BaseURL == "":
 		return Provider{}, badRequest(fmt.Sprintf("a %s provider needs a base_url", b.Kind))
+	case b.Kind == gen.ProviderKindSurplus && p.BaseURL != "":
+		return Provider{}, badRequest("a surplus provider takes no base_url; its address is fixed")
+	}
+	if b.MinDiscount != nil {
+		if b.Kind != gen.ProviderKindSurplus {
+			return Provider{}, badRequest("min_discount is only for surplus providers")
+		}
+		if *b.MinDiscount < 0 || *b.MinDiscount > 100 {
+			return Provider{}, badRequest("min_discount must be between 0 and 100")
+		}
+		if *b.MinDiscount > 0 {
+			v := *b.MinDiscount
+			p.MinDiscount = &v
+		}
+	}
+	if deref(b.Zdr) {
+		if b.Kind != gen.ProviderKindSurplus {
+			return Provider{}, badRequest("zdr is only for surplus providers")
+		}
+		p.ZDR = true
 	}
 	seen := map[string]bool{}
 	for _, k := range deref(b.Keys) {

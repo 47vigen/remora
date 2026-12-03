@@ -299,3 +299,88 @@ func TestGetProviderModels(t *testing.T) {
 		})
 	}
 }
+
+func TestFromGenProviderSurplus(t *testing.T) {
+	env := newTestEnv(t)
+
+	// Create valid surplus provider with min_discount and zdr.
+	code, body := env.do(t, env.client, http.MethodPost, "/api/providers",
+		`{"name":"sp","kind":"surplus","min_discount":30,"zdr":true,"keys":[{"name":"main","value":"sk-test-1"}]}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create surplus = %d %s", code, body)
+	}
+	var got struct {
+		Name        string `json:"name"`
+		Kind        string `json:"kind"`
+		MinDiscount *int   `json:"min_discount"`
+		ZDR         *bool  `json:"zdr"`
+	}
+	decode(t, body, &got)
+	if got.Kind != "surplus" || got.MinDiscount == nil || *got.MinDiscount != 30 || got.ZDR == nil || !*got.ZDR {
+		t.Fatalf("created surplus = %+v", got)
+	}
+
+	// min_discount 0 stored/returned as nil (omitted).
+	code, body = env.do(t, env.client, http.MethodPost, "/api/providers",
+		`{"name":"sp-zero","kind":"surplus","min_discount":0,"keys":[{"name":"main","value":"sk-test-2"}]}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create surplus zero = %d %s", code, body)
+	}
+	got = struct {
+		Name        string `json:"name"`
+		Kind        string `json:"kind"`
+		MinDiscount *int   `json:"min_discount"`
+		ZDR         *bool  `json:"zdr"`
+	}{}
+	decode(t, body, &got)
+	if got.MinDiscount != nil || got.ZDR == nil || *got.ZDR {
+		t.Fatalf("created surplus zero = %+v, want min_discount nil and zdr false", got)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantMsg string
+	}{
+		{
+			"surplus with base_url",
+			`{"name":"bad1","kind":"surplus","base_url":"https://example.invalid/v1","keys":[{"name":"main","value":"k"}]}`,
+			"a surplus provider takes no base_url; its address is fixed",
+		},
+		{
+			"surplus with type",
+			`{"name":"bad2","kind":"surplus","type":"openai","keys":[{"name":"main","value":"k"}]}`,
+			"type is only for builtin providers",
+		},
+		{
+			"min_discount 101",
+			`{"name":"bad3","kind":"surplus","min_discount":101,"keys":[{"name":"main","value":"k"}]}`,
+			"min_discount",
+		},
+		{
+			"min_discount -1",
+			`{"name":"bad4","kind":"surplus","min_discount":-1,"keys":[{"name":"main","value":"k"}]}`,
+			"min_discount",
+		},
+		{
+			"min_discount on openai-compatible",
+			`{"name":"bad5","kind":"openai-compatible","base_url":"http://example.invalid/v1","min_discount":10,"keys":[{"name":"main","value":"k"}]}`,
+			"min_discount is only for surplus providers",
+		},
+		{
+			"zdr on builtin",
+			`{"name":"bad6","kind":"builtin","type":"openrouter","zdr":true,"keys":[{"name":"main","value":"k"}]}`,
+			"zdr is only for surplus providers",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, b := env.do(t, env.client, http.MethodPost, "/api/providers", tc.body)
+			if c != http.StatusBadRequest || errCode(t, b) != "invalid_request" {
+				t.Fatalf("status = %d %s, want 400 invalid_request", c, b)
+			}
+			if !strings.Contains(string(b), tc.wantMsg) {
+				t.Errorf("body = %s, want substring %q", b, tc.wantMsg)
+			}
+		})
+	}
+}

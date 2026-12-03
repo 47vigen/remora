@@ -100,6 +100,8 @@ store and is managed in the UI, through the management API, or with `remora.yaml
 | `REMORA_QUOTA_INTERVAL` | `15m` | How often each subscription account's quota is checked. At least `5m`; `0` turns background checks off, and the Refresh buttons still work. |
 | `REMORA_PRICES_URL` | `https://models.dev/api.json` | The model price catalogue URL. Set to an empty string to turn catalogue fetches off and keep any stored copy only. |
 | `REMORA_PRICES_INTERVAL` | `24h` | How often the model price catalogue is refreshed. At least `1h`. |
+| `REMORA_SURPLUS_INTERVAL` | `5m` | How often Surplus market prices and balances are refreshed. At least `5m`. |
+| `REMORA_TEST_SURPLUS_BASE_URL` | unset | Test-only override for the Surplus API base URL. |
 | `REMORA_LOG_CONTENT` | `false` | Keep request and response bodies in the request log. Off by default: the log keeps 7 days of metadata and errors only. |
 | `REMORA_PPROF_ADDR` | unset | A loopback `host:port`, such as `127.0.0.1:6060`, that serves Go profiling (`net/http/pprof`) on its own listener. Off when unset; any other host is refused. |
 

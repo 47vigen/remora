@@ -101,7 +101,10 @@ func loadProviders(ctx context.Context, tx *store.Tx) ([]Provider, map[string][]
 	}
 	out := make([]Provider, 0, len(ps))
 	for _, p := range ps {
-		v := Provider{Name: p.Name, Kind: string(p.Kind), Type: p.Type, BaseURL: p.BaseURL, AllowPrivateNetwork: p.AllowPrivateNetwork}
+		v := Provider{
+			Name: p.Name, Kind: string(p.Kind), Type: p.Type, BaseURL: p.BaseURL,
+			AllowPrivateNetwork: p.AllowPrivateNetwork, MinDiscount: p.MinDiscount, ZDR: p.ZDR,
+		}
 		for _, k := range byProvider[p.Name] {
 			v.Keys = append(v.Keys, ProviderKey{Name: k.Name, Value: k.Secret})
 		}
@@ -169,7 +172,7 @@ func (a providersAdapter) put(ctx context.Context, p Provider, create bool) (Pro
 		}
 		if err := tx.PutProvider(ctx, store.Provider{
 			Name: p.Name, Kind: store.ProviderKind(p.Kind), Type: p.Type, BaseURL: p.BaseURL,
-			AllowPrivateNetwork: p.AllowPrivateNetwork,
+			AllowPrivateNetwork: p.AllowPrivateNetwork, MinDiscount: p.MinDiscount, ZDR: p.ZDR,
 		}); err != nil {
 			return err
 		}

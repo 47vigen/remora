@@ -24,6 +24,7 @@ export const KIND_LABELS: Record<Provider["kind"], string> = {
   "openai-compatible": "OpenAI-compatible",
   "typesafe-compatible": "Decisions endpoint",
   soniox: "Speech-to-text",
+  surplus: "Surplus",
 };
 
 export const PROVIDER_STATUSES = ["ok", "degraded", "down", "unknown"] as const satisfies readonly Provider["status"][];
@@ -33,6 +34,7 @@ export function displayGroup(kind: Provider["kind"]): Exclude<DisplayGroup, "sub
   switch (kind) {
     case "builtin":
     case "openai-compatible":
+    case "surplus":
       return "api_key";
     case "typesafe-compatible":
       return "decisions";

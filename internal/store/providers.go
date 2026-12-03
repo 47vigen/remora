@@ -6,7 +6,7 @@ import (
 )
 
 // ProviderKind is how remora drives a provider: "builtin" (a provider the front door ships, named by Type),
-// "openai-compatible", "typesafe-compatible" (decision endpoints) or "soniox".
+// "openai-compatible", "typesafe-compatible" (decision endpoints), "soniox" or "surplus".
 type ProviderKind string
 
 // Provider kinds.
@@ -15,6 +15,7 @@ const (
 	KindOpenAICompatible   ProviderKind = "openai-compatible"
 	KindTypeSafeCompatible ProviderKind = "typesafe-compatible"
 	KindSoniox             ProviderKind = "soniox"
+	KindSurplus            ProviderKind = "surplus"
 )
 
 // Provider is an upstream remora routes to.
@@ -24,6 +25,8 @@ type Provider struct {
 	Type                string // builtin only: the front door's provider, e.g. "openrouter"
 	BaseURL             string
 	AllowPrivateNetwork bool
+	MinDiscount         *int // surplus only: 1..100; nil (or 0) means no floor
+	ZDR                 bool // surplus only: route via zero-data-retention endpoints
 }
 
 // ProviderKey is one credential of a provider. Secret is in clear in memory only; at rest it is sealed.
@@ -37,7 +40,7 @@ func providerKeyAAD(id string) string { return "provider_key:" + id }
 // Providers lists the providers by name.
 func (tx *Tx) Providers(ctx context.Context) ([]Provider, error) {
 	rows, err := tx.tx.QueryContext(ctx,
-		"SELECT name, kind, type, base_url, allow_private_network FROM providers ORDER BY name")
+		"SELECT name, kind, type, base_url, allow_private_network, min_discount, zdr FROM providers ORDER BY name")
 	if err != nil {
 		return nil, fmt.Errorf("store: providers: %w", err)
 	}
@@ -45,7 +48,7 @@ func (tx *Tx) Providers(ctx context.Context) ([]Provider, error) {
 	var out []Provider
 	for rows.Next() {
 		var p Provider
-		if err := rows.Scan(&p.Name, &p.Kind, &p.Type, &p.BaseURL, &p.AllowPrivateNetwork); err != nil {
+		if err := rows.Scan(&p.Name, &p.Kind, &p.Type, &p.BaseURL, &p.AllowPrivateNetwork, &p.MinDiscount, &p.ZDR); err != nil {
 			return nil, fmt.Errorf("store: providers: %w", err)
 		}
 		out = append(out, p)
@@ -58,15 +61,22 @@ func (tx *Tx) Providers(ctx context.Context) ([]Provider, error) {
 
 // PutProvider creates or replaces the provider p.Name. Its keys are kept.
 func (tx *Tx) PutProvider(ctx context.Context, p Provider) error {
+	var minDiscount *int
+	if p.MinDiscount != nil && *p.MinDiscount != 0 {
+		v := *p.MinDiscount
+		minDiscount = &v
+	}
 	_, err := tx.tx.ExecContext(ctx, `
-INSERT INTO providers (name, kind, type, base_url, allow_private_network) VALUES (?, ?, ?, ?, ?)
+INSERT INTO providers (name, kind, type, base_url, allow_private_network, min_discount, zdr) VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (name) DO UPDATE SET
   kind = excluded.kind,
   type = excluded.type,
   base_url = excluded.base_url,
   allow_private_network = excluded.allow_private_network,
+  min_discount = excluded.min_discount,
+  zdr = excluded.zdr,
   updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
-		p.Name, string(p.Kind), p.Type, p.BaseURL, boolInt(p.AllowPrivateNetwork))
+		p.Name, string(p.Kind), p.Type, p.BaseURL, boolInt(p.AllowPrivateNetwork), minDiscount, boolInt(p.ZDR))
 	if err != nil {
 		return fmt.Errorf("store: put provider %q: %w", p.Name, mapErr(err))
 	}

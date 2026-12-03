@@ -33,11 +33,13 @@ type File struct {
 // FileProvider is an upstream provider and its keys.
 type FileProvider struct {
 	Name                string          `yaml:"name"`
-	Kind                string          `yaml:"kind"`           // builtin | openai-compatible | typesafe-compatible | soniox
+	Kind                string          `yaml:"kind"`           // builtin | openai-compatible | typesafe-compatible | soniox | surplus
 	Type                string          `yaml:"type,omitempty"` // builtin only, e.g. openrouter
 	BaseURL             string          `yaml:"base_url,omitempty"`
 	AllowPrivateNetwork bool            `yaml:"allow_private_network,omitempty"`
-	Billing             string          `yaml:"billing,omitempty"` // metered | free; omitted = default
+	MinDiscount         *int            `yaml:"min_discount,omitempty"`
+	ZDR                 bool            `yaml:"zdr,omitempty"`
+	Billing             string          `yaml:"billing,omitempty"` // metered | free | surplus; omitted = default
 	Keys                []FileSecretKey `yaml:"keys"`
 }
 
@@ -81,7 +83,7 @@ type FileKey struct {
 }
 
 // Provider kinds a file may name.
-var providerKinds = []string{"builtin", "openai-compatible", "typesafe-compatible", "soniox"}
+var providerKinds = []string{"builtin", "openai-compatible", "typesafe-compatible", "soniox", "surplus"}
 
 // Alias kinds a file may name.
 var aliasKinds = []alias.Kind{alias.KindChat, alias.KindEmbeddings, alias.KindTranscription, alias.KindDecisions}
@@ -135,6 +137,7 @@ func (f File) Validate() error {
 	}
 
 	providers := map[string]bool{}
+	providerKindsMap := map[string]string{}
 	providerBilling := map[string]bool{}
 	for i, p := range f.Providers {
 		at := fmt.Sprintf("providers[%d]", i)
@@ -145,6 +148,7 @@ func (f File) Validate() error {
 			fail("%s.name: %q is listed twice", at, p.Name)
 		}
 		providers[p.Name] = true
+		providerKindsMap[p.Name] = p.Kind
 		switch {
 		case !slices.Contains(providerKinds, p.Kind):
 			fail("%s.kind: %q is not one of %s", at, p.Kind, strings.Join(providerKinds, ", "))
@@ -152,9 +156,25 @@ func (f File) Validate() error {
 			fail("%s.type: required for kind builtin", at)
 		case p.Kind != "builtin" && p.Type != "":
 			fail("%s.type: only kind builtin takes a type", at)
+		case p.Kind == "surplus" && p.BaseURL != "":
+			fail("%s.base_url: a surplus provider takes no base_url; its address is fixed", at)
+		}
+		if p.MinDiscount != nil {
+			if p.Kind != "surplus" {
+				fail("%s.min_discount: min_discount is only for surplus providers", at)
+			} else if *p.MinDiscount < 0 || *p.MinDiscount > 100 {
+				fail("%s.min_discount: must be between 0 and 100", at)
+			}
+		}
+		if p.ZDR && p.Kind != "surplus" {
+			fail("%s.zdr: zdr is only for surplus providers", at)
 		}
 		if p.Billing != "" {
-			if p.Billing != "metered" && p.Billing != "free" {
+			if p.Billing == "surplus" {
+				if p.Kind != "surplus" {
+					fail("%s.billing: %q is not one of metered, free", at, p.Billing)
+				}
+			} else if p.Billing != "metered" && p.Billing != "free" {
 				fail("%s.billing: %q is not one of metered, free", at, p.Billing)
 			}
 			if p.Name != "" {
@@ -228,6 +248,10 @@ func (f File) Validate() error {
 		seenBilling[b.Provider] = true
 		switch b.Mode {
 		case "metered", "subscription", "free":
+		case "surplus":
+			if providerKindsMap[b.Provider] != "surplus" {
+				fail("%s.mode: mode must be one of metered, subscription, free; got %q", at, b.Mode)
+			}
 		default:
 			fail("%s.mode: mode must be one of metered, subscription, free; got %q", at, b.Mode)
 		}

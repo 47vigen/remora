@@ -13,8 +13,8 @@ func TestMigration0014(t *testing.T) {
 	s := openTemp(t)
 
 	v, err := userVersion(ctx, s.DB())
-	if err != nil || v != 14 {
-		t.Fatalf("user_version = (%d, %v), want 14", v, err)
+	if err != nil || v < 14 {
+		t.Fatalf("user_version = (%d, %v), want >= 14", v, err)
 	}
 
 	if _, err := s.DB().ExecContext(ctx,

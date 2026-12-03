@@ -49,7 +49,7 @@ export type Session = {
     via: 'session' | 'token';
 };
 
-export type ProviderKind = 'builtin' | 'openai-compatible' | 'typesafe-compatible' | 'soniox';
+export type ProviderKind = 'builtin' | 'openai-compatible' | 'typesafe-compatible' | 'soniox' | 'surplus';
 
 export type ProviderStatus = 'ok' | 'degraded' | 'down' | 'unknown';
 
@@ -66,6 +66,14 @@ export type Provider = {
     type?: string;
     base_url?: string;
     allow_private_network?: boolean;
+    /**
+     * Only for `surplus`; minimum discount percent (0–100, 0 or omitted means no floor).
+     */
+    min_discount?: number | null;
+    /**
+     * Only for `surplus`; route through zero-data-retention endpoints.
+     */
+    zdr?: boolean;
     readonly key_count: number;
     /**
      * `down` when the last test failed or every model of the provider is cooling, `degraded` when some are
@@ -698,6 +706,14 @@ export type ProviderWritable = {
     type?: string;
     base_url?: string;
     allow_private_network?: boolean;
+    /**
+     * Only for `surplus`; minimum discount percent (0–100, 0 or omitted means no floor).
+     */
+    min_discount?: number | null;
+    /**
+     * Only for `surplus`; route through zero-data-retention endpoints.
+     */
+    zdr?: boolean;
     keys?: Array<ProviderKeyWritable>;
 };
 

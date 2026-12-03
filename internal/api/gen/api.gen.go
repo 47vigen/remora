@@ -107,22 +107,22 @@ func (e AuditEntryPrincipal) Valid() bool {
 
 // Defines values for BillingMode.
 const (
-	Free         BillingMode = "free"
-	Metered      BillingMode = "metered"
-	Subscription BillingMode = "subscription"
-	Surplus      BillingMode = "surplus"
+	BillingModeFree         BillingMode = "free"
+	BillingModeMetered      BillingMode = "metered"
+	BillingModeSubscription BillingMode = "subscription"
+	BillingModeSurplus      BillingMode = "surplus"
 )
 
 // Valid indicates whether the value is a known member of the BillingMode enum.
 func (e BillingMode) Valid() bool {
 	switch e {
-	case Free:
+	case BillingModeFree:
 		return true
-	case Metered:
+	case BillingModeMetered:
 		return true
-	case Subscription:
+	case BillingModeSubscription:
 		return true
-	case Surplus:
+	case BillingModeSurplus:
 		return true
 	default:
 		return false
@@ -287,22 +287,25 @@ func (e LogEntryStatus) Valid() bool {
 
 // Defines values for ProviderKind.
 const (
-	Builtin            ProviderKind = "builtin"
-	OpenaiCompatible   ProviderKind = "openai-compatible"
-	Soniox             ProviderKind = "soniox"
-	TypesafeCompatible ProviderKind = "typesafe-compatible"
+	ProviderKindBuiltin            ProviderKind = "builtin"
+	ProviderKindOpenaiCompatible   ProviderKind = "openai-compatible"
+	ProviderKindSoniox             ProviderKind = "soniox"
+	ProviderKindSurplus            ProviderKind = "surplus"
+	ProviderKindTypesafeCompatible ProviderKind = "typesafe-compatible"
 )
 
 // Valid indicates whether the value is a known member of the ProviderKind enum.
 func (e ProviderKind) Valid() bool {
 	switch e {
-	case Builtin:
+	case ProviderKindBuiltin:
 		return true
-	case OpenaiCompatible:
+	case ProviderKindOpenaiCompatible:
 		return true
-	case Soniox:
+	case ProviderKindSoniox:
 		return true
-	case TypesafeCompatible:
+	case ProviderKindSurplus:
+		return true
+	case ProviderKindTypesafeCompatible:
 		return true
 	default:
 		return false
@@ -977,7 +980,10 @@ type Provider struct {
 	KeyCount            *int           `json:"key_count,omitempty"`
 	Keys                *[]ProviderKey `json:"keys,omitempty"`
 	Kind                ProviderKind   `json:"kind"`
-	Name                string         `json:"name"`
+
+	// MinDiscount Only for `surplus`; minimum discount percent (0–100, 0 or omitted means no floor).
+	MinDiscount *int   `json:"min_discount"`
+	Name        string `json:"name"`
 
 	// Status `down` when the last test failed or every model of the provider is cooling, `degraded` when some are
 	// cooling, `unknown` before the first test.
@@ -985,6 +991,9 @@ type Provider struct {
 
 	// Type Only for `builtin`; the front door's provider, e.g. `openrouter`.
 	Type *string `json:"type,omitempty"`
+
+	// Zdr Only for `surplus`; route through zero-data-retention endpoints.
+	Zdr *bool `json:"zdr,omitempty"`
 }
 
 // ProviderKey defines model for ProviderKey.

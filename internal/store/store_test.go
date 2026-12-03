@@ -35,8 +35,8 @@ func TestMigrationsApplyWithGap(t *testing.T) {
 	ctx := context.Background()
 	s := openTemp(t)
 
-	if got := latestMigration(t); got != 14 {
-		t.Fatalf("latestMigration = %d, want 14", got)
+	if got := latestMigration(t); got != 15 {
+		t.Fatalf("latestMigration = %d, want 15", got)
 	}
 	checkNumberedSchema(t, s, latestMigration(t))
 
@@ -437,5 +437,210 @@ func TestStoreConcurrentReadsAndWrite(t *testing.T) {
 	got, err := s.Aliases(ctx)
 	if err != nil || len(got) != 1 {
 		t.Fatalf("Aliases = %v, %v; want one alias", got, err)
+	}
+}
+
+func fsUpTo(t *testing.T, maxVersion int) fstest.MapFS {
+	t.Helper()
+	entries, err := fs.ReadDir(migrationFS, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := fstest.MapFS{}
+	for _, e := range entries {
+		var v int
+		if _, err := fmt.Sscanf(e.Name(), "%d_", &v); err != nil || v > maxVersion {
+			continue
+		}
+		b, err := migrationFS.ReadFile("migrations/" + e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		out["migrations/"+e.Name()] = &fstest.MapFile{Data: b}
+	}
+	return out
+}
+
+func TestOpenAppliesMigrations(t *testing.T) {
+	ctx := t.Context()
+	s := openTemp(t)
+	if got := latestMigration(t); got != 15 {
+		t.Fatalf("latestMigration = %d, want 15", got)
+	}
+	checkNumberedSchema(t, s, 15)
+	var count int
+	if err := s.DB().QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil {
+		t.Fatalf("schema_migrations count: %v", err)
+	}
+	entries, err := fs.ReadDir(migrationFS, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != len(entries) {
+		t.Fatalf("applied migrations = %d, want %d", count, len(entries))
+	}
+}
+
+func TestMigration0015KeepsKeys(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "remora.db")
+	sealer := mustSealer(t, bytes.Repeat([]byte{7}, 32))
+
+	s14, err := openWithMigrations(ctx, path, fsUpTo(t, 14))
+	if err != nil {
+		t.Fatalf("open at 0014: %v", err)
+	}
+	for _, name := range []string{"p1", "p2"} {
+		if _, err := s14.DB().ExecContext(ctx,
+			`INSERT INTO providers (name, kind, base_url) VALUES (?, 'openai-compatible', 'http://example.invalid/v1')`,
+			name); err != nil {
+			t.Fatalf("insert provider %s: %v", name, err)
+		}
+	}
+	type seededKey struct {
+		id, provider, name, secret string
+	}
+	seeded := []seededKey{
+		{"k1", "p1", "main", "sk-test-p1-main"},
+		{"k2", "p1", "backup", "sk-test-p1-backup"},
+		{"k3", "p2", "main", "sk-test-p2-main"},
+		{"k4", "p2", "backup", "sk-test-p2-backup"},
+	}
+	for _, k := range seeded {
+		sealed, err := sealer.Seal(k.secret, providerKeyAAD(k.id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s14.DB().ExecContext(ctx,
+			`INSERT INTO provider_keys (id, provider, name, secret, enabled) VALUES (?, ?, ?, ?, 1)`,
+			k.id, k.provider, k.name, sealed); err != nil {
+			t.Fatalf("insert key %s: %v", k.id, err)
+		}
+	}
+	var genBefore int64
+	if err := s14.DB().QueryRowContext(ctx, "SELECT generation FROM store_generation").Scan(&genBefore); err != nil {
+		t.Fatalf("generation before: %v", err)
+	}
+	if err := s14.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s15, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open (0015): %v", err)
+	}
+	t.Cleanup(func() { _ = s15.Close() })
+	s15.SetSealer(sealer)
+
+	var genAfter int64
+	if err := s15.DB().QueryRowContext(ctx, "SELECT generation FROM store_generation").Scan(&genAfter); err != nil {
+		t.Fatalf("generation after: %v", err)
+	}
+	if genAfter != genBefore {
+		t.Errorf("store_generation moved during 0015: %d -> %d", genBefore, genAfter)
+	}
+
+	if err := s15.Read(ctx, func(tx *Tx) error {
+		keys, err := tx.ProviderKeys(ctx)
+		if err != nil {
+			return err
+		}
+		if len(keys) != len(seeded) {
+			t.Fatalf("keys len = %d, want %d", len(keys), len(seeded))
+		}
+		byID := map[string]ProviderKey{}
+		for _, k := range keys {
+			byID[k.ID] = k
+		}
+		for _, want := range seeded {
+			got, ok := byID[want.id]
+			if !ok || got.Provider != want.provider || got.Name != want.name || got.Secret != want.secret || !got.Enabled {
+				t.Errorf("key %s = %+v, want %+v", want.id, got, want)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	floor := 30
+	if err := s15.Write(ctx, func(tx *Tx) error {
+		return tx.PutProvider(ctx, Provider{Name: "sp", Kind: KindSurplus, MinDiscount: &floor, ZDR: true})
+	}); err != nil {
+		t.Fatalf("insert surplus provider after 0015: %v", err)
+	}
+}
+
+func TestMigration0015ForeignKeysIntact(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "remora.db")
+	sealer := mustSealer(t, bytes.Repeat([]byte{8}, 32))
+
+	s14, err := openWithMigrations(ctx, path, fsUpTo(t, 14))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s14.DB().ExecContext(ctx,
+		`INSERT INTO providers (name, kind, base_url) VALUES ('p1', 'openai-compatible', 'http://example.invalid/v1')`); err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := sealer.Seal("sk-test-1", providerKeyAAD("k1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s14.DB().ExecContext(ctx,
+		`INSERT INTO provider_keys (id, provider, name, secret, enabled) VALUES ('k1', 'p1', 'main', ?, 1)`, sealed); err != nil {
+		t.Fatal(err)
+	}
+	if err := s14.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s15, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s15.Close() })
+	s15.SetSealer(sealer)
+
+	rows, err := s15.DB().QueryContext(ctx, "PRAGMA foreign_key_check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	if rows.Next() {
+		t.Fatal("PRAGMA foreign_key_check returned violations")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	var genBefore int64
+	if err := s15.DB().QueryRowContext(ctx, "SELECT generation FROM store_generation").Scan(&genBefore); err != nil {
+		t.Fatal(err)
+	}
+	if err := s15.Write(ctx, func(tx *Tx) error {
+		return tx.DeleteProvider(ctx, "p1")
+	}); err != nil {
+		t.Fatalf("DeleteProvider: %v", err)
+	}
+	if err := s15.Read(ctx, func(tx *Tx) error {
+		keys, err := tx.ProviderKeys(ctx)
+		if err != nil {
+			return err
+		}
+		if len(keys) != 0 {
+			t.Errorf("keys after provider delete = %+v, want empty (cascade)", keys)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var genAfter int64
+	if err := s15.DB().QueryRowContext(ctx, "SELECT generation FROM store_generation").Scan(&genAfter); err != nil {
+		t.Fatal(err)
+	}
+	if genAfter <= genBefore {
+		t.Errorf("generation triggers did not fire after 0015: %d -> %d", genBefore, genAfter)
 	}
 }

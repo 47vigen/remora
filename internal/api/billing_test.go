@@ -84,10 +84,10 @@ func TestGetBillingDefaults(t *testing.T) {
 	if len(byProvider) != len(cliproxyapi.Providers())+1 {
 		t.Fatalf("providers count = %d, want %d", len(byProvider), len(cliproxyapi.Providers())+1)
 	}
-	if c := byProvider["codex"]; c.Mode != gen.Subscription || !c.Default || c.MonthlyFeeUsd != nil {
+	if c := byProvider["codex"]; c.Mode != gen.BillingModeSubscription || !c.Default || c.MonthlyFeeUsd != nil {
 		t.Errorf("codex default = %+v", c)
 	}
-	if u := byProvider["up-a"]; u.Mode != gen.Metered || !u.Default || u.MonthlyFeeUsd != nil {
+	if u := byProvider["up-a"]; u.Mode != gen.BillingModeMetered || !u.Default || u.MonthlyFeeUsd != nil {
 		t.Errorf("up-a default = %+v", u)
 	}
 
@@ -107,7 +107,7 @@ func TestGetBillingDefaults(t *testing.T) {
 	decode(t, body, &got)
 	for _, it := range got.Items {
 		if it.Provider == "up-a" {
-			if it.Mode != gen.Free || it.Default || it.MonthlyFeeUsd != nil {
+			if it.Mode != gen.BillingModeFree || it.Default || it.MonthlyFeeUsd != nil {
 				t.Errorf("up-a free override = %+v", it)
 			}
 		}
@@ -318,5 +318,55 @@ func TestBillingAudited(t *testing.T) {
 		if page.Total != 1 || len(page.Items) != 1 || page.Items[0].OperationId != op {
 			t.Errorf("audit for %s = %+v", op, page)
 		}
+	}
+}
+
+func TestBillingSurplusProvider(t *testing.T) {
+	env, st, _ := newBillingTestEnv(t)
+	ctx := t.Context()
+
+	if _, err := env.providers.Create(ctx, Provider{Name: "sp", Kind: "surplus"}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := env.do(t, env.client, http.MethodGet, "/api/billing", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/billing = %d %s", code, body)
+	}
+	var got gen.BillingList
+	decode(t, body, &got)
+	var spItem *gen.BillingItem
+	for i := range got.Items {
+		if got.Items[i].Provider == "sp" {
+			spItem = &got.Items[i]
+		}
+	}
+	if spItem == nil || spItem.Mode != gen.BillingModeSurplus || !spItem.Default {
+		t.Fatalf("sp default billing = %+v, want mode=surplus default=true", spItem)
+	}
+
+	// Switch sp to free, then back to surplus (which drops the stored override).
+	code, body = env.do(t, env.client, http.MethodPut, "/api/billing", `{"items":[{"provider":"sp","mode":"free"}]}`)
+	if code != http.StatusOK {
+		t.Fatalf("PUT free = %d %s", code, body)
+	}
+	stored, err := st.Billings(ctx)
+	if err != nil || len(stored) != 1 || stored[0].Provider != "sp" || stored[0].Mode != "free" {
+		t.Fatalf("stored after free = %+v, %v", stored, err)
+	}
+
+	code, body = env.do(t, env.client, http.MethodPut, "/api/billing", `{"items":[{"provider":"sp","mode":"surplus"}]}`)
+	if code != http.StatusOK {
+		t.Fatalf("PUT surplus = %d %s", code, body)
+	}
+	stored, err = st.Billings(ctx)
+	if err != nil || len(stored) != 0 {
+		t.Fatalf("stored after reset to surplus = %+v, %v; want empty", stored, err)
+	}
+
+	// Non-surplus provider still refuses surplus mode.
+	code, body = env.do(t, env.client, http.MethodPut, "/api/billing", `{"items":[{"provider":"up-a","mode":"surplus"}]}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("PUT surplus on up-a = %d %s, want 400", code, body)
 	}
 }

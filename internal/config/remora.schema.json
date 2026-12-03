@@ -51,7 +51,7 @@
       "required": ["name", "kind"],
       "properties": {
         "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$" },
-        "kind": { "enum": ["builtin", "openai-compatible", "typesafe-compatible", "soniox"] },
+        "kind": { "enum": ["builtin", "openai-compatible", "typesafe-compatible", "soniox", "surplus"] },
         "type": {
           "description": "The front door's provider, such as openrouter. Only, and always, for kind builtin.",
           "type": "string",
@@ -59,9 +59,11 @@
         },
         "base_url": { "type": "string" },
         "allow_private_network": { "type": "boolean" },
+        "min_discount": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
+        "zdr": { "type": "boolean" },
         "billing": {
-          "description": "Billing mode for this provider: `metered` (default) or `free`. Use the top-level `billing` section for `subscription` and `monthly_fee_usd`.",
-          "enum": ["metered", "free"]
+          "description": "Billing mode for this provider: `metered`, `free`, or `surplus` (only for kind surplus).",
+          "enum": ["metered", "free", "surplus"]
         },
         "keys": {
           "description": "The provider's keys, matched by name within the provider.",
@@ -128,7 +130,7 @@
       "required": ["provider", "mode"],
       "properties": {
         "provider": { "type": "string", "minLength": 1 },
-        "mode": { "enum": ["metered", "subscription", "free"] },
+        "mode": { "enum": ["metered", "subscription", "free", "surplus"] },
         "monthly_fee_usd": { "type": ["number", "null"], "minimum": 0 }
       }
     },

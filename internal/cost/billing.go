@@ -17,8 +17,6 @@ const (
 	ModeSurplus      Mode = "surplus"
 )
 
-const kindSurplus store.ProviderKind = "surplus"
-
 type billingEntry struct {
 	mode Mode
 	fee  *float64
@@ -37,7 +35,7 @@ func defaultMode(provider string, st *state) Mode {
 	if _, ok := cliproxyapi.ProviderByName(provider); ok {
 		return ModeSubscription
 	}
-	if prov, ok := st.providers[provider]; ok && prov.Kind == kindSurplus {
+	if prov, ok := st.providers[provider]; ok && prov.Kind == store.KindSurplus {
 		return ModeSurplus
 	}
 	return ModeMetered

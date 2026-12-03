@@ -784,3 +784,94 @@ func TestExportBilling(t *testing.T) {
 		t.Errorf("round-trip plan = %+v, %v; want no changes", changes, err)
 	}
 }
+
+func TestPlanSurplusChange(t *testing.T) {
+	w := populated()
+	floor30 := 30
+	w.providers["sp"] = Provider{
+		Name: "sp", Kind: "surplus", MinDiscount: &floor30, ZDR: false,
+		Keys: []ProviderKey{{Name: "main", Value: "sk-sp"}},
+	}
+
+	doc, _ := exportDoc(t, w)
+	// Same min_discount -> no change.
+	if changes, err := w.service().Plan(context.Background(), doc, nil, true); err != nil || len(changes) != 0 {
+		t.Fatalf("same floor plan = %+v, %v; want empty", changes, err)
+	}
+
+	// min_discount 30 -> 40 is an update.
+	floor40 := 40
+	for i := range doc.Providers {
+		if doc.Providers[i].Name == "sp" {
+			doc.Providers[i].MinDiscount = &floor40
+		}
+	}
+	changes, err := w.service().Plan(context.Background(), doc, nil, true)
+	want := []Change{{Op: "update", Kind: "provider", Name: "sp", Fields: []string{"min_discount"}}}
+	if err != nil || !reflect.DeepEqual(changes, want) {
+		t.Fatalf("30->40 plan = %+v, %v; want %+v", changes, err, want)
+	}
+
+	// omitted vs 0 is no change.
+	w.providers["sp"] = Provider{
+		Name: "sp", Kind: "surplus", MinDiscount: nil, ZDR: false,
+		Keys: []ProviderKey{{Name: "main", Value: "sk-sp"}},
+	}
+	zero := 0
+	for i := range doc.Providers {
+		if doc.Providers[i].Name == "sp" {
+			doc.Providers[i].MinDiscount = &zero
+		}
+	}
+	if changes, err := w.service().Plan(context.Background(), doc, nil, true); err != nil || len(changes) != 0 {
+		t.Fatalf("nil vs 0 plan = %+v, %v; want no change", changes, err)
+	}
+
+	// zdr false -> true is an update.
+	for i := range doc.Providers {
+		if doc.Providers[i].Name == "sp" {
+			doc.Providers[i].MinDiscount = nil
+			doc.Providers[i].ZDR = true
+		}
+	}
+	changes, err = w.service().Plan(context.Background(), doc, nil, true)
+	wantZDR := []Change{{Op: "update", Kind: "provider", Name: "sp", Fields: []string{"zdr"}}}
+	if err != nil || !reflect.DeepEqual(changes, wantZDR) {
+		t.Fatalf("zdr plan = %+v, %v; want %+v", changes, err, wantZDR)
+	}
+}
+
+func TestExportSurplus(t *testing.T) {
+	w := populated()
+	floor30 := 30
+	w.providers["sp-floored"] = Provider{
+		Name: "sp-floored", Kind: "surplus", MinDiscount: &floor30, ZDR: true,
+		Keys: []ProviderKey{{Name: "main", Value: "sk-sp-1"}},
+	}
+	w.providers["sp-plain"] = Provider{
+		Name: "sp-plain", Kind: "surplus", MinDiscount: nil, ZDR: false,
+		Keys: []ProviderKey{{Name: "main", Value: "sk-sp-2"}},
+	}
+
+	doc, raw := exportDoc(t, w)
+	if err := checkSchema(raw); err != nil {
+		t.Fatalf("schema: %v", err)
+	}
+
+	byName := map[string]FileProvider{}
+	for _, p := range doc.Providers {
+		byName[p.Name] = p
+	}
+	floored := byName["sp-floored"]
+	if floored.Kind != "surplus" || floored.MinDiscount == nil || *floored.MinDiscount != 30 || !floored.ZDR || floored.BaseURL != "" || floored.Billing != "" {
+		t.Errorf("sp-floored = %+v", floored)
+	}
+	plain := byName["sp-plain"]
+	if plain.Kind != "surplus" || plain.MinDiscount != nil || plain.ZDR || plain.BaseURL != "" || plain.Billing != "" {
+		t.Errorf("sp-plain = %+v", plain)
+	}
+	yamlText := string(raw)
+	if strings.Contains(yamlText, "base_url: \"\"") {
+		t.Errorf("exported YAML has empty base_url:\n%s", yamlText)
+	}
+}

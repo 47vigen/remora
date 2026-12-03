@@ -1430,7 +1430,7 @@ components:
 
     ProviderKind:
       type: string
-      enum: [builtin, openai-compatible, typesafe-compatible, soniox]
+      enum: [builtin, openai-compatible, typesafe-compatible, soniox, surplus]
     ProviderStatus:
       type: string
       enum: [ok, degraded, down, unknown]
@@ -1459,6 +1459,14 @@ components:
           type: string
         allow_private_network:
           type: boolean
+        min_discount:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 100
+          description: Only for `surplus`; minimum discount percent (0–100, 0 or omitted means no floor).
+        zdr:
+          type: boolean
+          description: Only for `surplus`; route through zero-data-retention endpoints.
         key_count:
           type: integer
           readOnly: true

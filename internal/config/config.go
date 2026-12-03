@@ -42,6 +42,8 @@ const (
 	EnvStatsBackfillPace          = "REMORA_STATS_BACKFILL_PACE"
 	EnvPricesURL                  = "REMORA_PRICES_URL"
 	EnvPricesInterval             = "REMORA_PRICES_INTERVAL"
+	EnvSurplusInterval            = "REMORA_SURPLUS_INTERVAL"
+	EnvSurplusBaseURL             = "REMORA_TEST_SURPLUS_BASE_URL"
 )
 
 // Defaults applied when a variable is unset or empty.
@@ -72,6 +74,9 @@ const (
 	DefaultPricesURL      = "https://models.dev/api.json"
 	DefaultPricesInterval = 24 * time.Hour
 	MinPricesInterval     = time.Hour
+
+	DefaultSurplusInterval = 5 * time.Minute
+	MinSurplusInterval     = 5 * time.Minute
 )
 
 // Ports are the loopback ports of the internal processes. The Go fields name
@@ -117,10 +122,12 @@ type Config struct {
 	LogContent        bool          // REMORA_LOG_CONTENT, default false: keep request and response bodies in the request log
 	StatsBackfillPace time.Duration // REMORA_STATS_BACKFILL_PACE, default 500ms between historical pages
 
-	QuotaInterval  time.Duration // REMORA_QUOTA_INTERVAL, default 15m, at least 5m, 0 = background checks off
-	QuotaBaseURL   string        // REMORA_TEST_QUOTA_BASE_URL, "" = the providers; tests point quota checks at a fake
-	PricesURL      string        // REMORA_PRICES_URL, default "https://models.dev/api.json", "" = off
-	PricesInterval time.Duration // REMORA_PRICES_INTERVAL, default 24h, at least 1h
+	QuotaInterval   time.Duration // REMORA_QUOTA_INTERVAL, default 15m, at least 5m, 0 = background checks off
+	QuotaBaseURL    string        // REMORA_TEST_QUOTA_BASE_URL, "" = the providers; tests point quota checks at a fake
+	PricesURL       string        // REMORA_PRICES_URL, default "https://models.dev/api.json", "" = off
+	PricesInterval  time.Duration // REMORA_PRICES_INTERVAL, default 24h, at least 1h
+	SurplusInterval time.Duration // REMORA_SURPLUS_INTERVAL, default 5m, at least 5m
+	SurplusBaseURL  string        // REMORA_TEST_SURPLUS_BASE_URL, "" = default Surplus host
 	// MemoryLimit is the container's memory limit in bytes, 0 = none. serve fills it from the cgroup; it is not read
 	// from the environment.
 	MemoryLimit int64
@@ -248,6 +255,19 @@ func LoadLookup(lookupEnv func(string) (string, bool)) (Config, error) {
 			return Config{}, fmt.Errorf("config: %s=%q: want a duration of at least 1h", EnvPricesInterval, v)
 		}
 		c.PricesInterval = d
+	}
+	c.SurplusInterval = DefaultSurplusInterval
+	if v := getenv(EnvSurplusInterval); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < MinSurplusInterval {
+			return Config{}, fmt.Errorf("config: %s=%q: want a duration of at least 5m", EnvSurplusInterval, v)
+		}
+		c.SurplusInterval = d
+	}
+	if c.SurplusBaseURL = getenv(EnvSurplusBaseURL); c.SurplusBaseURL != "" {
+		if u, perr := url.Parse(c.SurplusBaseURL); perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return Config{}, fmt.Errorf("config: %s=%q: want an http or https URL", EnvSurplusBaseURL, c.SurplusBaseURL)
+		}
 	}
 	return c, nil
 }
