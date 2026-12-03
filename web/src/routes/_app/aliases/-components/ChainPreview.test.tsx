@@ -76,3 +76,99 @@ test("shows effective input/output price and healthy sellers for a market target
   expect(item).toHaveTextContent("$1.80");
   expect(item).toHaveTextContent("4 sellers");
 });
+
+test("renders the cost table, pick line, reason, and mix when cost is present; unpriced fields show —", () => {
+  render(
+    <ChainPreview
+      isLoading={false}
+      targets={2}
+      nodes={[
+        { ref: "sp/cheap", depth: 0, kind: "model", position: 1, serving: true },
+        { ref: "up-a/m", depth: 0, kind: "model", position: 2 },
+      ]}
+      cost={{
+        mix: { in: 0.75, out: 0.25, cache: 0 },
+        mix_source: "default",
+        pick: "sp/cheap",
+        reason: "Cheapest live member at this alias's token mix.",
+        members: [
+          {
+            ref: "sp/cheap",
+            state: "priced",
+            effective_usd_per_mtok: 0.176,
+            discount_pct: 25,
+            trend: "down",
+            healthy_sellers: 4,
+          },
+          {
+            ref: "up-a/m",
+            state: "unpriced",
+          },
+        ],
+      }}
+    />,
+  );
+
+  expect(screen.getByText(/New sessions go to/)).toHaveTextContent(
+    "New sessions go to sp/cheap: Cheapest live member at this alias's token mix.",
+  );
+  expect(screen.getByText("sp/cheap", { selector: "strong" })).toBeInTheDocument();
+
+  const table = screen.getByRole("grid", { name: "Cost ranking" });
+  const rows = within(table).getAllByRole("row");
+  expect(rows).toHaveLength(3);
+  expect(rows[0]).toHaveTextContent("Member");
+  expect(rows[0]).toHaveTextContent("$/1M tokens");
+  expect(rows[0]).toHaveTextContent("Discount");
+  expect(rows[0]).toHaveTextContent("Trend");
+  expect(rows[0]).toHaveTextContent("Healthy sellers");
+  expect(rows[0]).toHaveTextContent("State");
+
+  expect(rows[1]).toHaveTextContent("sp/cheap");
+  expect(rows[1]).toHaveTextContent("$0.18");
+  expect(rows[1]).toHaveTextContent("25%");
+  expect(rows[1]).toHaveTextContent("down");
+  expect(rows[1]).toHaveTextContent("4");
+  expect(rows[1]).toHaveTextContent("priced");
+
+  expect(within(rows[2]!).getByRole("rowheader")).toHaveTextContent("up-a/m");
+  const unpricedCells = within(rows[2]!).getAllByRole("gridcell");
+  expect(unpricedCells).toHaveLength(5);
+  expect(unpricedCells[0]).toHaveTextContent("—");
+  expect(unpricedCells[1]).toHaveTextContent("—");
+  expect(unpricedCells[2]).toHaveTextContent("—");
+  expect(unpricedCells[3]).toHaveTextContent("—");
+  expect(unpricedCells[4]).toHaveTextContent("unpriced");
+
+  expect(screen.getByText("Mix: in 0.75 · out 0.25 · cache 0 (default)")).toBeInTheDocument();
+});
+
+test("handles an empty pick cleanly and omits cost table when cost is absent", () => {
+  const { rerender } = render(
+    <ChainPreview
+      isLoading={false}
+      targets={1}
+      nodes={[{ ref: "sp/a", depth: 0, kind: "model", position: 1, serving: true }]}
+      cost={{
+        mix: { in: 0.7, out: 0.1, cache: 0.2 },
+        mix_source: "pinned",
+        reason: "Every Surplus member has no healthy sellers: declared order.",
+        members: [{ ref: "sp/a", state: "no-sellers", healthy_sellers: 0 }],
+      }}
+    />,
+  );
+
+  expect(screen.queryByText(/New sessions go to/)).toBeNull();
+  expect(screen.getByText("Every Surplus member has no healthy sellers: declared order.")).toBeInTheDocument();
+  expect(screen.getByText("Mix: in 0.7 · out 0.1 · cache 0.2 (pinned)")).toBeInTheDocument();
+
+  rerender(
+    <ChainPreview
+      isLoading={false}
+      targets={1}
+      nodes={[{ ref: "sp/a", depth: 0, kind: "model", position: 1, serving: true }]}
+    />,
+  );
+  expect(screen.queryByRole("grid", { name: "Cost ranking" })).toBeNull();
+  expect(screen.queryByText(/Mix:/)).toBeNull();
+});

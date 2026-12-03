@@ -15,11 +15,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/47vigen/remora/internal/alias"
 	"github.com/47vigen/remora/internal/config"
 	"github.com/47vigen/remora/internal/reconcile"
+	"github.com/47vigen/remora/internal/reconcile/reconciletest"
+	"github.com/47vigen/remora/internal/stats"
 	"github.com/47vigen/remora/internal/store"
 	"github.com/47vigen/remora/internal/supervise"
 	"github.com/47vigen/remora/internal/surplus"
@@ -315,5 +319,178 @@ func TestSurplusAccounts(t *testing.T) {
 	want := []surplus.Account{{Provider: "sp-main", KeyID: "k-2", Secret: "sk-beta"}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("surplusAccounts = %+v, want %+v", got, want)
+	}
+}
+
+type fakeSurplusMarketSource struct {
+	mu       sync.RWMutex
+	ready    bool
+	quotes   map[string]surplus.Quote
+	onUpdate []func()
+}
+
+func (f *fakeSurplusMarketSource) Market(model string) (surplus.Quote, bool) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	q, ok := f.quotes[model]
+	return q, ok
+}
+
+func (f *fakeSurplusMarketSource) IsReady() bool {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.ready
+}
+
+func (f *fakeSurplusMarketSource) OnUpdate(fn func()) {
+	f.mu.Lock()
+	f.onUpdate = append(f.onUpdate, fn)
+	f.mu.Unlock()
+}
+
+func (f *fakeSurplusMarketSource) update(quotes map[string]surplus.Quote) {
+	f.mu.Lock()
+	f.ready = true
+	f.quotes = quotes
+	cbs := slices.Clone(f.onUpdate)
+	f.mu.Unlock()
+	for _, fn := range cbs {
+		fn()
+	}
+}
+
+func TestServeWiresCostRanker(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "remora.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	sl, err := store.NewSealer(bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.SetSealer(sl)
+
+	err = st.Write(ctx, func(tx *store.Tx) error {
+		if err := tx.PutProvider(ctx, store.Provider{Name: "sp-a", Kind: store.KindSurplus}); err != nil {
+			return err
+		}
+		if err := tx.PutProviderKey(ctx, store.ProviderKey{ID: "k-sp", Provider: "sp-a", Name: "main", Secret: "sk-sp", Enabled: true}); err != nil {
+			return err
+		}
+		if err := tx.PutProvider(ctx, store.Provider{Name: "up-b", Kind: store.KindOpenAICompatible, BaseURL: "http://127.0.0.1:8124/v1"}); err != nil {
+			return err
+		}
+		if err := tx.PutProviderKey(ctx, store.ProviderKey{ID: "k-up", Provider: "up-b", Name: "main", Secret: "sk-up", Enabled: true}); err != nil {
+			return err
+		}
+		return tx.PutAlias(ctx, alias.Alias{
+			Name:     "chat",
+			Kind:     alias.KindChat,
+			Strategy: alias.StrategyCost,
+			Members: []alias.Member{
+				{Ref: "sp-a/alpha"},
+				{Ref: "sp-a/beta"},
+				{Ref: "up-b/beta"},
+			},
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var surplusSet surplusProviders
+	if _, err := surplusSet.refresh(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := reconciletest.New()
+	rec := &reconcile.Reconciler{
+		Store:          st,
+		Engine:         eng,
+		Log:            slog.New(slog.DiscardHandler),
+		SurplusBaseURL: "http://127.0.0.1:8125",
+	}
+	published := make(chan map[string]alias.Chain, 8)
+	rec.Publish = func(chains map[string]alias.Chain) {
+		published <- chains
+	}
+
+	inAlpha, outAlpha := int64(100), int64(1000)
+	inBeta, outBeta := int64(500), int64(400)
+	market := &fakeSurplusMarketSource{
+		ready: true,
+		quotes: map[string]surplus.Quote{
+			// Default 3:1 mix: alpha = 0.75*100 + 0.25*1000 = 325; beta = 0.75*500 + 0.25*400 = 475.
+			// Learned 0:1 mix (100% output): alpha = 1000; beta = 400.
+			"alpha": {Input: &inAlpha, Output: &outAlpha, HealthySellers: 2},
+			"beta":  {Input: &inBeta, Output: &outBeta, HealthySellers: 2},
+		},
+	}
+	tokens := func(context.Context, time.Time) (map[string]stats.Mix, error) {
+		rules, err := eng.ListRoutingRules(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[string]stats.Mix, len(rules))
+		for _, r := range rules {
+			out[r.ID] = stats.Mix{Requests: 100, Input: 0, Output: 1000, CacheRead: 0}
+		}
+		return out, nil
+	}
+
+	ranker := wireCostRanker(rec, market, &surplusSet, tokens)
+	if rec.Rank == nil || rec.RuleAliases == nil {
+		t.Fatalf("rec.Rank = %v, rec.RuleAliases = %v; both must be set before SyncAll", rec.Rank != nil, rec.RuleAliases != nil)
+	}
+
+	if err := rec.SyncAll(ctx); err != nil {
+		t.Fatalf("SyncAll: %v", err)
+	}
+	// First pass used the default 3:1 mix: sp-a/alpha (325) before sp-a/beta (475); non-Surplus up-b/beta is unpriced (-1).
+	chains1 := <-published
+	if got := chains1["chat"].Members; !slices.Equal(got, []string{"sp-a/alpha", "sp-a/beta", "up-b/beta"}) {
+		t.Fatalf("SyncAll members = %v, want [sp-a/alpha sp-a/beta up-b/beta]", got)
+	}
+	if got := chains1["chat"].Prices; !slices.Equal(got, []int64{325, 475, -1}) {
+		t.Fatalf("SyncAll prices = %v, want [325 475 -1]", got)
+	}
+
+	// RefreshMix uses the rule aliases published by SyncAll and Sync recompiles in learned-mix order.
+	refreshInitialCostMix(ctx, ranker, rec.Sync, slog.New(slog.DiscardHandler))
+	chains2 := <-published
+	if got := chains2["chat"].Members; !slices.Equal(got, []string{"sp-a/beta", "sp-a/alpha", "up-b/beta"}) {
+		t.Fatalf("post-RefreshMix members = %v, want [sp-a/beta sp-a/alpha up-b/beta]", got)
+	}
+	if got := chains2["chat"].Prices; !slices.Equal(got, []int64{400, 1000, -1}) {
+		t.Fatalf("post-RefreshMix prices = %v, want [400 1000 -1]", got)
+	}
+
+	// Market OnUpdate triggers a Sync without blocking the worker.
+	rctx, rcancel := context.WithCancel(ctx)
+	var loops sync.WaitGroup
+	startCostSync(rctx, &loops, ranker, market, rec.Sync, slog.New(slog.DiscardHandler))
+	t.Cleanup(func() {
+		rcancel()
+		loops.Wait()
+	})
+
+	newInAlpha, newOutAlpha := int64(50), int64(50)
+	market.update(map[string]surplus.Quote{
+		"alpha": {Input: &newInAlpha, Output: &newOutAlpha, HealthySellers: 2},
+		"beta":  {Input: &inBeta, Output: &outBeta, HealthySellers: 2},
+	})
+
+	select {
+	case chains3 := <-published:
+		if got := chains3["chat"].Members; !slices.Equal(got, []string{"sp-a/alpha", "sp-a/beta", "up-b/beta"}) {
+			t.Fatalf("OnUpdate members = %v, want [sp-a/alpha sp-a/beta up-b/beta]", got)
+		}
+		if got := chains3["chat"].Prices; !slices.Equal(got, []int64{50, 400, -1}) {
+			t.Fatalf("OnUpdate prices = %v, want [50 400 -1]", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("market OnUpdate did not trigger rec.Sync")
 	}
 }

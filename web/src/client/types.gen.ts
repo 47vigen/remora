@@ -334,8 +334,23 @@ export type Alias = {
      */
     capabilities: Array<string>;
     context_window?: number;
-    strategy?: RoutingStrategy;
+    strategy?: AliasStrategy;
+    cost_mix?: CostMix | null;
 };
+
+/**
+ * Token-type shares for pricing a `cost` alias; each is non-negative and their sum must be above 0.
+ */
+export type CostMix = {
+    in: number;
+    out: number;
+    cache: number;
+};
+
+/**
+ * Which member an alias tries first; "busy" counts the requests started in the last 60 seconds, and ties go to declared order. `priority`: the first live member in order. `fill-first`: the same as priority for an alias. `round-robin`: a rotation over the live members. `random`: uniform over the live members. `p2c`: two live members at random, the less busy one wins. `least-used`: the least busy live member. `cost`: the cheapest live member on the Surplus market at the alias's token mix; a conversation stays on its member unless another is at least 20 % cheaper; with no prices, the same as priority. An alias without a strategy is `priority`; it is always set in an answer.
+ */
+export type AliasStrategy = 'priority' | 'fill-first' | 'round-robin' | 'random' | 'p2c' | 'least-used' | 'cost';
 
 /**
  * Which member (alias) or account (subscription provider) a request tries first; "busy" counts the requests started in the last 60 seconds, and ties go to declared order. `priority`: the first live member in order / the highest priority tier, rotating inside it. `fill-first`: the same as priority for an alias / one account at a time, priority high first, then oldest. `round-robin`: a rotation over the live members / accounts. `random`: uniform over the live members / accounts. `p2c`: two live members / accounts at random, the less busy one wins. `least-used`: the least busy live member / account. An alias without a strategy is `priority`; it is always set in an answer.
@@ -356,6 +371,24 @@ export type ChainTarget = {
 
 export type AliasChain = {
     targets: Array<ChainTarget>;
+    cost?: CostView;
+};
+
+export type CostView = {
+    mix: CostMix;
+    mix_source: 'pinned' | 'learned' | 'default';
+    members: Array<CostMember>;
+    pick?: string;
+    reason: string;
+};
+
+export type CostMember = {
+    ref: string;
+    state: 'priced' | 'unpriced' | 'cooling' | 'no-sellers';
+    effective_usd_per_mtok?: number;
+    discount_pct?: number;
+    trend?: string;
+    healthy_sellers?: number;
 };
 
 export type Cooling = {

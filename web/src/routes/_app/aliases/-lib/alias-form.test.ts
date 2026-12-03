@@ -20,6 +20,7 @@ const d: AliasDraft = {
   capabilities: [],
   contextWindow: null,
   strategy: "priority",
+  costMix: null,
 };
 
 test("valid", () => expect(validateAliasDraft(d)).toEqual({}));
@@ -80,7 +81,40 @@ test("a new draft is priority, and a save always sends the strategy", () => {
     "random",
     "p2c",
     "least-used",
+    "cost",
   ]);
+});
+test("a loaded cost alias with cost_mix survives a save", () => {
+  const alias: Alias = {
+    name: "smart",
+    kind: "chat",
+    members: ["sp/a"],
+    capabilities: [],
+    strategy: "cost",
+    cost_mix: { in: 0.7, out: 0.1, cache: 0.2 },
+  };
+  expect(aliasFromDraft(draftFromAlias(alias))).toEqual(alias);
+});
+test("switching from cost to random drops cost_mix", () => {
+  const loaded = draftFromAlias({
+    name: "smart",
+    kind: "chat",
+    members: ["sp/a"],
+    capabilities: [],
+    strategy: "cost",
+    cost_mix: { in: 0.7, out: 0.1, cache: 0.2 },
+  });
+  const saved = aliasFromDraft({ ...loaded, strategy: "random" });
+  expect(saved.strategy).toBe("random");
+  expect("cost_mix" in saved).toBe(false);
+});
+test("a cost alias without a pinned mix sends cost_mix: null and validates pinned mixes", () => {
+  expect(aliasFromDraft({ ...d, strategy: "cost", costMix: null }).cost_mix).toBeNull();
+  expect(validateAliasDraft({ ...d, strategy: "cost", costMix: { in: 0, out: 0, cache: 0 } }).costMix).toBeDefined();
+  expect(validateAliasDraft({ ...d, strategy: "cost", costMix: { in: -0.1, out: 1, cache: 0 } }).costMix).toBeDefined();
+  expect(
+    validateAliasDraft({ ...d, strategy: "cost", costMix: { in: 0.7, out: 0.1, cache: 0.2 } }).costMix,
+  ).toBeUndefined();
 });
 test("toAliasTargets marks cooling targets", () => {
   expect(

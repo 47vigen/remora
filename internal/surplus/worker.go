@@ -67,6 +67,7 @@ type Worker struct {
 	modelDirect map[string]directPrices
 	modelsAt    time.Time
 	balances    map[string]Balance
+	onUpdate    []func()
 }
 
 // NewWorker returns a Worker configured with cfg. A nil log discards.
@@ -155,6 +156,26 @@ func (w *Worker) RefreshBalance(ctx context.Context, provider string) bool {
 // Ready returns a channel that closes once after the first successful /api/markets read.
 func (w *Worker) Ready() <-chan struct{} {
 	return w.ready
+}
+
+// IsReady reports whether at least one /api/markets snapshot has been loaded.
+func (w *Worker) IsReady() bool {
+	select {
+	case <-w.ready:
+		return true
+	default:
+		return false
+	}
+}
+
+// OnUpdate registers fn to run after each successful /api/markets refresh, outside the worker lock.
+func (w *Worker) OnUpdate(fn func()) {
+	if fn == nil {
+		return
+	}
+	w.mu.Lock()
+	w.onUpdate = append(w.onUpdate, fn)
+	w.mu.Unlock()
 }
 
 // Market returns the last good quote for model, if present.
@@ -290,8 +311,12 @@ func (w *Worker) refreshMarkets(ctx context.Context) {
 	w.markets = mergeDirectPrices(parsed, w.modelDirect)
 	w.marketsAt = now
 	w.marketsErr = ""
+	cbs := slices.Clone(w.onUpdate)
 	w.mu.Unlock()
 	w.readyOnce.Do(func() { close(w.ready) })
+	for _, fn := range cbs {
+		fn()
+	}
 }
 
 func (w *Worker) refreshBalances(ctx context.Context, accts []Account) {

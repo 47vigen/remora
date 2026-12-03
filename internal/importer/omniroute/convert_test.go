@@ -192,6 +192,11 @@ func TestConvertCombos(t *testing.T) {
 			"",
 		},
 		{
+			"cost", `{"models":["p/m","q/m"],"strategy":"cost"}`,
+			config.FileAlias{Name: "x", Kind: "chat", Members: []string{"p/m", "q/m"}, Strategy: "cost"},
+			"",
+		},
+		{
 			"no strategy", `{"models":["p/m"],"strategy":""}`,
 			config.FileAlias{Name: "x", Kind: "chat", Members: []string{"p/m"}},
 			"",

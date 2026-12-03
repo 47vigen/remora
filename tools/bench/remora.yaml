@@ -1,5 +1,6 @@
 providers:
   - {name: up, kind: openai-compatible, base_url: http://fakes:9090/u/a, allow_private_network: true, keys: [{name: main, value: env:BENCH_UPSTREAM_KEY}]}
+  - {name: sp, kind: surplus, keys: [{name: main, value: env:BENCH_UPSTREAM_KEY}]}
 aliases:
   - {name: fast, kind: chat, members: [up/m1]}
   # Ten spreading aliases: 50 rules, a pool-sized table every request walks.
@@ -13,5 +14,16 @@ aliases:
   - {name: spread-08, kind: chat, members: [up/m1, up/m2, up/m3, up/m4], strategy: p2c}
   - {name: spread-09, kind: chat, members: [up/m1, up/m2, up/m3, up/m4], strategy: p2c}
   - {name: spread-10, kind: chat, members: [up/m1, up/m2, up/m3, up/m4], strategy: p2c}
+  # Ten cost aliases: 50 more rules, exercising cost ranking and sticky selection.
+  - {name: cost-01, kind: chat, members: [sp/model-dear, sp/m1, sp/m2, sp/model-cheap], strategy: cost}
+  - {name: cost-02, kind: chat, members: [sp/model-dear, sp/m1, sp/m2, sp/model-cheap], strategy: cost}
+  - {name: cost-03, kind: chat, members: [sp/model-dear, sp/m1, sp/m2, sp/model-cheap], strategy: cost}
+  - {name: cost-04, kind: chat, members: [sp/model-dear, sp/m1, sp/m2, sp/model-cheap], strategy: cost}
+  - {name: cost-05, kind: chat, members: [sp/model-dear, sp/m1, sp/m2, sp/model-cheap], strategy: cost}
+  - {name: cost-06, kind: chat, members: [sp/model-dear, sp/m1, sp/m2, sp/model-cheap], strategy: cost}
+  - {name: cost-07, kind: chat, members: [sp/model-dear, sp/m1, sp/m2, sp/model-cheap], strategy: cost}
+  - {name: cost-08, kind: chat, members: [sp/model-dear, sp/m1, sp/m2, sp/model-cheap], strategy: cost}
+  - {name: cost-09, kind: chat, members: [sp/model-dear, sp/m1, sp/m2, sp/model-cheap], strategy: cost}
+  - {name: cost-10, kind: chat, members: [sp/model-dear, sp/m1, sp/m2, sp/model-cheap], strategy: cost}
 keys:
   - {name: bench, value: env:BENCH_KEY, allow: ["*"]}

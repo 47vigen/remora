@@ -242,10 +242,53 @@ func TestInspectToolDescriptions(t *testing.T) {
 	for _, tool := range tools.Tools {
 		descs[tool.Name] = strings.ToLower(tool.Description)
 	}
-	if d := descs["remora_inspect"]; !strings.Contains(d, "market") || !strings.Contains(d, "balance") {
-		t.Errorf("remora_inspect description = %q, want mention of market and balance", descs["remora_inspect"])
+	wantCostClause := "a cost alias also shows each member's effective price, discount, trend and healthy sellers, and which member a new session gets now and why"
+	if d := descs["remora_inspect"]; !strings.Contains(d, "market") || !strings.Contains(d, "balance") || !strings.Contains(d, wantCostClause) {
+		t.Errorf("remora_inspect description = %q, want mention of market, balance, and cost view", descs["remora_inspect"])
 	}
-	if d := descs["remora_alias_compile"]; !strings.Contains(d, "market") {
-		t.Errorf("remora_alias_compile description = %q, want mention of market", descs["remora_alias_compile"])
+	if d := descs["remora_alias_compile"]; !strings.Contains(d, "market") || !strings.Contains(d, wantCostClause) {
+		t.Errorf("remora_alias_compile description = %q, want mention of market and cost view", descs["remora_alias_compile"])
+	}
+}
+
+func TestInspectAliasShowsCostView(t *testing.T) {
+	f := newFakeAPI(t)
+	f.on("GET /api/aliases/x", http.StatusOK, `{"name":"x","kind":"chat","members":["sp/cheap","up-a/m"],"capabilities":[],"strategy":"cost"}`)
+	f.on("GET /api/aliases/x/chain", http.StatusOK, `{
+		"targets":[{"provider":"sp","model":"cheap"},{"provider":"up-a","model":"m"}],
+		"cost":{
+			"mix":{"in":0.75,"out":0.25,"cache":0},
+			"mix_source":"default",
+			"pick":"sp/cheap",
+			"reason":"Cheapest live member at this alias's token mix.",
+			"members":[
+				{"ref":"sp/cheap","state":"priced","effective_usd_per_mtok":0.175,"discount_pct":45,"trend":"down","healthy_sellers":2},
+				{"ref":"up-a/m","state":"unpriced"}
+			]
+		}
+	}`)
+	cs := f.session(t)
+	res, out := call(t, cs, "remora_inspect", map[string]any{"kind": "aliases", "id": "x"})
+	if res.IsError {
+		t.Fatalf("isError: %s", text(res))
+	}
+	chain, ok := out["chain"].(map[string]any)
+	if !ok {
+		t.Fatalf("chain = %v", out["chain"])
+	}
+	costObj, ok := chain["cost"].(map[string]any)
+	if !ok {
+		t.Fatalf("chain.cost missing in %v", chain)
+	}
+	if costObj["pick"] != "sp/cheap" || costObj["mix_source"] != "default" {
+		t.Errorf("cost = %v", costObj)
+	}
+	members, _ := costObj["members"].([]any)
+	if len(members) != 2 {
+		t.Fatalf("members = %v", costObj["members"])
+	}
+	m1 := members[1].(map[string]any)
+	if _, exists := m1["effective_usd_per_mtok"]; exists {
+		t.Errorf("unpriced member unexpectedly has effective_usd_per_mtok: %v", m1)
 	}
 }

@@ -1,6 +1,11 @@
 // Package alias holds remora's model aliases and compiles them into a flat chain of provider targets.
 package alias
 
+import (
+	"math"
+	"slices"
+)
+
 // Kind is the kind of request an alias serves.
 type Kind string
 
@@ -15,8 +20,8 @@ const (
 // Strategy is how an alias picks the first member a request tries.
 type Strategy string
 
-// Routing strategies, the same six names at alias and account level. At alias level priority and fill-first behave
-// the same: cooling already moves a request past a member that stopped answering.
+// Routing strategies, the same six names at alias and account level, plus StrategyCost for aliases only. At alias
+// level priority and fill-first behave the same: cooling already moves a request past a member that stopped answering.
 const (
 	StrategyPriority   Strategy = "priority"
 	StrategyFillFirst  Strategy = "fill-first"
@@ -24,10 +29,14 @@ const (
 	StrategyRandom     Strategy = "random"
 	StrategyP2C        Strategy = "p2c"
 	StrategyLeastUsed  Strategy = "least-used"
+	StrategyCost       Strategy = "cost"
 )
 
-// Strategies lists the routing strategies in documentation order.
+// Strategies lists the six routing strategies shared by aliases and account pools, in documentation order.
 var Strategies = []Strategy{StrategyPriority, StrategyFillFirst, StrategyRoundRobin, StrategyRandom, StrategyP2C, StrategyLeastUsed}
+
+// AliasStrategies lists every strategy an alias may use, in UI and documentation order.
+var AliasStrategies = append(slices.Clone(Strategies), StrategyCost)
 
 // Valid reports whether s is one of Strategies; "" is not, callers default it first.
 func (s Strategy) Valid() bool {
@@ -36,6 +45,11 @@ func (s Strategy) Valid() bool {
 		return true
 	}
 	return false
+}
+
+// ValidForAlias reports whether s may be set on an alias.
+func (s Strategy) ValidForAlias() bool {
+	return s.Valid() || s == StrategyCost
 }
 
 // Spreads reports a strategy that spreads first tries over the live members.
@@ -47,14 +61,38 @@ func (s Strategy) Spreads() bool {
 	return false
 }
 
+// MemberRules reports whether the strategy uses per-member rules selected by FirstHeader.
+func (s Strategy) MemberRules() bool {
+	return s.Spreads() || s == StrategyCost
+}
+
 // FirstHeader names the member a spreading alias's request tries first; set only by the proxy.
 const FirstHeader = "X-Remora-First"
 
-// Chain is the live chain of one spreading alias as the reconciler last pushed it: distinct member refs
-// "<provider>/<model>" (user-facing), declared order, each with its own rule.
+// Chain is the live chain of one alias with member rules as the reconciler last pushed it: distinct member refs
+// "<provider>/<model>" (user-facing), in ranked/declared order, each with its own rule.
 type Chain struct {
 	Strategy Strategy
 	Members  []string
+	Prices   []int64 // per member, effective micro-USD per 1 M tokens, -1 = unpriced; set only for cost
+}
+
+// CostMix holds token-type shares for pricing a cost alias; shares are normalized on use.
+type CostMix struct {
+	In    float64 `json:"in" yaml:"in"`
+	Out   float64 `json:"out" yaml:"out"`
+	Cache float64 `json:"cache" yaml:"cache"`
+}
+
+// Valid reports whether all shares are finite, non-negative, and sum to more than 0.
+func (m CostMix) Valid() bool {
+	for _, v := range []float64{m.In, m.Out, m.Cache} {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			return false
+		}
+	}
+	sum := m.In + m.Out + m.Cache
+	return !math.IsInf(sum, 0) && sum > 0
 }
 
 // Member is one entry of an alias: an alias name, or "<provider>/<model>".
@@ -68,6 +106,7 @@ type Alias struct {
 	Capabilities  []string // advertised supported_parameters, e.g. "structured_outputs", "tools"
 	ContextWindow int      // 0 = unset
 	Strategy      Strategy // how the alias's own compiled chain is used; a nested alias is flattened in order
+	CostMix       *CostMix // nil = learned from traffic; allowed only for StrategyCost
 }
 
 // AnyModel matches every model of a provider, used for provider-wide cooling.

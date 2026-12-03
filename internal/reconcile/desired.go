@@ -81,7 +81,8 @@ type desiredVK struct {
 
 type desiredRule struct {
 	Object string
-	Alias  string              // "" for an internal rule
+	Alias  string              // "" for an internal or member rule
+	Owner  string              // alias name for member rules; "" otherwise
 	Rule   bifrost.RoutingRule // no ID; Priority is assigned by the pass
 }
 
@@ -327,10 +328,11 @@ func engineBaseURL(raw string) string {
 
 // aliasRules validates one alias and builds its routing rules: Filter drops cooling or unavailable members after
 // validation, then members on a reserved (subscription) provider are mapped by ToEngineTarget. The default rule
-// targets the first member and falls back through the rest. A spreading alias with two or more distinct live members
-// also gets one rule per member, selected by the proxy's X-Remora-First: its target is that member and its fallbacks
-// the other members rotated from it, since the engine keeps one fallback chain per rule. Only the default rule
-// carries Alias: it owns the stored rule id.
+// targets the first member and falls back through the rest. A spreading or cost alias with two or more distinct live
+// members also gets one rule per member, selected by the proxy's X-Remora-First: for spreading strategies its
+// fallbacks are the other members rotated from it; for cost its members are ordered by Rank and each member's
+// fallbacks are the remaining members in cost order. Only the default rule carries Alias (owning the stored rule id);
+// member rules carry Owner so every rule id maps back to its alias for stats aggregation.
 func (r *Reconciler) aliasRules(d *desiredState, all map[string]alias.Alias, name string, isTarget, fallbackOK func(string) bool, reserved map[string]bool) ([]desiredRule, *alias.Chain, error) {
 	if err := alias.ValidName(name); err != nil {
 		return nil, nil, fmt.Errorf("%w: %w", ErrInvalid, err)
@@ -357,7 +359,7 @@ func (r *Reconciler) aliasRules(d *desiredState, all map[string]alias.Alias, nam
 		}
 	}
 	st := all[name].Strategy
-	if st.Spreads() {
+	if st.MemberRules() {
 		// Two member rules with one header value would shadow each other: first occurrence wins.
 		seen := map[alias.Target]bool{}
 		targets = slices.DeleteFunc(slices.Clone(targets), func(t alias.Target) bool {
@@ -375,15 +377,74 @@ func (r *Reconciler) aliasRules(d *desiredState, all map[string]alias.Alias, nam
 		}
 		routes[i] = bifrost.Route(t)
 	}
+	if st == alias.StrategyCost {
+		var ordered []string
+		var prices []int64
+		if r.Rank != nil {
+			ordered, prices = r.Rank(all[name], slices.Clone(refs))
+		} else {
+			ordered = refs
+			prices = make([]int64, len(refs))
+			for i := range prices {
+				prices[i] = -1
+			}
+		}
+		routeByRef := make(map[string]bifrost.Route, len(refs))
+		for i, ref := range refs {
+			routeByRef[ref] = routes[i]
+		}
+		rankedRoutes := make([]bifrost.Route, 0, len(ordered))
+		rankedRefs := make([]string, 0, len(ordered))
+		rankedPrices := make([]int64, 0, len(ordered))
+		for i, ref := range ordered {
+			rt, ok := routeByRef[ref]
+			if !ok {
+				continue
+			}
+			rankedRoutes = append(rankedRoutes, rt)
+			rankedRefs = append(rankedRefs, ref)
+			if i < len(prices) {
+				rankedPrices = append(rankedPrices, prices[i])
+			} else {
+				rankedPrices = append(rankedPrices, -1)
+			}
+		}
+		if len(rankedRoutes) > 0 {
+			routes, refs, prices = rankedRoutes, rankedRefs, rankedPrices
+		} else {
+			prices = make([]int64, len(refs))
+			for i := range prices {
+				prices[i] = -1
+			}
+		}
+		def := bifrost.RoutingRule{Name: RuleName(name), CEL: RuleCEL(name), Target: routes[0], Fallbacks: routes[1:]}
+		if len(routes) < 2 {
+			return []desiredRule{{Object: ruleObject(name), Alias: name, Rule: def}}, &alias.Chain{Strategy: alias.StrategyCost, Members: refs, Prices: prices}, nil
+		}
+		def.CEL = DefaultRuleCEL(name, refs)
+		out := make([]desiredRule, 0, 1+len(routes))
+		out = append(out, desiredRule{Object: ruleObject(name), Alias: name, Rule: def})
+		for i := range routes {
+			fb := make([]bifrost.Route, 0, len(routes)-1)
+			fb = append(fb, routes[:i]...)
+			fb = append(fb, routes[i+1:]...)
+			n := strconv.Itoa(i + 1)
+			out = append(out, desiredRule{Object: ruleObject(name) + "#" + n, Owner: name, Rule: bifrost.RoutingRule{
+				Name: MemberRuleName(name, i+1), CEL: MemberRuleCEL(name, refs[i]),
+				Target: routes[i], Fallbacks: fb,
+			}})
+		}
+		return out, &alias.Chain{Strategy: alias.StrategyCost, Members: refs, Prices: prices}, nil
+	}
 	def := bifrost.RoutingRule{Name: RuleName(name), CEL: RuleCEL(name), Target: routes[0], Fallbacks: routes[1:]}
-	if !st.Spreads() || len(routes) < 2 {
+	if !st.MemberRules() || len(routes) < 2 {
 		return []desiredRule{{Object: ruleObject(name), Alias: name, Rule: def}}, nil, nil
 	}
 	def.CEL = DefaultRuleCEL(name, refs)
 	out := []desiredRule{{Object: ruleObject(name), Alias: name, Rule: def}}
 	for i := range routes {
 		n := strconv.Itoa(i + 1)
-		out = append(out, desiredRule{Object: ruleObject(name) + "#" + n, Rule: bifrost.RoutingRule{
+		out = append(out, desiredRule{Object: ruleObject(name) + "#" + n, Owner: name, Rule: bifrost.RoutingRule{
 			Name: MemberRuleName(name, i+1), CEL: MemberRuleCEL(name, refs[i]),
 			Target: routes[i], Fallbacks: append(slices.Clone(routes[i+1:]), routes[:i]...),
 		}})

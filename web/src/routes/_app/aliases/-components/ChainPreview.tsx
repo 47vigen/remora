@@ -1,6 +1,7 @@
-import { Alert, Chip, cn, Spinner } from "@heroui/react";
+import { Alert, Chip, cn, Spinner, Table } from "@heroui/react";
 
 import type { ChainNode } from "../-lib/alias-form";
+import type { CostView } from "../../../../client";
 import { SectionLabel } from "../../../../components/page-header/PageHeader";
 import { ProviderIcon } from "../../../../components/provider-icon/ProviderIcon";
 import { StatusChip } from "../../../../components/status-chip/StatusChip";
@@ -13,12 +14,14 @@ const INDENT = ["", "pl-5 before:w-[15px]", "pl-10 before:w-[35px]", "pl-15 befo
 export function ChainPreview({
   nodes,
   targets,
+  cost,
   error,
   isLoading,
 }: {
   nodes: ChainNode[];
   /** How many targets the server compiled the draft to, once it has. */
   targets?: number;
+  cost?: CostView;
   error?: string;
   isLoading: boolean;
 }) {
@@ -43,12 +46,68 @@ export function ChainPreview({
           ))}
         </ol>
       )}
+      {cost !== undefined && error === undefined ? <CostSection cost={cost} /> : null}
       {targets !== undefined && error === undefined ? (
         <p className="text-muted border-separator border-t pt-3 font-mono text-xs tabular-nums">
           Compiles to {targets} {targets === 1 ? "target" : "targets"}
         </p>
       ) : null}
     </section>
+  );
+}
+
+function formatMixShare(share: number): string {
+  return String(Number(share.toFixed(2)));
+}
+
+function CostSection({ cost }: { cost: CostView }) {
+  return (
+    <div className="border-separator flex flex-col gap-3 border-t pt-3">
+      <p className="text-sm">
+        {cost.pick ? (
+          <>
+            New sessions go to <strong className="font-mono font-semibold">{cost.pick}</strong>: {cost.reason}
+          </>
+        ) : (
+          cost.reason
+        )}
+      </p>
+      <Table>
+        <Table.ScrollContainer>
+          <Table.Content aria-label="Cost ranking">
+            <Table.Header>
+              <Table.Column isRowHeader>Member</Table.Column>
+              <Table.Column className="text-right">$/1M tokens</Table.Column>
+              <Table.Column className="text-right">Discount</Table.Column>
+              <Table.Column>Trend</Table.Column>
+              <Table.Column className="text-right">Healthy sellers</Table.Column>
+              <Table.Column>State</Table.Column>
+            </Table.Header>
+            <Table.Body items={cost.members.map((m, i) => ({ ...m, id: `${i}:${m.ref}` }))}>
+              {(m) => (
+                <Table.Row id={m.id}>
+                  <Table.Cell className="font-mono text-[13px] whitespace-nowrap">{m.ref}</Table.Cell>
+                  <Table.Cell className="text-right font-mono text-[13px] whitespace-nowrap tabular-nums">
+                    {m.effective_usd_per_mtok != null ? formatCost(m.effective_usd_per_mtok) : "—"}
+                  </Table.Cell>
+                  <Table.Cell className="text-right font-mono text-[13px] whitespace-nowrap tabular-nums">
+                    {m.discount_pct != null ? `${Number(m.discount_pct.toFixed(1))}%` : "—"}
+                  </Table.Cell>
+                  <Table.Cell className="text-muted text-[13px] whitespace-nowrap">{m.trend || "—"}</Table.Cell>
+                  <Table.Cell className="text-right font-mono text-[13px] whitespace-nowrap tabular-nums">
+                    {m.healthy_sellers != null ? String(m.healthy_sellers) : "—"}
+                  </Table.Cell>
+                  <Table.Cell className="text-muted text-[13px] whitespace-nowrap">{m.state}</Table.Cell>
+                </Table.Row>
+              )}
+            </Table.Body>
+          </Table.Content>
+        </Table.ScrollContainer>
+      </Table>
+      <p className="text-muted font-mono text-xs tabular-nums">
+        {`Mix: in ${formatMixShare(cost.mix.in)} · out ${formatMixShare(cost.mix.out)} · cache ${formatMixShare(cost.mix.cache)} (${cost.mix_source})`}
+      </p>
+    </div>
   );
 }
 

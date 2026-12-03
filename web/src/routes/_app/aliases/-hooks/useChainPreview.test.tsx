@@ -13,6 +13,7 @@ const draft: AliasDraft = {
   capabilities: [],
   contextWindow: null,
   strategy: "priority",
+  costMix: null,
 };
 
 function wrapper({ children }: { children: ReactNode }) {

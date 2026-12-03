@@ -12,6 +12,7 @@ services:
       # Test values only; remora.yaml reads them through env: references.
       BENCH_UPSTREAM_KEY: bench-upstream-key
       BENCH_KEY: rk-bench-0123456789abcdef
+      REMORA_TEST_SURPLUS_BASE_URL: http://fakes:9090/s/a
     volumes:
       - ./remora.yaml:/bench/remora.yaml:ro
     ports: ["127.0.0.1::8080"]

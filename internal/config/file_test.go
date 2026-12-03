@@ -1,9 +1,12 @@
 package config
 
 import (
+	"math"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/47vigen/remora/internal/alias"
 )
 
 func TestParse(t *testing.T) {
@@ -78,7 +81,7 @@ func TestParse_Errors(t *testing.T) {
 		{"bad alias name", "aliases:\n  - {name: -a, kind: chat, members: [p/m]}\n", []string{"aliases[0].name"}},
 		{"alias without members", "aliases:\n  - {name: a, kind: chat}\n", []string{"aliases[0].members"}},
 		{"negative context", "aliases:\n  - {name: a, kind: chat, members: [p/m], context_window: -1}\n", []string{"aliases[0].context_window"}},
-		{"bad strategy", "aliases:\n  - {name: a, kind: chat, members: [p/m], strategy: fallback}\n", []string{`aliases[0].strategy: "fallback" is not one of priority, fill-first, round-robin, random, p2c, least-used`}},
+		{"bad strategy", "aliases:\n  - {name: a, kind: chat, members: [p/m], strategy: fallback}\n", []string{`aliases[0].strategy: "fallback" is not one of priority, fill-first, round-robin, random, p2c, least-used, cost`}},
 		{"thinking on an api-key member", "aliases:\n  - {name: a, kind: chat, members: [up-a/m1(low)]}\n", []string{"aliases[0].members[0]", "subscription models"}},
 		{"unknown thinking level", "aliases:\n  - {name: a, kind: chat, members: [antigravity/x(extreme)]}\n", []string{"aliases[0].members[0]", "extreme"}},
 		{"duplicate alias", "aliases:\n  - {name: a, kind: chat, members: [p/m]}\n  - {name: a, kind: chat, members: [p/m]}\n", []string{"aliases[1].name"}},
@@ -207,5 +210,67 @@ func TestValidateSurplusFile(t *testing.T) {
 				t.Errorf("err = %q, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestValidateCostAlias(t *testing.T) {
+	for _, doc := range []string{
+		"aliases:\n  - {name: c, kind: chat, members: [p/m], strategy: cost}\n",
+		"aliases:\n  - {name: c, kind: chat, members: [p/m], strategy: cost, cost_mix: {in: 0.7, out: 0.1, cache: 0.2}}\n",
+		"aliases:\n  - {name: c, kind: chat, members: [p/m], strategy: cost, cost_mix: {in: 1}}\n",
+	} {
+		if _, err := Parse([]byte(doc)); err != nil {
+			t.Errorf("Parse(%q): %v", doc, err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name, src, want string
+	}{
+		{
+			"cost_mix on priority",
+			"aliases:\n  - {name: a, kind: chat, members: [p/m], strategy: priority, cost_mix: {in: 1, out: 0, cache: 0}}\n",
+			"aliases[0].cost_mix: cost_mix applies only to strategy cost",
+		},
+		{
+			"cost_mix on omitted strategy",
+			"aliases:\n  - {name: a, kind: chat, members: [p/m], cost_mix: {in: 1, out: 0, cache: 0}}\n",
+			"aliases[0].cost_mix: cost_mix applies only to strategy cost",
+		},
+		{
+			"zero sum",
+			"aliases:\n  - {name: a, kind: chat, members: [p/m], strategy: cost, cost_mix: {in: 0, out: 0, cache: 0}}\n",
+			"aliases[0].cost_mix: shares must be ≥ 0 and add up to more than 0",
+		},
+		{
+			"negative share",
+			"aliases:\n  - {name: a, kind: chat, members: [p/m], strategy: cost, cost_mix: {in: -1, out: 1, cache: 0}}\n",
+			"aliases[0].cost_mix: shares must be ≥ 0 and add up to more than 0",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse([]byte(tc.src))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Parse = %v, want %q", err, tc.want)
+			}
+		})
+	}
+
+	nanMix := File{Aliases: []FileAlias{{
+		Name: "a", Kind: "chat", Members: []string{"p/m"}, Strategy: "cost",
+		CostMix: &alias.CostMix{In: math.NaN(), Out: 1},
+	}}}
+	if err := nanMix.Validate(); err == nil || !strings.Contains(err.Error(), "aliases[0].cost_mix: shares must be ≥ 0 and add up to more than 0") {
+		t.Errorf("NaN Validate = %v", err)
+	}
+}
+
+func TestValidateAccountStrategiesRefusesCost(t *testing.T) {
+	err := File{AccountStrategies: map[string]string{"codex": "cost"}}.Validate()
+	if err == nil || !strings.Contains(err.Error(), `account_strategies.codex: "cost" is not one of priority, fill-first, round-robin, random, p2c, least-used`) {
+		t.Errorf("Validate = %v", err)
+	}
+	if _, err := Parse([]byte("account_strategies: {codex: cost}\n")); err == nil {
+		t.Error("Parse accepted cost for account_strategies")
 	}
 }

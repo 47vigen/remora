@@ -92,6 +92,7 @@ func TestActualStates(t *testing.T) {
 		Providers: func(context.Context) ([]store.Provider, error) {
 			return []store.Provider{
 				{Name: "up-a", Kind: store.KindOpenAICompatible},
+				{Name: "ts-or", Kind: store.KindTypeSafeCompatible},
 				{Name: "or", Kind: store.KindBuiltin, Type: "openrouter"},
 				{Name: "up-free", Kind: store.KindOpenAICompatible},
 			}, nil
@@ -126,15 +127,35 @@ func TestActualStates(t *testing.T) {
 				ID: "1", Timestamp: now, Provider: "up-a", Model: "gpt-x1", Status: "success",
 				TokenUsage: &bifrost.TokenUsage{
 					PromptTokens: 1000, CompletionTokens: 100, TotalTokens: 1100,
-					Cost: &struct {
-						InputCost  float64 `json:"input_cost"`
-						OutputCost float64 `json:"output_cost"`
-						TotalCost  float64 `json:"total_cost"`
-					}{TotalCost: 0.02},
+					Cost: &bifrost.TokenCost{TotalCost: 0.02, ProviderReported: true},
 				},
 			},
 			wantAct: new(0.02), wantState: cost.StateExact,
 			wantEq: new(wantCat), wantEqSt: cost.StateExact,
+		},
+		{
+			name: "typesafe-compatible upstream charge exact with unpriced equivalent",
+			row: bifrost.Log{
+				ID: "1b", Timestamp: now, Provider: "ts-or", Model: "perplexity/pplx-decider-v1", Status: "success",
+				TokenUsage: &bifrost.TokenUsage{
+					PromptTokens: 500, CompletionTokens: 0, TotalTokens: 500,
+					Cost: &bifrost.TokenCost{TotalCost: 0.00042, ProviderReported: true},
+				},
+			},
+			wantAct: new(0.00042), wantState: cost.StateExact,
+			wantEq: nil, wantEqSt: cost.StateUnpriced,
+		},
+		{
+			name: "typesafe-compatible free model with usage.cost 0 is exact zero not unpriced",
+			row: bifrost.Log{
+				ID: "1c", Timestamp: now, Provider: "ts-or", Model: "perplexity/pplx-decider:free", Status: "success",
+				TokenUsage: &bifrost.TokenUsage{
+					PromptTokens: 500, CompletionTokens: 0, TotalTokens: 500,
+					Cost: &bifrost.TokenCost{TotalCost: 0, ProviderReported: true},
+				},
+			},
+			wantAct: new(0.0), wantState: cost.StateExact,
+			wantEq: nil, wantEqSt: cost.StateUnpriced,
 		},
 		{
 			name: "builtin openrouter upstream charge exact",
@@ -142,11 +163,7 @@ func TestActualStates(t *testing.T) {
 				ID: "2", Timestamp: now, Provider: "or", Model: "gpt-x1", Status: "success",
 				TokenUsage: &bifrost.TokenUsage{
 					PromptTokens: 1000, CompletionTokens: 100, TotalTokens: 1100,
-					Cost: &struct {
-						InputCost  float64 `json:"input_cost"`
-						OutputCost float64 `json:"output_cost"`
-						TotalCost  float64 `json:"total_cost"`
-					}{TotalCost: 0.02},
+					Cost: &bifrost.TokenCost{TotalCost: 0.02},
 				},
 			},
 			wantAct: new(0.02), wantState: cost.StateExact,
@@ -159,11 +176,7 @@ func TestActualStates(t *testing.T) {
 				Cost: new(0.02),
 				TokenUsage: &bifrost.TokenUsage{
 					PromptTokens: 1000, CompletionTokens: 100, TotalTokens: 1100,
-					Cost: &struct {
-						InputCost  float64 `json:"input_cost"`
-						OutputCost float64 `json:"output_cost"`
-						TotalCost  float64 `json:"total_cost"`
-					}{InputCost: 0.015, OutputCost: 0.005, TotalCost: 0.02},
+					Cost: &bifrost.TokenCost{InputCost: 0.015, OutputCost: 0.005, TotalCost: 0.02},
 				},
 			},
 			wantAct: new(wantCat), wantState: cost.StateEstimated,
@@ -176,11 +189,7 @@ func TestActualStates(t *testing.T) {
 				Cost: new(0.015),
 				TokenUsage: &bifrost.TokenUsage{
 					PromptTokens: 1000, CompletionTokens: 100, TotalTokens: 1100,
-					Cost: &struct {
-						InputCost  float64 `json:"input_cost"`
-						OutputCost float64 `json:"output_cost"`
-						TotalCost  float64 `json:"total_cost"`
-					}{InputCost: 0.01, OutputCost: 0.005, TotalCost: 0},
+					Cost: &bifrost.TokenCost{InputCost: 0.01, OutputCost: 0.005, TotalCost: 0},
 				},
 			},
 			wantAct: new(0.015), wantState: cost.StateEstimated,
@@ -477,11 +486,7 @@ func TestBackfillEstimated(t *testing.T) {
 		ID: "old-1", Timestamp: since.Add(-time.Second), Provider: "up-a", Model: "gpt-x1", Status: "success",
 		TokenUsage: &bifrost.TokenUsage{
 			PromptTokens: 1000, CompletionTokens: 100, TotalTokens: 1100,
-			Cost: &struct {
-				InputCost  float64 `json:"input_cost"`
-				OutputCost float64 `json:"output_cost"`
-				TotalCost  float64 `json:"total_cost"`
-			}{TotalCost: 0.01},
+			Cost: &bifrost.TokenCost{TotalCost: 0.01},
 		},
 	}
 	gotOld := p.Price(old)

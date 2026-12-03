@@ -24,18 +24,19 @@ import (
 const testAdminPassword = "test-admin-password"
 
 type testEnv struct {
-	srv       *httptest.Server
-	client    *http.Client // logged in
-	system    *fakeSystem
-	providers *fakeProviders
-	aliases   *fakeAliases
-	keys      *fakeKeys
-	accounts  *fakeAccounts
-	names     *fakeNames
-	logs      *fakeLogs
-	quota     *fakeQuota
-	surplus   *fakeSurplus
-	server    *Server
+	srv        *httptest.Server
+	client     *http.Client // logged in
+	system     *fakeSystem
+	providers  *fakeProviders
+	aliases    *fakeAliases
+	keys       *fakeKeys
+	accounts   *fakeAccounts
+	names      *fakeNames
+	logs       *fakeLogs
+	quota      *fakeQuota
+	surplus    *fakeSurplus
+	costRanker *fakeCostRanker
+	server     *Server
 }
 
 // newTestEnv starts the management server over in-memory fakes and a real auth service, and logs a client in.
@@ -61,22 +62,24 @@ func newTestEnvTail(t *testing.T, tail *bifrost.Tail, buffer, backlog int) *test
 	env := &testEnv{
 		system: &fakeSystem{}, providers: &fakeProviders{}, aliases: &fakeAliases{}, keys: &fakeKeys{},
 		accounts: &fakeAccounts{}, names: &fakeNames{}, logs: &fakeLogs{}, quota: &fakeQuota{}, surplus: &fakeSurplus{},
+		costRanker: &fakeCostRanker{},
 	}
 	s := New(Deps{
-		Providers: env.providers,
-		Accounts:  env.accounts,
-		Aliases:   env.aliases,
-		Keys:      env.keys,
-		Batch:     func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) },
-		System:    env.system,
-		Names:     env.names,
-		Logs:      env.logs,
-		Costs:     NewCosts(st),
-		Quota:     env.quota,
-		Surplus:   env.surplus,
-		Tail:      tail,
-		Audit:     st,
-		Auth:      authSvc,
+		Providers:  env.providers,
+		Accounts:   env.accounts,
+		Aliases:    env.aliases,
+		Keys:       env.keys,
+		Batch:      func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) },
+		System:     env.system,
+		Names:      env.names,
+		Logs:       env.logs,
+		Costs:      NewCosts(st),
+		Quota:      env.quota,
+		Surplus:    env.surplus,
+		CostRanker: env.costRanker,
+		Tail:       tail,
+		Audit:      st,
+		Auth:       authSvc,
 
 		liveBuffer:  buffer,
 		liveBacklog: backlog,

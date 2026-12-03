@@ -2,7 +2,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 import { type AliasDraft, type AliasTarget, aliasFromDraft, toAliasTargets } from "../-lib/alias-form";
-import { compileAlias } from "../../../../client";
+import { type CostView, compileAlias } from "../../../../client";
 import { errorMessage } from "../../../../lib/api";
 
 const DEBOUNCE_MS = 300;
@@ -11,7 +11,12 @@ const DEBOUNCE_MS = 300;
  * Compiles the unsaved draft on the server, 300 ms after it last changed, and keeps the previous chain on screen
  * while the next one loads. A draft with no name or no members is not sent.
  */
-export function useChainPreview(draft: AliasDraft): { chain?: AliasTarget[]; error?: string; isLoading: boolean } {
+export function useChainPreview(draft: AliasDraft): {
+  chain?: AliasTarget[];
+  cost?: CostView;
+  error?: string;
+  isLoading: boolean;
+} {
   const body = aliasFromDraft(draft);
   const key = JSON.stringify(body);
   const [settled, setSettled] = useState(key);
@@ -31,9 +36,10 @@ export function useChainPreview(draft: AliasDraft): { chain?: AliasTarget[]; err
     retry: false,
   });
 
-  if (!enabled) return { chain: undefined, error: undefined, isLoading: false };
+  if (!enabled) return { chain: undefined, cost: undefined, error: undefined, isLoading: false };
   return {
     chain: query.isError || !query.data ? undefined : toAliasTargets(query.data.targets),
+    cost: query.isError || !query.data ? undefined : query.data.cost,
     error: query.isError ? errorMessage(query.error) : undefined,
     isLoading: key !== settled || query.isFetching,
   };

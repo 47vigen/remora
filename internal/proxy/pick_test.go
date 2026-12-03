@@ -37,15 +37,15 @@ func TestPickRoundRobin(t *testing.T) {
 	p.SetChains(c)
 	var got []string
 	for range 4 {
-		got = append(got, p.Pick("s"))
+		got = append(got, p.Pick("s", ""))
 	}
-	got = append(got, p.Pick("t"))
+	got = append(got, p.Pick("t", ""))
 	if want := []string{"a", "b", "c", "a", "x"}; !equal(got, want) {
 		t.Errorf("picks = %v, want %v", got, want)
 	}
 	// A republished chain keeps the alias's cursor.
 	p.SetChains(c)
-	if got := p.Pick("s"); got != "b" {
+	if got := p.Pick("s", ""); got != "b" {
 		t.Errorf("pick after SetChains = %q, want b", got)
 	}
 }
@@ -53,13 +53,13 @@ func TestPickRoundRobin(t *testing.T) {
 func TestPickRandom(t *testing.T) {
 	p := NewPicker(nil, draws(2))
 	p.SetChains(chains(alias.StrategyRandom, "a", "b", "c"))
-	if got := p.Pick("s"); got != "c" {
+	if got := p.Pick("s", ""); got != "c" {
 		t.Errorf("pick = %q, want c", got)
 	}
 	p = NewPicker(nil, nil)
 	p.SetChains(chains(alias.StrategyRandom, "a", "b", "c"))
 	for range 100 {
-		if got := p.Pick("s"); got != "a" && got != "b" && got != "c" {
+		if got := p.Pick("s", ""); got != "a" && got != "b" && got != "c" {
 			t.Fatalf("pick = %q, not a member", got)
 		}
 	}
@@ -74,13 +74,13 @@ func TestPickP2C(t *testing.T) {
 		started(p, "c", c)
 		return p
 	}
-	if got := setup(draws(0, 1), 3, 1, 0).Pick("s"); got != "b" {
+	if got := setup(draws(0, 1), 3, 1, 0).Pick("s", ""); got != "b" {
 		t.Errorf("draws (0,1) = %q, want b", got)
 	}
-	if got := setup(draws(0, 0, 2), 3, 1, 0).Pick("s"); got != "c" {
+	if got := setup(draws(0, 0, 2), 3, 1, 0).Pick("s", ""); got != "c" {
 		t.Errorf("draws (0,0,2) = %q, want c", got)
 	}
-	if got := setup(draws(1, 0), 0, 0, 0).Pick("s"); got != "a" {
+	if got := setup(draws(1, 0), 0, 0, 0).Pick("s", ""); got != "a" {
 		t.Errorf("tie drawn (1,0) = %q, want a", got)
 	}
 }
@@ -88,22 +88,22 @@ func TestPickP2C(t *testing.T) {
 func TestPickLeastUsed(t *testing.T) {
 	p := NewPicker(nil, nil)
 	p.SetChains(chains(alias.StrategyLeastUsed, "a", "b", "c"))
-	if got := p.Pick("s"); got != "a" {
+	if got := p.Pick("s", ""); got != "a" {
 		t.Errorf("all zero = %q, want a", got)
 	}
 	started(p, "a", 2)
-	if got := p.Pick("s"); got != "b" {
+	if got := p.Pick("s", ""); got != "b" {
 		t.Errorf("a=2 = %q, want b", got)
 	}
 }
 
 func TestPickWithoutChain(t *testing.T) {
 	p := NewPicker(nil, nil)
-	if got := p.Pick("s"); got != "" {
+	if got := p.Pick("s", ""); got != "" {
 		t.Errorf("no chains = %q", got)
 	}
 	p.SetChains(chains(alias.StrategyRandom, "a", "b"))
-	if got := p.Pick("other"); got != "" {
+	if got := p.Pick("other", ""); got != "" {
 		t.Errorf("unknown alias = %q", got)
 	}
 }
@@ -111,11 +111,11 @@ func TestPickWithoutChain(t *testing.T) {
 func TestSetChainsShrinks(t *testing.T) {
 	p := NewPicker(nil, nil)
 	p.SetChains(chains(alias.StrategyRoundRobin, "a", "b", "c"))
-	p.Pick("s")
-	p.Pick("s") // the cursor now points at c
+	p.Pick("s", "")
+	p.Pick("s", "") // the cursor now points at c
 	p.SetChains(chains(alias.StrategyRoundRobin, "a", "b"))
 	for range 10 {
-		if got := p.Pick("s"); got == "c" {
+		if got := p.Pick("s", ""); got == "c" {
 			t.Fatal("picked c after it left the chain")
 		}
 	}
@@ -129,7 +129,7 @@ func TestPickConcurrent(t *testing.T) {
 	for range 8 {
 		wg.Go(func() {
 			for range 1000 {
-				p.Started(p.Pick("s"))
+				p.Started(p.Pick("s", ""))
 			}
 		})
 	}
@@ -171,7 +171,7 @@ func TestPickLeastUsedMatchesThinkingSuffix(t *testing.T) {
 	p := NewPicker(nil, nil)
 	p.SetChains(chains(alias.StrategyLeastUsed, "ag/m(low)", "ag/n"))
 	started(p, "ag/m", 2) // served-by names the model without the suffix
-	if got := p.Pick("s"); got != "ag/n" {
+	if got := p.Pick("s", ""); got != "ag/n" {
 		t.Errorf("ag/m served twice = %q, want ag/n", got)
 	}
 }

@@ -132,6 +132,10 @@ func (s *Service) Export(ctx context.Context) (File, error) {
 		if a.Strategy != alias.StrategyPriority {
 			fa.Strategy = string(a.Strategy)
 		}
+		if a.CostMix != nil {
+			mix := *a.CostMix
+			fa.CostMix = &mix
+		}
 		for i, m := range a.Members {
 			fa.Members[i] = m.Ref
 		}

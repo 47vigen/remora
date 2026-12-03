@@ -190,6 +190,29 @@ FROM minute WHERE bucket_unix_min BETWEEN ? AND ? GROUP BY `+dimensionGroup, uni
 	return out, rows.Err()
 }
 
+// TokensByRule sums request counts and token classes since the minute bucket of since,
+// grouped by non-empty routing rule ID. Input excludes cache read and cache write tokens.
+func (s *Store) TokensByRule(ctx context.Context, since time.Time) (map[string]Mix, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT rule_id,
+    SUM(requests), SUM(MAX(0, prompt_tokens - cache_read_tokens - cache_write_tokens)),
+    SUM(completion_tokens), SUM(cache_read_tokens)
+FROM minute WHERE bucket_unix_min >= ? AND rule_id != '' GROUP BY rule_id`, unixMinute(since))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]Mix)
+	for rows.Next() {
+		var ruleID string
+		var m Mix
+		if err := rows.Scan(&ruleID, &m.Requests, &m.Input, &m.Output, &m.CacheRead); err != nil {
+			return nil, err
+		}
+		out[ruleID] = m
+	}
+	return out, rows.Err()
+}
+
 // ModelPair identifies an untranslated provider and model.
 type ModelPair struct{ Provider, Model string }
 

@@ -23,6 +23,7 @@ aliases:
   - {name: spread-lu, kind: chat, members: [up-a/lu, up-b/lu, up-c/lu], strategy: least-used}
   - {name: spread-fb, kind: chat, members: [up-a/fb, up-b/fb], strategy: least-used}
   - {name: cost, kind: chat, members: [cost-a/gpt-x1]}
+  - {name: cost-e2e, kind: chat, strategy: cost, members: [sp-plain/model-dear, sp-plain/model-cheap, up-a/m1]}
   - {name: sp-chat, kind: chat, members: [sp/m1, up-a/m1]}
 keys:
   - {name: full, value: env:E2E_KEY_FULL, allow: ["*"]}

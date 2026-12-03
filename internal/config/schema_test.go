@@ -76,6 +76,20 @@ func TestPlan02FixtureParses(t *testing.T) {
 	}
 }
 
+func TestBenchFixtureParses(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "tools", "bench", "remora.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := Parse(b)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(f.Providers) == 0 || len(f.Aliases) == 0 || len(f.Keys) == 0 {
+		t.Errorf("parsed %+v", f)
+	}
+}
+
 // The schema is published at api/remora.schema.json and embedded from this package's copy.
 func TestSchemaCopyMatchesPublished(t *testing.T) {
 	published, err := os.ReadFile(filepath.Join("..", "..", "api", "remora.schema.json"))

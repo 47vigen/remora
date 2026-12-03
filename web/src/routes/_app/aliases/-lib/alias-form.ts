@@ -1,10 +1,10 @@
-import type { Alias, AliasKind, ChainTarget, MarketModel, RoutingStrategy } from "../../../../client";
+import type { Alias, AliasKind, AliasStrategy, ChainTarget, CostMix, MarketModel } from "../../../../client";
 
 /** The shared alias kinds, in the order the editor offers them. */
 export const ALIAS_KINDS = ["chat", "embeddings", "transcription", "decisions"] as const satisfies readonly AliasKind[];
 
 /** The routing strategies, in the order the editor offers them, each with its meaning for an alias. */
-export const ALIAS_STRATEGIES: { id: RoutingStrategy; label: string; description: string }[] = [
+export const ALIAS_STRATEGIES: { id: AliasStrategy; label: string; description: string }[] = [
   { id: "priority", label: "Priority", description: "Try members in order." },
   { id: "fill-first", label: "Fill first", description: "Same as priority for an alias." },
   { id: "round-robin", label: "Round robin", description: "Members take turns." },
@@ -19,6 +19,11 @@ export const ALIAS_STRATEGIES: { id: RoutingStrategy; label: string; description
     label: "Least used",
     description: "The member with the fewest requests in the last minute goes first.",
   },
+  {
+    id: "cost",
+    label: "Cost",
+    description: "The cheapest member on the market right now; a conversation stays unless another is 20 % cheaper.",
+  },
 ];
 
 /** Capabilities the editor suggests; any other value may be typed. */
@@ -30,7 +35,8 @@ export type AliasDraft = {
   members: string[];
   capabilities: string[];
   contextWindow: number | null;
-  strategy: RoutingStrategy;
+  strategy: AliasStrategy;
+  costMix: CostMix | null;
 };
 
 /** One step of a compiled chain as the preview shows it. */
@@ -52,6 +58,7 @@ export const EMPTY_DRAFT: AliasDraft = {
   capabilities: [],
   contextWindow: null,
   strategy: "priority",
+  costMix: null,
 };
 
 /** Returns one message per invalid field; an empty object means the draft can be saved. */
@@ -77,6 +84,11 @@ export function validateAliasDraft(d: AliasDraft): Partial<Record<keyof AliasDra
 
   if (d.contextWindow !== null && !(Number.isInteger(d.contextWindow) && d.contextWindow > 0))
     errors.contextWindow = "Use a whole number above 0, or leave it empty.";
+  if (d.strategy === "cost" && d.costMix !== null) {
+    const { in: input, out, cache } = d.costMix;
+    if (![input, out, cache].every((v) => Number.isFinite(v) && v >= 0) || input + out + cache <= 0)
+      errors.costMix = "Shares must be 0 or more and add up to more than 0.";
+  }
   return errors;
 }
 
@@ -115,6 +127,7 @@ export function draftFromAlias(a: Alias): AliasDraft {
     capabilities: [...a.capabilities],
     contextWindow: a.context_window ?? null,
     strategy: a.strategy ?? "priority",
+    costMix: a.strategy === "cost" && a.cost_mix ? { ...a.cost_mix } : null,
   };
 }
 
@@ -127,6 +140,7 @@ export function aliasFromDraft(d: AliasDraft): Alias {
     strategy: d.strategy,
   };
   if (d.contextWindow !== null) alias.context_window = d.contextWindow;
+  if (d.strategy === "cost") alias.cost_mix = d.costMix ? { ...d.costMix } : null;
   return alias;
 }
 

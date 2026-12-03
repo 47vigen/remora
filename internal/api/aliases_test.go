@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/47vigen/remora/internal/alias"
+	"github.com/47vigen/remora/internal/costroute"
 )
 
 type aliasJSON struct {
@@ -108,7 +110,7 @@ func TestAliasErrors(t *testing.T) {
 		{"empty member", `{"name":"a","kind":"chat","members":[""]}`, nil, "member"},
 		{"bad name", `{"name":" a","kind":"chat","members":["or/a"]}`, nil, "name"},
 		{"negative context window", `{"name":"a","kind":"chat","members":["or/a"],"context_window":-1}`, nil, "context_window"},
-		{"unknown strategy", `{"name":"a","kind":"chat","members":["or/a"],"strategy":"fallback"}`, nil, `strategy must be one of priority, fill-first, round-robin, random, p2c, least-used; got \"fallback\"`},
+		{"unknown strategy", `{"name":"a","kind":"chat","members":["or/a"],"strategy":"fallback"}`, nil, `strategy must be one of priority, fill-first, round-robin, random, p2c, least-used, cost; got \"fallback\"`},
 		{"thinking on an api-key member", `{"name":"a","kind":"chat","members":["up-a/m1(low)"]}`, nil, "applies only to subscription models"},
 		{"unknown thinking level", `{"name":"a","kind":"chat","members":["antigravity/gemini-3-flash(extreme)"]}`, nil, `got \"extreme\"`},
 	} {
@@ -346,5 +348,305 @@ func TestCompileAliasMarket(t *testing.T) {
 	}
 	if resp.Targets[1].Market != nil {
 		t.Errorf("targets[1].market = %+v, want nil", resp.Targets[1].Market)
+	}
+}
+
+func TestFromGenAliasCost(t *testing.T) {
+	env := newTestEnv(t)
+
+	// cost without cost_mix is accepted.
+	code, body := env.do(t, env.client, http.MethodPost, "/api/aliases",
+		`{"name":"cheap","kind":"chat","members":["or/a"],"strategy":"cost"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create cost = %d %s", code, body)
+	}
+	if !strings.Contains(string(body), `"strategy":"cost"`) || strings.Contains(string(body), `"cost_mix"`) {
+		t.Errorf("create cost body = %s", body)
+	}
+
+	// cost with cost_mix round-trips through API and store.
+	code, body = env.do(t, env.client, http.MethodPut, "/api/aliases/cheap",
+		`{"name":"cheap","kind":"chat","members":["or/a"],"strategy":"cost","cost_mix":{"in":0.7,"out":0.1,"cache":0.2}}`)
+	if code != http.StatusOK {
+		t.Fatalf("put cost with mix = %d %s", code, body)
+	}
+	var got struct {
+		Strategy string `json:"strategy"`
+		CostMix  *struct {
+			In    float64 `json:"in"`
+			Out   float64 `json:"out"`
+			Cache float64 `json:"cache"`
+		} `json:"cost_mix"`
+	}
+	decode(t, body, &got)
+	if got.Strategy != "cost" || got.CostMix == nil || got.CostMix.In != 0.7 || got.CostMix.Out != 0.1 || got.CostMix.Cache != 0.2 {
+		t.Errorf("put cost with mix = %s", body)
+	}
+	stored, _ := env.aliases.Get(t.Context(), "cheap")
+	if stored.Strategy != alias.StrategyCost || stored.CostMix == nil || *stored.CostMix != (alias.CostMix{In: 0.7, Out: 0.1, Cache: 0.2}) {
+		t.Errorf("stored = %+v", stored)
+	}
+
+	// PUT with cost_mix: null clears it.
+	code, body = env.do(t, env.client, http.MethodPut, "/api/aliases/cheap",
+		`{"name":"cheap","kind":"chat","members":["or/a"],"strategy":"cost","cost_mix":null}`)
+	if code != http.StatusOK {
+		t.Fatalf("put cost null mix = %d %s", code, body)
+	}
+	stored, _ = env.aliases.Get(t.Context(), "cheap")
+	if stored.CostMix != nil {
+		t.Errorf("stored CostMix after null = %+v, want nil", stored.CostMix)
+	}
+
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{
+			"cost_mix with random",
+			`{"name":"bad1","kind":"chat","members":["or/a"],"strategy":"random","cost_mix":{"in":0.7,"out":0.1,"cache":0.2}}`,
+			"cost_mix applies only to strategy cost",
+		},
+		{
+			"cost_mix with default priority",
+			`{"name":"bad2","kind":"chat","members":["or/a"],"cost_mix":{"in":1,"out":0,"cache":0}}`,
+			"cost_mix applies only to strategy cost",
+		},
+		{
+			"zero sum",
+			`{"name":"bad3","kind":"chat","members":["or/a"],"strategy":"cost","cost_mix":{"in":0,"out":0,"cache":0}}`,
+			"cost_mix: shares must be ≥ 0 and add up to more than 0",
+		},
+		{
+			"negative share",
+			`{"name":"bad4","kind":"chat","members":["or/a"],"strategy":"cost","cost_mix":{"in":-1,"out":1,"cache":0}}`,
+			"cost_mix: shares must be ≥ 0 and add up to more than 0",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, body := env.do(t, env.client, http.MethodPost, "/api/aliases", tc.body)
+			if code != http.StatusBadRequest || !strings.Contains(string(body), tc.want) {
+				t.Errorf("post = %d %s, want 400 containing %q", code, body, tc.want)
+			}
+		})
+	}
+}
+
+func TestGetAliasChainCostView(t *testing.T) {
+	env := newTestEnv(t)
+	env.aliases.m = map[string]alias.Alias{
+		"cheap": {
+			Name:     "cheap",
+			Kind:     alias.KindChat,
+			Strategy: alias.StrategyCost,
+			Members:  []alias.Member{{Ref: "sp/dear"}, {Ref: "sp/best"}, {Ref: "up-a/m1"}, {Ref: "sp/cool"}},
+		},
+	}
+	until := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	env.aliases.setCooling(Cooling{Target: alias.Target{Provider: "sp", Model: "cool"}, Until: until, Reason: "429"})
+
+	usdBest := 0.175
+	discBest := 50.0
+	trendBest := "down"
+	hsBest := 3
+	usdDear := 0.525
+	hsDear := 2
+
+	var gotAlias alias.Alias
+	var gotRefs []string
+	var gotCooling map[alias.Target]time.Time
+	env.costRanker.explainFn = func(a alias.Alias, refs []string, cooling map[alias.Target]time.Time) costroute.View {
+		gotAlias = a
+		gotRefs = slices.Clone(refs)
+		gotCooling = cooling
+		return costroute.View{
+			Mix:       alias.CostMix{In: 0.75, Out: 0.25, Cache: 0},
+			MixSource: "default",
+			Pick:      "sp/best",
+			Reason:    "Cheapest live member at this alias's token mix.",
+			Members: []costroute.MemberView{
+				{Ref: "sp/best", State: "priced", EffectiveUSD: &usdBest, DiscountPct: &discBest, Trend: &trendBest, HealthySellers: &hsBest},
+				{Ref: "sp/dear", State: "priced", EffectiveUSD: &usdDear, HealthySellers: &hsDear},
+				{Ref: "up-a/m1", State: "unpriced"},
+				{Ref: "sp/cool", State: "cooling"},
+			},
+		}
+	}
+
+	code, body := env.do(t, env.client, http.MethodGet, "/api/aliases/cheap/chain", "")
+	if code != http.StatusOK {
+		t.Fatalf("chain = %d %s", code, body)
+	}
+	if gotAlias.Name != "cheap" || gotAlias.Strategy != alias.StrategyCost {
+		t.Errorf("Explain got alias %+v", gotAlias)
+	}
+	if !slices.Equal(gotRefs, []string{"sp/dear", "sp/best", "up-a/m1", "sp/cool"}) {
+		t.Errorf("Explain got refs = %v", gotRefs)
+	}
+	if _, ok := gotCooling[alias.Target{Provider: "sp", Model: "cool"}]; !ok {
+		t.Errorf("Explain got cooling = %v, missing sp/cool", gotCooling)
+	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatal(err)
+	}
+	costObj, ok := raw["cost"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing cost object in %s", body)
+	}
+	if costObj["pick"] != "sp/best" || costObj["reason"] != "Cheapest live member at this alias's token mix." || costObj["mix_source"] != "default" {
+		t.Errorf("cost summary = %v", costObj)
+	}
+	members, ok := costObj["members"].([]any)
+	if !ok || len(members) != 4 {
+		t.Fatalf("cost.members = %v", costObj["members"])
+	}
+	m0 := members[0].(map[string]any)
+	if m0["ref"] != "sp/best" || m0["state"] != "priced" || m0["effective_usd_per_mtok"] != 0.175 ||
+		m0["discount_pct"] != 50.0 || m0["trend"] != "down" || m0["healthy_sellers"] != float64(3) {
+		t.Errorf("members[0] = %v", m0)
+	}
+	m1 := members[1].(map[string]any)
+	if m1["ref"] != "sp/dear" || m1["effective_usd_per_mtok"] != 0.525 {
+		t.Errorf("members[1] = %v", m1)
+	}
+	if _, exists := m1["discount_pct"]; exists {
+		t.Errorf("members[1] unexpectedly has discount_pct: %v", m1)
+	}
+	if _, exists := m1["trend"]; exists {
+		t.Errorf("members[1] unexpectedly has trend: %v", m1)
+	}
+	m2 := members[2].(map[string]any)
+	if m2["ref"] != "up-a/m1" || m2["state"] != "unpriced" {
+		t.Errorf("members[2] = %v", m2)
+	}
+	for _, key := range []string{"effective_usd_per_mtok", "discount_pct", "trend", "healthy_sellers"} {
+		if _, exists := m2[key]; exists {
+			t.Errorf("unpriced member unexpectedly has key %q: %v", key, m2)
+		}
+	}
+	m3 := members[3].(map[string]any)
+	if m3["ref"] != "sp/cool" || m3["state"] != "cooling" {
+		t.Errorf("members[3] = %v", m3)
+	}
+}
+
+func TestGetAliasChainNoCostViewForPriority(t *testing.T) {
+	env := newTestEnv(t)
+	env.aliases.m = map[string]alias.Alias{
+		"fast": {Name: "fast", Kind: alias.KindChat, Strategy: alias.StrategyPriority, Members: []alias.Member{{Ref: "or/a"}, {Ref: "ag/b"}}},
+	}
+	called := false
+	env.costRanker.explainFn = func(alias.Alias, []string, map[alias.Target]time.Time) costroute.View {
+		called = true
+		return costroute.View{}
+	}
+
+	code, body := env.do(t, env.client, http.MethodGet, "/api/aliases/fast/chain", "")
+	if code != http.StatusOK {
+		t.Fatalf("chain = %d %s", code, body)
+	}
+	if called {
+		t.Fatal("Explain should not be called for priority alias")
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := raw["cost"]; exists {
+		t.Fatalf("priority alias unexpectedly returned cost key: %s", body)
+	}
+}
+
+func TestCompileAliasCostView(t *testing.T) {
+	env := newTestEnv(t)
+	env.costRanker.ranker = costroute.New(nil, nil, nil)
+
+	code, body := env.do(t, env.client, http.MethodPost, "/api/aliases/compile",
+		`{"name":"draft-cost","kind":"chat","strategy":"cost","cost_mix":{"in":0.7,"out":0.1,"cache":0.2},"members":["sp/a","up-a/b"]}`)
+	if code != http.StatusOK {
+		t.Fatalf("compile = %d %s", code, body)
+	}
+	var raw struct {
+		Targets []struct {
+			Provider string `json:"provider"`
+			Model    string `json:"model"`
+		} `json:"targets"`
+		Cost *struct {
+			Mix struct {
+				In    float64 `json:"in"`
+				Out   float64 `json:"out"`
+				Cache float64 `json:"cache"`
+			} `json:"mix"`
+			MixSource string `json:"mix_source"`
+			Pick      string `json:"pick"`
+			Reason    string `json:"reason"`
+			Members   []struct {
+				Ref   string `json:"ref"`
+				State string `json:"state"`
+			} `json:"members"`
+		} `json:"cost"`
+	}
+	decode(t, body, &raw)
+	if len(raw.Targets) != 2 {
+		t.Fatalf("targets = %v", raw.Targets)
+	}
+	if raw.Cost == nil {
+		t.Fatalf("expected cost view in %s", body)
+	}
+	if raw.Cost.MixSource != "pinned" {
+		t.Errorf("mix_source = %q, want pinned", raw.Cost.MixSource)
+	}
+	if raw.Cost.Mix.In != 0.7 || raw.Cost.Mix.Out != 0.1 || raw.Cost.Mix.Cache != 0.2 {
+		t.Errorf("mix = %+v, want {0.7 0.1 0.2}", raw.Cost.Mix)
+	}
+	if raw.Cost.Pick != "sp/a" || raw.Cost.Reason == "" || len(raw.Cost.Members) != 2 {
+		t.Errorf("cost = %+v", raw.Cost)
+	}
+}
+
+func TestCostAliasViewFiltersUnavailableSubscriptionMembers(t *testing.T) {
+	env := newTestEnv(t)
+	env.server.d.Available = func(targets []alias.Target) ([]alias.Target, []string) {
+		var kept []alias.Target
+		var skipped []string
+		for _, tgt := range targets {
+			if tgt.Provider == "codex" {
+				skipped = append(skipped, tgt.Provider)
+				continue
+			}
+			kept = append(kept, tgt)
+		}
+		return kept, skipped
+	}
+	env.costRanker.ranker = costroute.New(nil, nil, nil)
+	if code, body := env.do(t, env.client, http.MethodPost, "/api/aliases",
+		`{"name":"cheap","kind":"chat","strategy":"cost","members":["codex/gpt-5","up-a/m1"]}`); code != http.StatusCreated {
+		t.Fatalf("create alias = %d %s", code, body)
+	}
+
+	var got struct {
+		Cost *struct {
+			Pick string `json:"pick"`
+		} `json:"cost"`
+	}
+	code, body := env.do(t, env.client, http.MethodGet, "/api/aliases/cheap/chain", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET chain status %d: %s", code, body)
+	}
+	decode(t, body, &got)
+	if got.Cost == nil || got.Cost.Pick != "up-a/m1" {
+		t.Fatalf("GET chain cost = %+v, want pick up-a/m1", got.Cost)
+	}
+
+	got.Cost = nil
+	code, body = env.do(t, env.client, http.MethodPost, "/api/aliases/compile",
+		`{"name":"cheap","kind":"chat","strategy":"cost","members":["codex/gpt-5","up-a/m1"]}`)
+	if code != http.StatusOK {
+		t.Fatalf("POST compile status %d: %s", code, body)
+	}
+	decode(t, body, &got)
+	if got.Cost == nil || got.Cost.Pick != "up-a/m1" {
+		t.Fatalf("POST compile cost = %+v, want pick up-a/m1", got.Cost)
 	}
 }

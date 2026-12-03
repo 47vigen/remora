@@ -604,3 +604,59 @@ func TestWrite_SerialisesAcrossProcesses(t *testing.T) {
 		}
 	}
 }
+
+func TestPutAliasCostMixRoundTrip(t *testing.T) {
+	ctx := t.Context()
+	s := openSealed(t)
+
+	mix := alias.CostMix{In: 0.7, Out: 0.1, Cache: 0.2}
+	withMix := alias.Alias{
+		Name:     "cheap",
+		Kind:     alias.KindChat,
+		Members:  []alias.Member{{Ref: "up-a/m1"}},
+		Strategy: alias.StrategyCost,
+		CostMix:  &mix,
+	}
+	withoutMix := alias.Alias{
+		Name:     "learned",
+		Kind:     alias.KindChat,
+		Members:  []alias.Member{{Ref: "up-a/m1"}},
+		Strategy: alias.StrategyCost,
+	}
+	write(t, s, func(ctx context.Context, tx *Tx) error {
+		if err := tx.PutAlias(ctx, withMix); err != nil {
+			return err
+		}
+		return tx.PutAlias(ctx, withoutMix)
+	})
+
+	all, err := s.Aliases(ctx)
+	if err != nil {
+		t.Fatalf("Aliases: %v", err)
+	}
+	if !reflect.DeepEqual(all["cheap"].CostMix, &mix) {
+		t.Errorf("cheap.CostMix = %+v, want %+v", all["cheap"].CostMix, &mix)
+	}
+	if all["learned"].CostMix != nil {
+		t.Errorf("learned.CostMix = %+v, want nil", all["learned"].CostMix)
+	}
+
+	if err := s.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	got, ok, err := s.Alias(ctx, "cheap")
+	if err != nil || !ok || !reflect.DeepEqual(got.CostMix, &mix) {
+		t.Errorf("snapshot Alias(cheap) = (%+v, %v, %v), want CostMix %+v", got, ok, err, &mix)
+	}
+
+	// Clearing CostMix back to nil writes SQL NULL.
+	withMix.CostMix = nil
+	write(t, s, func(ctx context.Context, tx *Tx) error { return tx.PutAlias(ctx, withMix) })
+	all, err = s.Aliases(ctx)
+	if err != nil {
+		t.Fatalf("Aliases after clear: %v", err)
+	}
+	if all["cheap"].CostMix != nil {
+		t.Errorf("cleared cheap.CostMix = %+v, want nil", all["cheap"].CostMix)
+	}
+}

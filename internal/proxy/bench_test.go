@@ -161,6 +161,27 @@ func BenchmarkPickP2C(b *testing.B) {
 	p.SetChains(map[string]alias.Chain{"spread": {Strategy: alias.StrategyP2C, Members: []string{"up/m1", "up/m2", "up/m3", "up/m4"}}})
 	b.ReportAllocs()
 	for b.Loop() {
-		p.Started(p.Pick("spread"))
+		p.Started(p.Pick("spread", ""))
+	}
+}
+
+// BenchmarkPickCostSticky is the per-request cost the picker adds for a sticky hit on a 4-member cost alias.
+func BenchmarkPickCostSticky(b *testing.B) {
+	p := NewPicker(nil, nil)
+	p.SetChains(map[string]alias.Chain{
+		"cost": {
+			Strategy: alias.StrategyCost,
+			Members:  []string{"sur/m1", "sur/m2", "sur/m3", "sur/m4"},
+			Prices:   []int64{100, 110, 120, -1},
+		},
+	})
+	if got := p.Pick("cost", "sess-1"); got != "sur/m1" {
+		b.Fatalf("prime pick = %q, want sur/m1", got)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if got := p.Pick("cost", "sess-1"); got != "sur/m1" {
+			b.Fatalf("pick = %q", got)
+		}
 	}
 }

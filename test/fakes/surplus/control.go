@@ -18,6 +18,9 @@ func (f *Fake) controlRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /_control/surplus/{name}/paths", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, f.Paths(r.PathValue("name")))
 	})
+	mux.HandleFunc("GET /_control/surplus/{name}/headers", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, f.Headers(r.PathValue("name")))
+	})
 	mux.HandleFunc("GET /_control/surplus/{name}/requests", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, f.Requests(r.PathValue("name")))
 	})

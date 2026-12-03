@@ -80,12 +80,18 @@ type Reconciler struct {
 	// Also runs in every SyncAll (so in every Run pass) before the front-door pass: work that belongs to the same
 	// reconcile cycle, such as the OAuth engine's own reconciliation. Errors are joined with the pass's.
 	Also []func(ctx context.Context) error
-	// Publish, when set, receives the live chains of every spreading alias after a pass commits; never inside Batch's
-	// nested calls, never after a rollback.
-	Publish    func(chains map[string]alias.Chain)
-	Interval   time.Duration // 0 = 60s
-	ForceEvery time.Duration // 0 = 1h between full syncs
-	MaxDepth   int           // 0 = alias.DefaultMaxDepth
+	// Publish, when set, receives the live chains of every spreading or cost alias after a pass commits; never inside
+	// Batch's nested calls, never after a rollback.
+	Publish func(chains map[string]alias.Chain)
+	// Rank orders a cost alias's live member refs and returns each member's effective price in micro-USD per 1 M
+	// tokens (-1 = unpriced). Nil keeps declared order with all prices -1.
+	Rank func(a alias.Alias, refs []string) (ordered []string, prices []int64)
+	// RuleAliases, when set, receives every pushed alias routing rule id (default and member rules) mapped to its
+	// alias name after a pass commits; never inside Batch's nested calls, never after a rollback.
+	RuleAliases func(ids map[string]string)
+	Interval    time.Duration // 0 = 60s
+	ForceEvery  time.Duration // 0 = 1h between full syncs
+	MaxDepth    int           // 0 = alias.DefaultMaxDepth
 	// RestartCount, when set, reports the total engine restarts this process has seen.
 	RestartCount func() int
 	// SonioxURL is the speech adapter's base URL, e.g. "http://127.0.0.1:18090"; "" = a soniox provider is invalid.
@@ -195,6 +201,9 @@ func (r *Reconciler) runPasses(ctx context.Context, commit func(context.Context,
 			if r.Publish != nil {
 				r.Publish(p.desired.Chains)
 			}
+			if r.RuleAliases != nil {
+				r.RuleAliases(p.ruleAliases)
+			}
 		}
 		return err
 	}
@@ -285,17 +294,18 @@ func (r *Reconciler) Run(ctx context.Context) {
 
 // pass carries the read snapshot and buffers engine output until the generation can be checked.
 type pass struct {
-	r          *Reconciler
-	desired    *desiredState
-	generation int64
-	sign       func([]byte) ([]byte, error)
-	forceAll   bool
-	force      map[string]bool // objects to push even when their MAC matches
-	touched    map[string]bool // objects this pass sent a mutating call for
-	macs       map[string]string
-	aliasIDs   map[string]string
-	ruleIDs    map[string]string
-	vks        []recordedVK
+	r           *Reconciler
+	desired     *desiredState
+	generation  int64
+	sign        func([]byte) ([]byte, error)
+	forceAll    bool
+	force       map[string]bool // objects to push even when their MAC matches
+	touched     map[string]bool // objects this pass sent a mutating call for
+	macs        map[string]string
+	aliasIDs    map[string]string
+	ruleIDs     map[string]string
+	ruleAliases map[string]string
+	vks         []recordedVK
 }
 
 type recordedVK struct{ key, id, value string }
@@ -630,6 +640,7 @@ func (p *pass) pushRules(ctx context.Context, d *desiredState, eng []bifrost.Rou
 
 	kept := map[string]string{} // rule name → id of the engine rule kept
 	p.ruleIDs = map[string]string{}
+	p.ruleAliases = map[string]string{}
 	for _, dr := range d.Rules {
 		name := dr.Rule.Name
 		var cur *bifrost.RoutingRule
@@ -679,6 +690,9 @@ func (p *pass) pushRules(ctx context.Context, d *desiredState, eng []bifrost.Rou
 		kept[name] = rule.ID
 		if dr.Alias != "" {
 			p.ruleIDs[dr.Alias] = rule.ID
+			p.ruleAliases[rule.ID] = dr.Alias
+		} else if dr.Owner != "" {
+			p.ruleAliases[rule.ID] = dr.Owner
 		}
 	}
 	var out []stale

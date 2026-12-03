@@ -222,8 +222,8 @@ A subscription model in an alias may carry an explicit thinking level as a suffi
 ## Routing strategies
 
 Six strategies decide which member of an alias, and which account of a subscription provider, a request tries
-first. "Live" means not cooling and not disabled. "Busy" means requests started in the last 60 seconds, counted in
-memory (a restart resets it). Ties go to the declared order.
+first; aliases add a seventh, `cost`. "Live" means not cooling and not disabled. "Busy" means requests started in the
+last 60 seconds, counted in memory (a restart resets it). Ties go to the declared order.
 
 | strategy | first pick | fallback after the first pick |
 |---|---|---|
@@ -233,11 +233,20 @@ memory (a restart resets it). Ties go to the declared order.
 | `random` | uniform over the live members | the other live members, rotated from the pick |
 | `p2c` | two distinct live members at random; the less busy one wins | the other live members, rotated from the pick |
 | `least-used` | the least busy live member | the other live members, rotated from the pick |
+| `cost` | the cheapest live member at the alias's token mix (Surplus members by market price; other members after, in order) | the rest in that order |
 
 - **Aliases.** Set `strategy` on the alias (form, API or `remora.yaml`); omitted means `priority`. For an alias,
   `priority` and `fill-first` behave the same: cooling already moves a request past a member that stopped answering.
-  A WebSocket session on `/v1/responses` always uses the declared order, because its headers are fixed before any
-  model is known. With a spreading strategy, the turns of one conversation may land on different members.
+  A WebSocket session on `/v1/responses` always uses the declared order (or for `cost`, the cost order of the last
+  compile without stickiness), because its headers are fixed before any model is known. With a spreading strategy, the
+  turns of one conversation may land on different members.
+- **Cost routing (`cost`, alias-only).** Surplus members are priced at the alias's 7-day learned token mix (defaulting
+  to 3 input : 1 output under 50 requests, or pinned via `cost_mix`), and non-Surplus or unpriced members follow in
+  declared order; without market prices, `cost` behaves as `priority`. A conversation keeps its member on the
+  affinity key until another live member is at least 20 % cheaper, with 1-hour idle expiry in memory only (a restart
+  costs one cache miss per session). A Surplus floor refusal (`404 minimum_discount_not_met`) carries no `param`, so
+  it falls back in-request and cools the member for `Retry-After` or 60 s; members with zero healthy sellers are
+  pre-filtered out of the ranking.
 - **Accounts.** Each subscription provider has one strategy, default `round-robin`, set on its page in the console,
   through `PUT /api/accounts/strategies/{provider}`, or in `remora.yaml` as `account_strategies: {codex: p2c}`. Each
   account has a priority number, default 0, editable on the same page: `priority` honours the numbers and takes turns

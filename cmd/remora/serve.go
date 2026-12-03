@@ -25,6 +25,7 @@ import (
 	"github.com/47vigen/remora/internal/config"
 	"github.com/47vigen/remora/internal/cooling"
 	"github.com/47vigen/remora/internal/cost"
+	"github.com/47vigen/remora/internal/costroute"
 	"github.com/47vigen/remora/internal/engine/bifrost"
 	"github.com/47vigen/remora/internal/engine/cliproxyapi"
 	"github.com/47vigen/remora/internal/mcp"
@@ -275,12 +276,18 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 			surplusWorker.Wake()
 		}
 	}
+	var tokensByRule func(context.Context, time.Time) (map[string]stats.Mix, error)
+	if rollup != nil {
+		tokensByRule = rollup.TokensByRule
+	}
+	ranker := wireCostRanker(rec, surplusWorker, &surplusSet, tokensByRule)
 	if err := rec.SyncAll(ctx); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		logger.Error("initial reconcile failed; retrying on the timer", "err", err)
 	}
+	refreshInitialCostMix(ctx, ranker, rec.Sync, logger)
 	// These loops end before the engines stop and the stores close.
 	rctx, rcancel := context.WithCancel(ctx)
 	var loops sync.WaitGroup
@@ -324,6 +331,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	})
 	accts.OnChange = qs.Wake
 	loops.Go(func() { qs.Run(rctx) })
+	startCostSync(rctx, &loops, ranker, surplusWorker, rec.Sync, logger)
 	loops.Go(func() { surplusWorker.Run(rctx) })
 	loops.Go(func() { surplusCharges.Run(rctx) })
 	defer func() {
@@ -344,23 +352,25 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 		statsSrc = rollup
 	}
 	mgmt := api.New(api.Deps{
-		Providers: api.NewProviders(st, rec, fd, soniox.NewClient(cfg.SonioxBaseURL, &http.Client{})),
-		Accounts:  api.NewAccounts(accts),
-		Aliases:   api.NewAliases(st, rec, cooler.Snapshot),
-		Keys:      api.NewKeys(st, rec),
-		Batch:     rec.Batch,
-		System:    api.NewSystem(sup),
-		Names:     api.NewNames(st),
-		Logs:      fd,
-		Stats:     statsSrc,
-		Costs:     api.NewCosts(st),
-		Pricer:    pricer,
-		Quota:     api.NewQuota(accts, qs),
-		Surplus:   surplusWorker,
-		Tail:      liveTail,
-		Audit:     st,
-		Auth:      authSvc,
-		Log:       logger,
+		Providers:  api.NewProviders(st, rec, fd, soniox.NewClient(cfg.SonioxBaseURL, &http.Client{})),
+		Accounts:   api.NewAccounts(accts),
+		Aliases:    api.NewAliases(st, rec, cooler.Snapshot),
+		Keys:       api.NewKeys(st, rec),
+		Batch:      rec.Batch,
+		System:     api.NewSystem(sup),
+		Names:      api.NewNames(st),
+		Logs:       fd,
+		Stats:      statsSrc,
+		Costs:      api.NewCosts(st),
+		Pricer:     pricer,
+		Quota:      api.NewQuota(accts, qs),
+		Surplus:    surplusWorker,
+		CostRanker: ranker,
+		Available:  accts.Available,
+		Tail:       liveTail,
+		Audit:      st,
+		Auth:       authSvc,
+		Log:        logger,
 	})
 	mgmtH := mgmt.Handler()
 	mux.Handle("/api/", mgmtH)
@@ -774,6 +784,79 @@ func (s *surplusProviders) has(provider string) bool {
 	}
 	_, ok := (*cur)[provider]
 	return ok
+}
+
+type surplusMarketSource interface {
+	Market(model string) (surplus.Quote, bool)
+	IsReady() bool
+	OnUpdate(fn func())
+}
+
+type surplusMarket struct {
+	worker    surplusMarketSource
+	providers *surplusProviders
+}
+
+func (m surplusMarket) Quote(provider, model string) (surplus.Quote, bool) {
+	if m.worker == nil || m.providers == nil || !m.providers.has(provider) {
+		return surplus.Quote{}, false
+	}
+	return m.worker.Market(model)
+}
+
+func (m surplusMarket) Ready() bool {
+	return m.worker != nil && m.worker.IsReady()
+}
+
+func wireCostRanker(
+	rec *reconcile.Reconciler,
+	worker surplusMarketSource,
+	providers *surplusProviders,
+	tokens func(context.Context, time.Time) (map[string]stats.Mix, error),
+) *costroute.Ranker {
+	ranker := costroute.New(surplusMarket{worker: worker, providers: providers}, tokens, nil)
+	rec.Rank = ranker.Order
+	rec.RuleAliases = ranker.SetRuleAliases
+	return ranker
+}
+
+func refreshInitialCostMix(ctx context.Context, ranker *costroute.Ranker, syncFn func(context.Context) error, logger *slog.Logger) {
+	if err := ranker.RefreshMix(ctx); err != nil && ctx.Err() == nil {
+		logger.Warn("initial cost mix refresh failed; using default", "err", err)
+	}
+	if err := syncFn(ctx); err != nil && ctx.Err() == nil {
+		logger.Warn("reconcile after initial cost mix refresh failed; retrying on the timer", "err", err)
+	}
+}
+
+func startCostSync(
+	rctx context.Context,
+	loops *sync.WaitGroup,
+	ranker *costroute.Ranker,
+	worker surplusMarketSource,
+	syncFn func(context.Context) error,
+	logger *slog.Logger,
+) {
+	marketUpdates := make(chan struct{}, 1) // coalesces market refreshes so OnUpdate never blocks the worker
+	worker.OnUpdate(func() {
+		select {
+		case marketUpdates <- struct{}{}:
+		default:
+		}
+	})
+	loops.Go(func() {
+		for {
+			select {
+			case <-rctx.Done():
+				return
+			case <-marketUpdates:
+				if err := syncFn(rctx); err != nil && rctx.Err() == nil {
+					logger.Warn("reconcile cost market update; retrying on the timer", "err", err)
+				}
+			}
+		}
+	})
+	loops.Go(func() { ranker.Run(rctx, syncFn) })
 }
 
 func providerKeySecret(ctx context.Context, st *store.Store, keyID string) (string, error) {

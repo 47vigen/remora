@@ -9,6 +9,7 @@ import (
 
 	"github.com/47vigen/remora/internal/alias"
 	"github.com/47vigen/remora/internal/api/gen"
+	"github.com/47vigen/remora/internal/costroute"
 	"github.com/47vigen/remora/internal/engine/cliproxyapi"
 	"github.com/47vigen/remora/internal/store"
 	"github.com/47vigen/remora/internal/surplus"
@@ -28,8 +29,11 @@ func toGenAlias(a alias.Alias) gen.Alias {
 		cw := a.ContextWindow
 		out.ContextWindow = &cw
 	}
-	st := gen.RoutingStrategy(cmp.Or(a.Strategy, alias.StrategyPriority))
+	st := gen.AliasStrategy(cmp.Or(a.Strategy, alias.StrategyPriority))
 	out.Strategy = &st
+	if a.CostMix != nil {
+		out.CostMix = &gen.CostMix{In: a.CostMix.In, Out: a.CostMix.Out, Cache: a.CostMix.Cache}
+	}
 	return out
 }
 
@@ -66,11 +70,25 @@ func fromGenAlias(b *gen.Alias) (alias.Alias, error) {
 	}
 	a.Strategy = alias.StrategyPriority
 	if b.Strategy != nil {
-		if a.Strategy = alias.Strategy(*b.Strategy); !a.Strategy.Valid() {
-			return alias.Alias{}, badStrategy(a.Strategy)
+		if a.Strategy = alias.Strategy(*b.Strategy); !a.Strategy.ValidForAlias() {
+			return alias.Alias{}, badAliasStrategy(a.Strategy)
 		}
 	}
+	if b.CostMix != nil {
+		if a.Strategy != alias.StrategyCost {
+			return alias.Alias{}, badRequest("cost_mix applies only to strategy cost")
+		}
+		mix := alias.CostMix{In: b.CostMix.In, Out: b.CostMix.Out, Cache: b.CostMix.Cache}
+		if !mix.Valid() {
+			return alias.Alias{}, badRequest("cost_mix: shares must be ≥ 0 and add up to more than 0")
+		}
+		a.CostMix = &mix
+	}
 	return a, nil
+}
+
+func badAliasStrategy(st alias.Strategy) error {
+	return badRequest(fmt.Sprintf("strategy must be one of priority, fill-first, round-robin, random, p2c, least-used, cost; got %q", st))
 }
 
 func badStrategy(st alias.Strategy) error {
@@ -255,6 +273,15 @@ func (s *Server) GetAliasChain(ctx context.Context, req gen.GetAliasChainRequest
 	if err != nil {
 		return nil, err
 	}
+	if s.d.CostRanker != nil {
+		a, err := s.d.Aliases.Get(ctx, req.Name)
+		if err != nil {
+			return nil, err
+		}
+		if a.Strategy == alias.StrategyCost {
+			chain.Cost = toCostView(s.d.CostRanker.Explain(a, targetRefs(s.availableTargets(targets)), cooling))
+		}
+	}
 	return gen.GetAliasChain200JSONResponse(chain), nil
 }
 
@@ -279,7 +306,75 @@ func (s *Server) CompileAlias(ctx context.Context, req gen.CompileAliasRequestOb
 	if err != nil {
 		return nil, err
 	}
+	if s.d.CostRanker != nil && a.Strategy == alias.StrategyCost {
+		chain.Cost = toCostView(s.d.CostRanker.Explain(a, targetRefs(s.availableTargets(targets)), cooling))
+	}
 	return gen.CompileAlias200JSONResponse(chain), nil
+}
+
+func (s *Server) availableTargets(targets []alias.Target) []alias.Target {
+	if s.d.Available == nil || len(targets) == 0 {
+		return targets
+	}
+	if kept, _ := s.d.Available(slices.Clone(targets)); len(kept) > 0 {
+		return kept
+	}
+	return targets
+}
+
+func targetRefs(targets []alias.Target) []string {
+	refs := make([]string, 0, len(targets))
+	seen := make(map[alias.Target]bool, len(targets))
+	for _, t := range targets {
+		if seen[t] {
+			continue
+		}
+		seen[t] = true
+		refs = append(refs, t.Provider+"/"+t.Model)
+	}
+	return refs
+}
+
+func toCostView(v costroute.View) *gen.CostView {
+	members := make([]gen.CostMember, 0, len(v.Members))
+	for _, m := range v.Members {
+		cm := gen.CostMember{
+			Ref:   m.Ref,
+			State: gen.CostMemberState(m.State),
+		}
+		if m.EffectiveUSD != nil {
+			usd := *m.EffectiveUSD
+			cm.EffectiveUsdPerMtok = &usd
+		}
+		if m.DiscountPct != nil {
+			dp := *m.DiscountPct
+			cm.DiscountPct = &dp
+		}
+		if m.Trend != nil {
+			tr := *m.Trend
+			cm.Trend = &tr
+		}
+		if m.HealthySellers != nil {
+			hs := *m.HealthySellers
+			cm.HealthySellers = &hs
+		}
+		members = append(members, cm)
+	}
+	out := &gen.CostView{
+		Mix: gen.CostMix{
+			In:    v.Mix.In,
+			Out:   v.Mix.Out,
+			Cache: v.Mix.Cache,
+		},
+		MixSource: gen.CostViewMixSource(v.MixSource),
+		Members:   members,
+		Reason:    v.Reason,
+	}
+	if v.Pick != "" {
+		pick := v.Pick
+		out.Pick = &pick
+	}
+	return out
 }
 
 // ListCooling lists the cooling targets, each with the aliases whose chain reaches it, one page at a time. The
