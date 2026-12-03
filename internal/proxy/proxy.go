@@ -60,7 +60,6 @@ type Proxy struct {
 	// Picker, when set, picks the first member of a spreading alias's request (X-Remora-First).
 	Picker *Picker
 	// Cooler, when set, admits half-open probes. MaxAliasDepth matches the reconciler.
-	// shortcut: Half-open probes are HTTP only; WebSocket sessions use the precompiled chain. Add per-frame admission if they need to probe.
 	Cooler        *cooling.Cooler
 	MaxAliasDepth int
 	// Charges, when set, receives Surplus charge metadata and body-completion events for served responses.

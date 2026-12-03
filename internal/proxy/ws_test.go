@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/47vigen/remora/internal/alias"
+	"github.com/47vigen/remora/internal/cooling"
 
 	"github.com/coder/websocket"
 
@@ -416,4 +417,252 @@ func TestWSHandshakeDropsFirstHeader(t *testing.T) {
 	if got := f.seen().header.Values(alias.FirstHeader); len(got) != 0 {
 		t.Errorf("upstream handshake carried %s: %q", alias.FirstHeader, got)
 	}
+}
+
+func TestWSProbesTrippedMember(t *testing.T) {
+	trip := func(t *testing.T, c *cooling.Cooler, now time.Time, targets ...alias.Target) {
+		t.Helper()
+		for _, target := range targets {
+			for range 5 {
+				if err := c.Observe(t.Context(), cooling.Event{Target: target, At: now, StatusCode: http.StatusServiceUnavailable}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+
+	t.Run("denied_then_admitted_probe_succeeds", func(t *testing.T) {
+		f := newFixture(t)
+		var now atomic.Int64
+		now.Store(time.Now().UnixNano())
+		clock := func() time.Time { return time.Unix(0, now.Load()) }
+		f.px.Cooler = cooling.New(cooling.Config{}, nil, clock, nil)
+
+		upA := alias.Target{Provider: "up-a", Model: "m1"}
+		upB := alias.Target{Provider: "up-b", Model: "m1"}
+		trip(t, f.px.Cooler, clock(), upA, upB)
+
+		var calls atomic.Int32
+		echo := &wsEcho{reply: func(frame string) string {
+			switch calls.Add(1) {
+			case 1:
+				return `{"type":"response.completed","response":{"id":"r1","status":"completed"}}`
+			case 2:
+				return `{"type":"response.done","response":{"id":"r2"}}`
+			default:
+				return frame
+			}
+		}}
+		f.upstream(echo.handler(t))
+
+		c, _, err := f.dialWS(t, keyLimited)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+
+		// All members are in an open breaker with no probe slot yet: denied without reaching upstream.
+		got := wsRoundTrip(t, c, createFrame("fast"))
+		var ev struct {
+			Type   string `json:"type"`
+			Status int    `json:"status"`
+			Error  struct {
+				Code, Message string
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(got), &ev); err != nil {
+			t.Fatalf("unmarshal denied event %q: %v", got, err)
+		}
+		if ev.Type != "error" || ev.Status != http.StatusServiceUnavailable || ev.Error.Code != "upstream_unavailable" {
+			t.Fatalf("denied event = %s, want 503 upstream_unavailable", got)
+		}
+		if n := len(echo.recorded()); n != 0 {
+			t.Fatalf("upstream saw %d frames on denied admission, want 0", n)
+		}
+
+		// Advance past cooldown: session stays open and next response.create probes up-a/m1.
+		now.Add(int64(30 * time.Second))
+		got = wsRoundTrip(t, c, createFrame("fast"))
+		if !strings.Contains(got, `"response.completed"`) {
+			t.Fatalf("probe 1 reply = %s, want response.completed", got)
+		}
+		recorded := echo.recorded()
+		if len(recorded) != 1 || recorded[0] != createFrame("up-a/m1") {
+			t.Fatalf("probe 1 upstream frames = %q, want [%q]", recorded, createFrame("up-a/m1"))
+		}
+		rows := f.px.Cooler.Snapshot()
+		if len(rows) != 1 || rows[0].Target != upB {
+			t.Fatalf("after probe 1 cooling = %+v, want only %+v", rows, upB)
+		}
+
+		// Next response.create probes up-b/m1 and completes on response.done.
+		got = wsRoundTrip(t, c, createFrame("fast"))
+		if !strings.Contains(got, `"response.done"`) {
+			t.Fatalf("probe 2 reply = %s, want response.done", got)
+		}
+		recorded = echo.recorded()
+		if len(recorded) != 2 || recorded[1] != createFrame("up-b/m1") {
+			t.Fatalf("probe 2 upstream frames = %q, want second %q", recorded, createFrame("up-b/m1"))
+		}
+		if f.px.Cooler.HasBreakers() {
+			t.Fatalf("after probe 2 cooling = %+v, want all breakers closed", f.px.Cooler.Snapshot())
+		}
+
+		// With all breakers closed, alias travels as alias.EngineModel again.
+		got = wsRoundTrip(t, c, createFrame("fast"))
+		if got != upstreamFrame("fast") {
+			t.Fatalf("post-recovery echo = %q, want %q", got, upstreamFrame("fast"))
+		}
+	})
+
+	t.Run("admitted_probe_fails_on_upstream_event", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, reply, wantReason string
+		}{
+			{"response_failed", `{"type":"response.failed","response":{"status":"failed","error":{"code":"server_error","message":"boom"}}}`, "502"},
+			{"error_event_status", `{"type":"error","status":503,"error":{"code":"server_error","message":"overloaded"}}`, "503"},
+			{"native_error_status", `{"is_bifrost_error":true,"status_code":429,"error":{"type":"rate_limit","message":"bifrost busy"}}`, "429"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newFixture(t)
+				var now atomic.Int64
+				now.Store(time.Now().UnixNano())
+				clock := func() time.Time { return time.Unix(0, now.Load()) }
+				f.px.Cooler = cooling.New(cooling.Config{}, nil, clock, nil)
+				target := alias.Target{Provider: "up-a", Model: "m1"}
+				trip(t, f.px.Cooler, clock(), target)
+				now.Add(int64(30 * time.Second))
+				probeTime := clock()
+
+				echo := &wsEcho{reply: func(string) string { return tc.reply }}
+				f.upstream(echo.handler(t))
+				c, _, err := f.dialWS(t, keyFull)
+				if err != nil {
+					t.Fatalf("dial: %v", err)
+				}
+				_ = wsRoundTrip(t, c, createFrame("up-a/m1"))
+				rows := f.px.Cooler.Snapshot()
+				if len(rows) != 1 || rows[0].Target != target || rows[0].Reason != tc.wantReason || !rows[0].Until.After(probeTime) || rows[0].Backoff != 60*time.Second {
+					t.Fatalf("cooling = %+v, want %+v reopened with reason %s and 60s backoff", rows, target, tc.wantReason)
+				}
+			})
+		}
+	})
+
+	t.Run("unexpected_upstream_disconnect_fails_probe", func(t *testing.T) {
+		f := newFixture(t)
+		var now atomic.Int64
+		now.Store(time.Now().UnixNano())
+		clock := func() time.Time { return time.Unix(0, now.Load()) }
+		f.px.Cooler = cooling.New(cooling.Config{}, nil, clock, nil)
+		target := alias.Target{Provider: "up-a", Model: "m1"}
+		trip(t, f.px.Cooler, clock(), target)
+		now.Add(int64(30 * time.Second))
+		probeTime := clock()
+
+		f.upstream(func(w http.ResponseWriter, r *http.Request) {
+			c, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = c.CloseNow() }()
+			if _, _, err := c.Read(r.Context()); err != nil {
+				return
+			}
+			// Drop the upstream socket mid-probe without a terminal event.
+			_ = c.CloseNow()
+		})
+
+		c, _, err := f.dialWS(t, keyFull)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if err := c.Write(ctx, websocket.MessageText, []byte(createFrame("up-a/m1"))); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		if _, _, err := c.Read(ctx); err == nil {
+			t.Fatal("expected read error on upstream disconnect")
+		}
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			rows := f.px.Cooler.Snapshot()
+			if len(rows) == 1 && rows[0].Reason == "502" && rows[0].Backoff == 60*time.Second {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		rows := f.px.Cooler.Snapshot()
+		if len(rows) != 1 || rows[0].Target != target || rows[0].Reason != "502" || !rows[0].Until.After(probeTime) || rows[0].Backoff != 60*time.Second {
+			t.Fatalf("cooling = %+v, want %+v reopened with 502 and 60s backoff", rows, target)
+		}
+		// Probe slot must not leak: after the new backoff expires, another probe is admitted.
+		now.Add(int64(60 * time.Second))
+		if probe, ok := f.px.Cooler.Admit([]alias.Target{target}); !ok || probe != target {
+			t.Fatalf("Admit after disconnect = (%+v, %v), want (%+v, true)", probe, ok, target)
+		}
+	})
+
+	t.Run("client_close_mid_probe_releases_slot", func(t *testing.T) {
+		f := newFixture(t)
+		var now atomic.Int64
+		now.Store(time.Now().UnixNano())
+		clock := func() time.Time { return time.Unix(0, now.Load()) }
+		f.px.Cooler = cooling.New(cooling.Config{}, nil, clock, nil)
+		target := alias.Target{Provider: "up-a", Model: "m1"}
+		trip(t, f.px.Cooler, clock(), target)
+		now.Add(int64(30 * time.Second))
+		before := f.px.Cooler.Snapshot()
+
+		gotFrame := make(chan struct{})
+		f.upstream(func(w http.ResponseWriter, r *http.Request) {
+			c, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = c.CloseNow() }()
+			if _, _, err := c.Read(r.Context()); err != nil {
+				return
+			}
+			close(gotFrame)
+			_, _, _ = c.Read(r.Context())
+		})
+
+		c, _, err := f.dialWS(t, keyFull)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if err := c.Write(ctx, websocket.MessageText, []byte(createFrame("up-a/m1"))); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		select {
+		case <-gotFrame:
+		case <-ctx.Done():
+			t.Fatal("upstream never received probe frame")
+		}
+		if _, ok := f.px.Cooler.Admit([]alias.Target{target}); ok {
+			t.Fatal("second probe admitted while WS probe is still in flight")
+		}
+		_ = c.Close(websocket.StatusNormalClosure, "client canceled")
+
+		deadline := time.Now().Add(2 * time.Second)
+		var admitted bool
+		for time.Now().Before(deadline) {
+			if probe, ok := f.px.Cooler.Admit([]alias.Target{target}); ok && probe == target {
+				admitted = true
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if !admitted {
+			t.Fatal("probe slot leaked after client closed mid-probe")
+		}
+		after := f.px.Cooler.Snapshot()
+		if len(before) != 1 || len(after) != 1 || after[0] != before[0] {
+			t.Fatalf("cooling after client cancel = %+v, want unchanged %+v", after, before)
+		}
+	})
 }
