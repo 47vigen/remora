@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/semaphore"
@@ -50,10 +51,11 @@ type Deps struct {
 
 // Server implements the management API's strict server interface.
 type Server struct {
-	d     Deps
-	cfg   *config.Service  // remora.yaml over Providers, Aliases, Keys and Batch; nil while one is missing
-	tests providerTests    // each provider's last test result
-	now   func() time.Time // the clock for default time ranges
+	d              Deps
+	cfg            *config.Service  // remora.yaml over Providers, Aliases, Keys and Batch; nil while one is missing
+	tests          providerTests    // each provider's last test result
+	now            func() time.Time // the clock for default time ranges
+	subModelsCache sync.Map         // provider -> subModelsEntry
 }
 
 var _ gen.StrictServerInterface = (*Server)(nil)

@@ -244,15 +244,33 @@ func (s *Server) scope(ctx context.Context, f *bifrost.LogFilter, key, aliasName
 	return nil
 }
 
+// subscriptionModelsTTL bounds how long subscriptionModels caches LogModels results per provider.
+const subscriptionModelsTTL = 60 * time.Second
+
+type subModelsEntry struct {
+	models []string
+	at     time.Time
+}
+
 // subscriptionModels lists the models a subscription provider has served. The front door logs every subscription
 // provider under the OAuth engine's one provider, so the provider alone would match them all; its models, which
-// carry its name as their prefix, tell them apart.
+// carry its name as their prefix, tell them apart. Results (including empty ones) are cached for subscriptionModelsTTL
+// so repeated log list polls avoid scanning 30 days of models; errors are never cached.
 func (s *Server) subscriptionModels(ctx context.Context, provider string) ([]string, error) {
+	now := s.now()
+	if v, ok := s.subModelsCache.Load(provider); ok {
+		e := v.(subModelsEntry)
+		if age := now.Sub(e.at); age >= 0 && age < subscriptionModelsTTL {
+			return slices.Clone(e.models), nil
+		}
+	}
 	all, err := s.d.Logs.LogModels(ctx, provider+"/")
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(slices.Clone(all), func(m string) bool { return !strings.HasPrefix(m, provider+"/") }), nil
+	ms := slices.DeleteFunc(slices.Clone(all), func(m string) bool { return !strings.HasPrefix(m, provider+"/") })
+	s.subModelsCache.Store(provider, subModelsEntry{models: slices.Clone(ms), at: s.now()})
+	return ms, nil
 }
 
 // statsWindow is the default time range: the 24 hours before to.
@@ -288,6 +306,16 @@ func (s *Server) toFilter(ctx context.Context, p gen.ListLogsParams) (bifrost.Lo
 	}
 	if p.Status != nil {
 		f.Status = []string{string(*p.Status)}
+	} else if p.Provider != nil && isSubscription(*p.Provider) {
+		// Error rows in the front door carry an empty selected_key_id, so filtering by key ID drops failures.
+		// Without sqlite_stat1, a single-element provider IN (?) makes SQLite pick the unbounded single-column
+		// idx_logs_provider over timestamp bounds. Passing a two-element provider IN (?, ?) alongside all four
+		// statuses steers SQLite onto the composite idx_logs_status_timestamp index with zero lost rows; the
+		// upstream engine fix is a composite (provider, timestamp) index.
+		f.Status = []string{"success", "error", "processing", "cancelled"}
+		if slices.Equal(f.Providers, []string{bifrost.OAuthProvider}) {
+			f.Providers = []string{bifrost.OAuthProvider, *p.Provider}
+		}
 	}
 	f.ContentSearch = deref(p.Q)
 	return f, nil

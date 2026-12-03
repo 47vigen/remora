@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -180,5 +181,113 @@ func TestTranslateUnknownProviderModelErrorInLogDetail(t *testing.T) {
 	const want = "Model `codex/missing` is not offered by provider `codex`"
 	if deref(detail.Error) != want || strings.Contains(raw, "virtual key") || strings.Contains(raw, "remora:key:") {
 		t.Fatal("log detail did not translate the model error")
+	}
+}
+
+func TestToFilterSubscriptionBoundsQuery(t *testing.T) {
+	logs := &fakeLogs{models: []string{"codex/gpt-5", "codex/o3", "grok/g1"}}
+	s := New(Deps{Names: NewNames(nil), Logs: logs})
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	ctx := context.Background()
+
+	f, err := s.toFilter(ctx, gen.ListLogsParams{Provider: ptr("codex")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantProviders := []string{bifrost.OAuthProvider, "codex"}
+	wantStatus := []string{"success", "error", "processing", "cancelled"}
+	wantModels := []string{"codex/gpt-5", "codex/o3"}
+	if !slices.Equal(f.Providers, wantProviders) || !slices.Equal(f.Status, wantStatus) || !slices.Equal(f.Models, wantModels) {
+		t.Fatalf("subscription filter without status = %+v, want providers %v status %v models %v", f, wantProviders, wantStatus, wantModels)
+	}
+
+	errStatus := gen.ListLogsParamsStatus("error")
+	f, err = s.toFilter(ctx, gen.ListLogsParams{Provider: ptr("codex"), Status: &errStatus})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(f.Status, []string{"error"}) || !slices.Equal(f.Models, wantModels) {
+		t.Fatalf("subscription filter with explicit status = %+v, want status [error] models %v", f, wantModels)
+	}
+
+	f, err = s.toFilter(ctx, gen.ListLogsParams{Provider: ptr("up-a")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(f.Providers, []string{"up-a"}) || f.Status != nil || f.Models != nil {
+		t.Fatalf("api-key provider filter = %+v, want providers [up-a] and nil status/models", f)
+	}
+}
+
+func TestSubscriptionModelsCached(t *testing.T) {
+	env := newTestEnv(t)
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	env.server.now = func() time.Time { return now }
+	env.logs.models = []string{"codex/gpt-5"}
+
+	for i := range 2 {
+		if code, body := env.do(t, env.client, http.MethodGet, "/api/logs?provider=codex", ""); code != http.StatusOK {
+			t.Fatalf("call %d = %d %s", i, code, body)
+		}
+		now = now.Add(30 * time.Second)
+	}
+	if n := env.logs.modelCallCount("codex/"); n != 1 {
+		t.Fatalf("codex LogModels calls within 60s = %d, want 1", n)
+	}
+
+	// Mutating a returned slice must not corrupt the cached entry.
+	got1, err := env.server.subscriptionModels(context.Background(), "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got1[0] = "mutated"
+	got2, err := env.server.subscriptionModels(context.Background(), "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got2, []string{"codex/gpt-5"}) {
+		t.Fatalf("cached slice mutated: got %v, want [codex/gpt-5]", got2)
+	}
+
+	// Advancing past the 60s TTL refreshes from LogModels.
+	now = now.Add(31 * time.Second)
+	if code, body := env.do(t, env.client, http.MethodGet, "/api/logs?provider=codex", ""); code != http.StatusOK {
+		t.Fatalf("refresh call = %d %s", code, body)
+	}
+	if n := env.logs.modelCallCount("codex/"); n != 2 {
+		t.Fatalf("codex LogModels calls after >60s = %d, want 2", n)
+	}
+
+	// Empty subscription provider is cached within 60s and expires after 60s.
+	if code, body := env.do(t, env.client, http.MethodGet, "/api/logs?provider=grok", ""); code != http.StatusOK {
+		t.Fatalf("empty grok call 1 = %d %s", code, body)
+	}
+	now = now.Add(30 * time.Second)
+	if code, body := env.do(t, env.client, http.MethodGet, "/api/logs?provider=grok", ""); code != http.StatusOK {
+		t.Fatalf("empty grok call 2 = %d %s", code, body)
+	}
+	if n := env.logs.modelCallCount("grok/"); n != 1 {
+		t.Fatalf("empty grok LogModels calls within 60s = %d, want 1", n)
+	}
+	now = now.Add(31 * time.Second)
+	if code, body := env.do(t, env.client, http.MethodGet, "/api/logs?provider=grok", ""); code != http.StatusOK {
+		t.Fatalf("empty grok call 3 = %d %s", code, body)
+	}
+	if n := env.logs.modelCallCount("grok/"); n != 2 {
+		t.Fatalf("empty grok LogModels calls after >60s = %d, want 2", n)
+	}
+
+	// Errors from LogModels are never cached.
+	env.logs.setModelsErr(errors.New("engine down"))
+	if code, body := env.do(t, env.client, http.MethodGet, "/api/logs?provider=antigravity", ""); code != http.StatusBadGateway {
+		t.Fatalf("error call = %d %s, want 502", code, body)
+	}
+	env.logs.setModelsErr(nil)
+	if code, body := env.do(t, env.client, http.MethodGet, "/api/logs?provider=antigravity", ""); code != http.StatusOK {
+		t.Fatalf("recovery call = %d %s", code, body)
+	}
+	if n := env.logs.modelCallCount("antigravity/"); n != 2 {
+		t.Fatalf("antigravity LogModels calls across error+recovery = %d, want 2", n)
 	}
 }

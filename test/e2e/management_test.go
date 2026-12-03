@@ -249,6 +249,54 @@ func TestManagementEndToEnd(t *testing.T) {
 	}
 }
 
+func TestSubscriptionLogsIncludeErrors(t *testing.T) {
+	resetFakes(t)
+	a := loginClient(t)
+
+	// Without a connected codex account, /v1 logs a remora-oauth error row with an empty selected_key_id.
+	rep := doV1(t, http.MethodPost, "/v1/chat/completions", keyFull, chatMessage("codex/m1", hello))
+	if rep.Status < http.StatusBadRequest {
+		t.Fatalf("codex/m1 status = %d, want >= 400; body %s", rep.Status, rep.Body)
+	}
+
+	// Wait for the batch writer to flush the error row using the model filter before querying provider=codex,
+	// so subscriptionModels does not cache an empty list while the row is still buffered.
+	modelQuery := url.Values{"model": {"codex/m1"}}.Encode()
+	eventually(t, 15*time.Second, "error log entry for codex/m1", func() bool {
+		entries, _ := a.logs(modelQuery)
+		for _, e := range entries {
+			if e.Provider == "codex" && e.Model == "m1" && e.Status == "error" {
+				return true
+			}
+		}
+		return false
+	})
+
+	for _, query := range []string{"provider=codex", "provider=codex&status=error"} {
+		raw := a.must(http.MethodGet, "/api/logs?"+query, "", http.StatusOK)
+		var page struct {
+			Items []mgmtLog `json:"items"`
+			Total int       `json:"total"`
+		}
+		decodeJSON(t, raw, &page)
+		if page.Total == 0 || len(page.Items) == 0 {
+			t.Fatalf("GET /api/logs?%s returned total=%d items=%d, want > 0; body %s", query, page.Total, len(page.Items), raw)
+		}
+		var sawError bool
+		for _, item := range page.Items {
+			if item.Provider != "codex" {
+				t.Errorf("GET /api/logs?%s returned item with provider %q, want codex", query, item.Provider)
+			}
+			if item.Status == "error" {
+				sawError = true
+			}
+		}
+		if !sawError {
+			t.Errorf("GET /api/logs?%s returned no error entry: %s", query, raw)
+		}
+	}
+}
+
 // chatMessage is a non-streaming chat body with one user message.
 func chatMessage(model, content string) map[string]any {
 	return map[string]any{"model": model, "messages": []map[string]any{{"role": "user", "content": content}}}

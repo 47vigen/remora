@@ -638,6 +638,8 @@ type fakeLogs struct {
 	statsCalls []bifrost.LogFilter
 	histCalls  []bifrost.LogFilter
 	usageCalls []bifrost.LogFilter
+	modelCalls []string
+	modelsErr  error
 }
 
 func (f *fakeLogs) add(rows ...bifrost.Log) {
@@ -741,9 +743,31 @@ func (f *fakeLogs) LogStats(_ context.Context, fl bifrost.LogFilter) (bifrost.Lo
 	return f.stats(fl), nil
 }
 
+func (f *fakeLogs) setModelsErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.modelsErr = err
+}
+
+func (f *fakeLogs) modelCallCount(query string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, q := range f.modelCalls {
+		if q == query {
+			n++
+		}
+	}
+	return n
+}
+
 func (f *fakeLogs) LogModels(_ context.Context, query string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.modelCalls = append(f.modelCalls, query)
+	if f.modelsErr != nil {
+		return nil, f.modelsErr
+	}
 	var out []string
 	for _, m := range f.models {
 		if strings.Contains(m, query) {
