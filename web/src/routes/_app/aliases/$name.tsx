@@ -13,6 +13,7 @@ import {
   NumberField,
   Select,
   Spinner,
+  Switch,
   Tag,
   TagGroup,
   TextField,
@@ -333,7 +334,10 @@ function AliasEditor({ initial, original }: { initial: AliasDraft; original: str
               </Select>
               <Select
                 value={draft.strategy}
-                onChange={(v) => set({ strategy: ALIAS_STRATEGIES.find((x) => x.id === v)?.id ?? draft.strategy })}
+                onChange={(v) => {
+                  const strategy = ALIAS_STRATEGIES.find((x) => x.id === v)?.id ?? draft.strategy;
+                  set({ strategy, ...(strategy !== "cost" ? { costMix: null } : {}) });
+                }}
               >
                 <Label>Strategy</Label>
                 <Select.Trigger>
@@ -360,6 +364,94 @@ function AliasEditor({ initial, original }: { initial: AliasDraft; original: str
               </Select>
             </div>
           </fieldset>
+          {draft.strategy === "cost" ? (
+            <fieldset className="min-w-0 px-4 pb-4">
+              <legend className={legend}>Token mix</legend>
+              <div className="flex flex-col gap-4">
+                <Switch
+                  isSelected={draft.costMix !== null}
+                  onChange={(pinned) => set({ costMix: pinned ? { in: 0.75, out: 0.25, cache: 0 } : null })}
+                >
+                  <Switch.Content>
+                    <Switch.Control>
+                      <Switch.Thumb />
+                    </Switch.Control>
+                    <Label>Pin the mix</Label>
+                  </Switch.Content>
+                  <Description>Off: learned from the last 7 days of requests (3:1 until 50 requests).</Description>
+                </Switch>
+                {draft.costMix !== null ? (
+                  <div className="grid gap-4 sm:grid-cols-3">
+                    <NumberField
+                      value={draft.costMix.in}
+                      onChange={(v) =>
+                        set({
+                          costMix: {
+                            ...(draft.costMix ?? { in: 0, out: 0, cache: 0 }),
+                            in: Number.isNaN(v) ? 0 : v,
+                          },
+                        })
+                      }
+                      minValue={0}
+                      step={0.05}
+                      formatOptions={{ minimumFractionDigits: 0, maximumFractionDigits: 4 }}
+                      isInvalid={shown.costMix !== undefined}
+                    >
+                      <Label>Input</Label>
+                      <NumberField.Group>
+                        <NumberField.Input className="font-mono" />
+                      </NumberField.Group>
+                    </NumberField>
+                    <NumberField
+                      value={draft.costMix.out}
+                      onChange={(v) =>
+                        set({
+                          costMix: {
+                            ...(draft.costMix ?? { in: 0, out: 0, cache: 0 }),
+                            out: Number.isNaN(v) ? 0 : v,
+                          },
+                        })
+                      }
+                      minValue={0}
+                      step={0.05}
+                      formatOptions={{ minimumFractionDigits: 0, maximumFractionDigits: 4 }}
+                      isInvalid={shown.costMix !== undefined}
+                    >
+                      <Label>Output</Label>
+                      <NumberField.Group>
+                        <NumberField.Input className="font-mono" />
+                      </NumberField.Group>
+                    </NumberField>
+                    <NumberField
+                      value={draft.costMix.cache}
+                      onChange={(v) =>
+                        set({
+                          costMix: {
+                            ...(draft.costMix ?? { in: 0, out: 0, cache: 0 }),
+                            cache: Number.isNaN(v) ? 0 : v,
+                          },
+                        })
+                      }
+                      minValue={0}
+                      step={0.05}
+                      formatOptions={{ minimumFractionDigits: 0, maximumFractionDigits: 4 }}
+                      isInvalid={shown.costMix !== undefined}
+                    >
+                      <Label>Cache read</Label>
+                      <NumberField.Group>
+                        <NumberField.Input className="font-mono" />
+                      </NumberField.Group>
+                    </NumberField>
+                  </div>
+                ) : null}
+                {shown.costMix !== undefined ? (
+                  <p role="alert" className="text-danger text-sm">
+                    {shown.costMix}
+                  </p>
+                ) : null}
+              </div>
+            </fieldset>
+          ) : null}
           <fieldset className="min-w-0 px-4 pb-4">
             <legend className={legend}>Members, in fallback order</legend>
             <div className="flex flex-col gap-3">
@@ -440,6 +532,7 @@ function AliasEditor({ initial, original }: { initial: AliasDraft; original: str
           <ChainPreview
             nodes={nodes}
             targets={preview.chain?.length}
+            cost={preview.cost}
             error={preview.error}
             isLoading={preview.isLoading}
           />

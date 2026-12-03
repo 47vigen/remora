@@ -258,3 +258,98 @@ test("lists Surplus models in AddCombo, shows ChainPreview market prices, and ma
   await userEvent.type(box, "beta");
   expect(await screen.findByRole("option", { name: "sp/beta" })).toBeInTheDocument();
 });
+
+test("choosing Cost and pinning a token mix saves cost_mix, and switching away clears it", async () => {
+  const { requests } = renderRoute("/aliases/fast", async (req, url) => {
+    if (url.pathname === "/api/aliases/fast" && req.method === "GET") return Response.json(fast);
+    if (url.pathname === "/api/aliases/fast" && req.method === "PUT") return Response.json(await req.json());
+    if (url.pathname === "/api/aliases") return Response.json(list);
+    if (url.pathname === "/api/cooling") return Response.json(cooling);
+    if (url.pathname === "/api/aliases/compile") return Response.json({ targets: [] });
+    if (url.pathname === "/api/stats") return Response.json({ groups: [] });
+    if (["/api/providers", "/api/accounts"].includes(url.pathname)) return Response.json({ items: [], total: 0 });
+  });
+
+  expect(await screen.findByRole("heading", { name: "fast" })).toBeInTheDocument();
+  expect(screen.queryByRole("switch", { name: "Pin the mix" })).toBeNull();
+
+  await userEvent.click(screen.getByRole("button", { name: /Strategy/ }));
+  await userEvent.click(await screen.findByRole("option", { name: /Cost/ }));
+
+  const pinSwitch = await screen.findByRole("switch", { name: "Pin the mix" });
+  expect(pinSwitch).not.toBeChecked();
+  await userEvent.click(pinSwitch);
+
+  const inputField = screen.getByRole("textbox", { name: "Input" });
+  const outputField = screen.getByRole("textbox", { name: "Output" });
+  const cacheField = screen.getByRole("textbox", { name: "Cache read" });
+
+  await userEvent.clear(inputField);
+  await userEvent.type(inputField, "0.7");
+  await userEvent.clear(outputField);
+  await userEvent.type(outputField, "0.1");
+  await userEvent.clear(cacheField);
+  await userEvent.type(cacheField, "0.2");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+  await waitFor(() => expect(requests.some((r) => r.method === "PUT")).toBe(true));
+  const put = requests.find((r) => r.method === "PUT")!;
+  expect(await put.json()).toMatchObject({
+    strategy: "cost",
+    cost_mix: { in: 0.7, out: 0.1, cache: 0.2 },
+  });
+
+  await userEvent.click(screen.getByRole("button", { name: /Strategy/ }));
+  await userEvent.click(await screen.findByRole("option", { name: /Random/ }));
+  expect(screen.queryByRole("switch", { name: "Pin the mix" })).toBeNull();
+
+  await userEvent.click(screen.getByRole("button", { name: /Strategy/ }));
+  await userEvent.click(await screen.findByRole("option", { name: /Cost/ }));
+  expect(await screen.findByRole("switch", { name: "Pin the mix" })).not.toBeChecked();
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(requests.filter((r) => r.method === "PUT")).toHaveLength(2));
+  expect(await requests.filter((r) => r.method === "PUT")[1]!.json()).toMatchObject({
+    strategy: "cost",
+    cost_mix: null,
+  });
+});
+
+test("cost alias compile preview renders the cost table", async () => {
+  const costAlias = { name: "smart", kind: "chat", strategy: "cost", members: ["sp/cheap", "up/m"], capabilities: [] };
+  renderRoute("/aliases/smart", (_req, url) => {
+    if (url.pathname === "/api/aliases/smart") return Response.json(costAlias);
+    if (url.pathname === "/api/aliases") return Response.json({ items: [costAlias], total: 1 });
+    if (url.pathname === "/api/aliases/compile")
+      return Response.json({
+        targets: [
+          { provider: "sp", model: "cheap" },
+          { provider: "up", model: "m" },
+        ],
+        cost: {
+          mix: { in: 0.75, out: 0.25, cache: 0 },
+          mix_source: "default",
+          pick: "sp/cheap",
+          reason: "Cheapest live member at this alias's token mix.",
+          members: [
+            {
+              ref: "sp/cheap",
+              state: "priced",
+              effective_usd_per_mtok: 0.25,
+              discount_pct: 20,
+              trend: "flat",
+              healthy_sellers: 3,
+            },
+            { ref: "up/m", state: "unpriced" },
+          ],
+        },
+      });
+    if (url.pathname === "/api/stats") return Response.json({ groups: [] });
+    if (["/api/providers", "/api/accounts", "/api/cooling"].includes(url.pathname))
+      return Response.json({ items: [], total: 0 });
+  });
+
+  const preview = (await screen.findByRole("heading", { name: "Fallback chain" })).closest("section")!;
+  await waitFor(() => expect(within(preview).getByRole("grid", { name: "Cost ranking" })).toBeInTheDocument());
+  expect(within(preview).getByText(/New sessions go to/)).toHaveTextContent("New sessions go to sp/cheap");
+  expect(within(preview).getByText("Mix: in 0.75 · out 0.25 · cache 0 (default)")).toBeInTheDocument();
+});
