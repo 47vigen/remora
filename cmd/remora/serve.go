@@ -23,9 +23,11 @@ import (
 	"github.com/47vigen/remora/internal/auth"
 	"github.com/47vigen/remora/internal/config"
 	"github.com/47vigen/remora/internal/cooling"
+	"github.com/47vigen/remora/internal/cost"
 	"github.com/47vigen/remora/internal/engine/bifrost"
 	"github.com/47vigen/remora/internal/engine/cliproxyapi"
 	"github.com/47vigen/remora/internal/mcp"
+	"github.com/47vigen/remora/internal/prices"
 	"github.com/47vigen/remora/internal/proxy"
 	"github.com/47vigen/remora/internal/quota"
 	"github.com/47vigen/remora/internal/reconcile"
@@ -187,8 +189,44 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	}
 	// Every committed pass hands the spreading aliases' live chains to the proxy, so it never names a member
 	// without a rule.
+	costSince, err := ensureCostSince(ctx, st, time.Now)
+	if err != nil {
+		return fmt.Errorf("cost_since setting: %w", err)
+	}
+	priceWorker := &prices.Worker{
+		URL:      cfg.PricesURL,
+		Interval: cfg.PricesInterval,
+		Store:    st,
+		Log:      logger,
+	}
+	if err := priceWorker.Load(ctx); err != nil {
+		return fmt.Errorf("load price catalog: %w", err)
+	}
+	pricer := cost.New(cost.Deps{
+		Providers: func(ctx context.Context) ([]store.Provider, error) {
+			var out []store.Provider
+			err := st.Read(ctx, func(tx *store.Tx) error {
+				var rerr error
+				out, rerr = tx.Providers(ctx)
+				return rerr
+			})
+			return out, err
+		},
+		Billings:  st.Billings,
+		Overrides: st.PriceOverrides,
+		Catalog:   priceWorker.Current,
+		Since:     costSince,
+	})
+	if err := pricer.Refresh(ctx); err != nil {
+		return fmt.Errorf("refresh cost pricer: %w", err)
+	}
 	picker := proxy.NewPicker(nil, nil)
-	rec.Publish = picker.SetChains
+	rec.Publish = func(chains map[string]alias.Chain) {
+		picker.SetChains(chains)
+		if err := pricer.Refresh(ctx); err != nil && ctx.Err() == nil {
+			logger.Warn("refresh cost pricer failed", "err", err)
+		}
+	}
 	if err := rec.SyncAll(ctx); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -199,13 +237,14 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	rctx, rcancel := context.WithCancel(ctx)
 	var loops sync.WaitGroup
 	loops.Go(func() { rec.Run(rctx) })
+	loops.Go(func() { priceWorker.Run(rctx) })
 	// Cooling, stats and log viewers each follow the content-free log with their own tail. Cooling reads only the rows
 	// it acts on: a tail of every row pages through all recent traffic each poll, and cooling must not wait behind it.
 	coolTail := bifrost.NewTail(fd, cfg.Cooling.Poll, []string{"error", "processing"}, logger)
 	statsTail := bifrost.NewTail(fd, cfg.Cooling.Poll, nil, logger)
 	liveTail := bifrost.NewTail(fd, cfg.Cooling.Poll, nil, logger).Live()
 	if rollup != nil {
-		loops.Go(stats.StartFeed(rctx, rollup, fd, statsTail, cfg.StatsBackfillPace, supervise.RawLogRetentionDays, logger))
+		loops.Go(stats.StartFeed(rctx, rollup, fd, statsTail, cfg.StatsBackfillPace, supervise.RawLogRetentionDays, costSink{pricer: pricer, store: st}, logger))
 	}
 	loops.Go(func() { runCooling(rctx, cooler, coolTail, fd, logger) })
 	loops.Go(func() { coolTail.Run(rctx) })
@@ -558,4 +597,41 @@ func (s scrubWriter) Write(p []byte) (int, error) {
 		return 0, err
 	}
 	return len(p), nil
+}
+
+const costSinceSetting = "cost_since"
+
+// ensureCostSince persists the timestamp of the first start of the true-cost release if absent and returns it.
+func ensureCostSince(ctx context.Context, st *store.Store, now func() time.Time) (time.Time, error) {
+	if raw, ok, err := st.Setting(ctx, costSinceSetting); err != nil {
+		return time.Time{}, err
+	} else if ok && raw != "" {
+		ts, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("parse %s %q: %w", costSinceSetting, raw, err)
+		}
+		return ts.UTC(), nil
+	}
+	ts := now().UTC()
+	if err := st.SetSetting(ctx, costSinceSetting, ts.Format(time.RFC3339Nano)); err != nil {
+		return time.Time{}, err
+	}
+	return ts, nil
+}
+
+type costSink struct {
+	pricer *cost.Pricer
+	store  *store.Store
+}
+
+func (c costSink) Price(row bifrost.Log) store.RequestCost {
+	return c.pricer.Price(row)
+}
+
+func (c costSink) RecordCosts(ctx context.Context, rows []store.RequestCost) error {
+	return c.store.RecordCosts(ctx, rows)
+}
+
+func (c costSink) PruneRequestCost(ctx context.Context, before time.Time) error {
+	return c.store.PruneRequestCost(ctx, before)
 }

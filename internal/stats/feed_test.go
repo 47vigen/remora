@@ -4,13 +4,19 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
+	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/47vigen/remora/internal/cost"
 	"github.com/47vigen/remora/internal/engine/bifrost"
+	"github.com/47vigen/remora/internal/prices"
+	"github.com/47vigen/remora/internal/store"
 )
 
 // feedLogs mimics the list's inclusive bounds and offset, over a fixed timestamp-ordered fixture.
@@ -47,6 +53,31 @@ func feedRow(id string, at time.Time) bifrost.Log {
 	return bifrost.Log{ID: id, Timestamp: at, Status: "success", Provider: "p", Model: "m"}
 }
 
+type noopSink struct{}
+
+func (noopSink) Price(row bifrost.Log) store.RequestCost {
+	return store.RequestCost{
+		LogID:           row.ID,
+		At:              row.Timestamp.UTC(),
+		Provider:        row.Provider,
+		Model:           row.Model,
+		KeyID:           row.SelectedKeyID,
+		ActualState:     "unpriced",
+		EquivalentState: "unpriced",
+	}
+}
+
+func (noopSink) RecordCosts(context.Context, []store.RequestCost) error { return nil }
+func (noopSink) PruneRequestCost(context.Context, time.Time) error      { return nil }
+
+func testRows(logs []bifrost.Log) []Row {
+	out := make([]Row, len(logs))
+	for i, r := range logs {
+		out[i] = Row{Log: r}
+	}
+	return out
+}
+
 func TestFeedResumesFromCursor(t *testing.T) {
 	s := openTestStore(t, filepath.Join(t.TempDir(), "stats.db"))
 	at := time.Now().UTC().Truncate(time.Minute).Add(-time.Hour)
@@ -57,10 +88,10 @@ func TestFeedResumesFromCursor(t *testing.T) {
 		rows = append(rows, feedRow(fmt.Sprintf("%03d", i), at))
 	}
 	ctx := t.Context()
-	must(t, s.IngestPage(ctx, unpricedRows(rows[4:]), feedCursor, Cursor{at, "201"}))
+	must(t, s.IngestPage(ctx, testRows(rows[4:]), feedCursor, Cursor{at, "201"}))
 	must(t, s.Prune(ctx, time.Now().Add(time.Hour), 7)) // resume must not rely on replay IDs
 	src := &feedLogs{rows: rows}
-	backfill(ctx, s, src, end, time.Nanosecond, slog.New(slog.DiscardHandler))
+	backfill(ctx, s, src, end, time.Nanosecond, noopSink{}, slog.New(slog.DiscardHandler))
 	got, err := s.Query(ctx, at, end, 0, nil)
 	must(t, err)
 	if got.Summary.Requests != 206 {
@@ -79,7 +110,7 @@ func TestFeedBackfillPaced(t *testing.T) {
 		for i := range 405 {
 			src.rows = append(src.rows, feedRow(fmt.Sprint(i), end.Add(time.Duration(i-405)*time.Second)))
 		}
-		backfill(t.Context(), s, src, end, 500*time.Millisecond, slog.New(slog.DiscardHandler))
+		backfill(t.Context(), s, src, end, 500*time.Millisecond, noopSink{}, slog.New(slog.DiscardHandler))
 		if len(src.reads) != 3 {
 			t.Fatalf("list reads = %d, want 3", len(src.reads))
 		}
@@ -106,7 +137,7 @@ func TestFeedCheckpointsLiveAfterBackfill(t *testing.T) {
 		run := func(forTime time.Duration) {
 			tail := bifrost.NewTail(src, time.Minute, nil, log)
 			ctx, cancel := context.WithCancel(t.Context())
-			wait := StartFeed(ctx, s, src, tail, time.Second, 7, log)
+			wait := StartFeed(ctx, s, src, tail, time.Second, 7, noopSink{}, log)
 			go tail.Run(ctx)
 			time.Sleep(forTime)
 			cancel()
@@ -138,7 +169,7 @@ func TestFeedDoesNotDoubleCount(t *testing.T) {
 		tail := bifrost.NewTail(src, time.Second, nil, log)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		wait := StartFeed(ctx, s, src, tail, time.Second, 7, log)
+		wait := StartFeed(ctx, s, src, tail, time.Second, 7, noopSink{}, log)
 		defer func() { cancel(); wait() }()
 		go tail.Run(ctx)
 		time.Sleep(2 * time.Second)
@@ -159,6 +190,250 @@ func TestFeedDoesNotDoubleCount(t *testing.T) {
 		}
 		if backfillReads != 1 {
 			t.Fatalf("backfill reads = %d, want 1", backfillReads)
+		}
+	})
+}
+
+type recordingSink struct {
+	mu           sync.Mutex
+	priced       []string
+	recorded     []store.RequestCost
+	prunedBefore []time.Time
+	onRecord     func(ctx context.Context, rows []store.RequestCost) error
+}
+
+func (r *recordingSink) Price(row bifrost.Log) store.RequestCost {
+	r.mu.Lock()
+	r.priced = append(r.priced, row.ID)
+	r.mu.Unlock()
+	return store.RequestCost{
+		LogID:           row.ID,
+		At:              row.Timestamp.UTC(),
+		Provider:        row.Provider,
+		Model:           row.Model,
+		KeyID:           row.SelectedKeyID,
+		ActualUSD:       new(0.25),
+		EquivalentUSD:   new(1.0),
+		ActualState:     "exact",
+		EquivalentState: "exact",
+	}
+}
+
+func (r *recordingSink) RecordCosts(ctx context.Context, rows []store.RequestCost) error {
+	r.mu.Lock()
+	r.recorded = append(r.recorded, rows...)
+	fn := r.onRecord
+	r.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, rows)
+	}
+	return nil
+}
+
+func (r *recordingSink) PruneRequestCost(_ context.Context, before time.Time) error {
+	r.mu.Lock()
+	r.prunedBefore = append(r.prunedBefore, before)
+	r.mu.Unlock()
+	return nil
+}
+
+func TestFeedRecordsCosts(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "stats.db"))
+	synctest.Test(t, func(t *testing.T) {
+		at := time.Now().UTC().Truncate(time.Minute)
+		var rollupRequestsDuringRecord int64 = -1
+		sink := &recordingSink{
+			onRecord: func(ctx context.Context, _ []store.RequestCost) error {
+				// RecordCosts must run before the rollup write.
+				res, err := s.Query(ctx, at.Add(-time.Minute), at.Add(time.Minute), 0, nil)
+				if err != nil {
+					return err
+				}
+				rollupRequestsDuringRecord = res.Summary.Requests
+				return nil
+			},
+		}
+		src := &feedLogs{rows: []bifrost.Log{
+			{ID: "proc-1", Timestamp: at, Status: "processing", Provider: "up-a", Model: "gpt-x1"},
+			{ID: "term-1", Timestamp: at, Status: "success", Provider: "up-a", Model: "gpt-x1"},
+			{ID: "term-2", Timestamp: at, Status: "error", Provider: "up-a", Model: "gpt-x1"},
+		}}
+		backfill(t.Context(), s, src, at.Add(time.Second), time.Nanosecond, sink, slog.New(slog.DiscardHandler))
+
+		if rollupRequestsDuringRecord != 0 {
+			t.Fatalf("rollup requests during RecordCosts = %d, want 0 (sink must run before rollup)", rollupRequestsDuringRecord)
+		}
+		if len(sink.priced) != 2 || sink.priced[0] != "term-1" || sink.priced[1] != "term-2" {
+			t.Fatalf("priced = %v, want [term-1 term-2] (never processing)", sink.priced)
+		}
+		if len(sink.recorded) != 2 || sink.recorded[0].LogID != "term-1" || sink.recorded[1].LogID != "term-2" {
+			t.Fatalf("recorded = %+v, want term-1 and term-2 once each", sink.recorded)
+		}
+		res, err := s.Query(t.Context(), at, at, 0, nil)
+		must(t, err)
+		if res.Summary.Requests != 2 || math.Abs(res.Summary.ActualUSD-0.5) > 1e-12 ||
+			math.Abs(res.Summary.EquivalentUSD-2.0) > 1e-12 || math.Abs(res.Summary.SavingUSD-1.5) > 1e-12 {
+			t.Fatalf("rollup summary = %+v", res.Summary)
+		}
+
+		// Processing-only batch reaches rollup unpriced and never calls the sink.
+		sink.priced = nil
+		sink.recorded = nil
+		must(t, commit(t.Context(), s, sink, []bifrost.Log{
+			{ID: "proc-2", Timestamp: at, Status: "processing", Provider: "up-a", Model: "gpt-x1"},
+		}, "", Cursor{}))
+		if len(sink.priced) != 0 || len(sink.recorded) != 0 {
+			t.Fatalf("processing row reached sink: priced=%v recorded=%v", sink.priced, sink.recorded)
+		}
+
+		// Hourly prune prunes request_cost at now - (rawDays+2) days.
+		tail := bifrost.NewTail(&feedLogs{}, time.Minute, nil, slog.New(slog.DiscardHandler))
+		ctx, cancel := context.WithCancel(t.Context())
+		wait := StartFeed(ctx, s, &feedLogs{}, tail, time.Second, 7, sink, slog.New(slog.DiscardHandler))
+		go tail.Run(ctx)
+		time.Sleep(time.Hour + time.Second)
+		cancel()
+		wait()
+
+		sink.mu.Lock()
+		prunes := append([]time.Time(nil), sink.prunedBefore...)
+		sink.mu.Unlock()
+		if len(prunes) == 0 {
+			t.Fatal("expected hourly prune to call PruneRequestCost")
+		}
+		expectedCutoff := time.Now().UTC().AddDate(0, 0, -9)
+		if diff := expectedCutoff.Sub(prunes[len(prunes)-1]); diff < -2*time.Second || diff > 2*time.Second {
+			t.Fatalf("PruneRequestCost before = %v, want ~%v (rawDays+2 = 9d)", prunes[len(prunes)-1], expectedCutoff)
+		}
+	})
+}
+
+type realCostSink struct {
+	pricer *cost.Pricer
+	store  *store.Store
+}
+
+func (r realCostSink) Price(row bifrost.Log) store.RequestCost { return r.pricer.Price(row) }
+
+func (r realCostSink) RecordCosts(ctx context.Context, rows []store.RequestCost) error {
+	return r.store.RecordCosts(ctx, rows)
+}
+
+func (r realCostSink) PruneRequestCost(ctx context.Context, before time.Time) error {
+	return r.store.PruneRequestCost(ctx, before)
+}
+
+func openMainStoreForFeed(t *testing.T) (*store.Store, *cost.Pricer) {
+	t.Helper()
+	mainStore, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "remora.db"))
+	must(t, err)
+	t.Cleanup(func() { must(t, mainStore.Close()) })
+	cat := prices.NewCatalog([]store.CatalogEntry{
+		{Source: "openai", Model: "gpt-x1", Input: 2, Output: 8},
+	})
+	pricer := cost.New(cost.Deps{
+		Catalog: func() *prices.Catalog { return cat },
+	})
+	return mainStore, pricer
+}
+
+func TestFeedReplayDoesNotDoubleDaily(t *testing.T) {
+	ctx := t.Context()
+	mainStore, pricer := openMainStoreForFeed(t)
+	sink := realCostSink{pricer: pricer, store: mainStore}
+
+	at := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	usage := &bifrost.TokenUsage{PromptTokens: 1000, CompletionTokens: 100, TotalTokens: 1100}
+	src := &feedLogs{rows: []bifrost.Log{
+		{ID: "r1", Timestamp: at, Status: "success", Provider: "up-a", Model: "gpt-x1", SelectedKeyID: "k1", TokenUsage: usage},
+		{ID: "r2", Timestamp: at.Add(time.Second), Status: "success", Provider: "up-a", Model: "gpt-x1", SelectedKeyID: "k1", TokenUsage: usage},
+		{ID: "r3", Timestamp: at.Add(2 * time.Second), Status: "success", Provider: "up-a", Model: "gpt-x1", SelectedKeyID: "k1", TokenUsage: usage},
+	}}
+
+	statsPath := filepath.Join(t.TempDir(), "stats.db")
+	s, err := Open(ctx, statsPath)
+	must(t, err)
+	backfill(ctx, s, src, at.Add(time.Minute), time.Nanosecond, sink, slog.New(slog.DiscardHandler))
+	must(t, s.Close())
+
+	beforeDaily, err := mainStore.DailyCosts(ctx, "", "")
+	must(t, err)
+	if len(beforeDaily) != 1 || beforeDaily[0].Requests != 3 {
+		t.Fatalf("daily before replay = %+v, want 1 bucket with 3 requests", beforeDaily)
+	}
+
+	// Drop stats.db (simulating a schema rebuild) and re-run backfill.
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(statsPath + suffix)
+	}
+	s = openTestStore(t, statsPath)
+	backfill(ctx, s, src, at.Add(time.Minute), time.Nanosecond, sink, slog.New(slog.DiscardHandler))
+
+	afterDaily, err := mainStore.DailyCosts(ctx, "", "")
+	must(t, err)
+	if len(afterDaily) != 1 || afterDaily[0] != beforeDaily[0] {
+		t.Fatalf("daily after replay = %+v, want unchanged %+v", afterDaily, beforeDaily)
+	}
+	res, err := s.Query(ctx, at, at.Add(time.Minute), 0, nil)
+	must(t, err)
+	if res.Summary.Requests != 3 {
+		t.Fatalf("rebuilt rollup requests = %d, want 3", res.Summary.Requests)
+	}
+}
+
+type retryTestSink struct {
+	realCostSink
+	calls  atomic.Int32
+	onCall func(n int32)
+}
+
+func (r *retryTestSink) RecordCosts(ctx context.Context, rows []store.RequestCost) error {
+	n := r.calls.Add(1)
+	if r.onCall != nil {
+		r.onCall(n)
+	}
+	return r.realCostSink.RecordCosts(ctx, rows)
+}
+
+func TestFeedRetriesAfterRollupFailure(t *testing.T) {
+	mainStore, pricer := openMainStoreForFeed(t)
+	s := openTestStore(t, filepath.Join(t.TempDir(), "stats.db"))
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		_, err := s.db.ExecContext(ctx, `CREATE TRIGGER fail_once BEFORE INSERT ON minute BEGIN SELECT RAISE(ABORT, 'boom'); END`)
+		must(t, err)
+
+		sink := &retryTestSink{
+			realCostSink: realCostSink{pricer: pricer, store: mainStore},
+			onCall: func(n int32) {
+				if n == 2 {
+					_, _ = s.db.ExecContext(ctx, `DROP TRIGGER fail_once`)
+				}
+			},
+		}
+
+		at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+		usage := &bifrost.TokenUsage{PromptTokens: 1000, CompletionTokens: 100, TotalTokens: 1100}
+		src := &feedLogs{rows: []bifrost.Log{
+			{ID: "x1", Timestamp: at, Status: "success", Provider: "up-a", Model: "gpt-x1", SelectedKeyID: "k1", TokenUsage: usage},
+			{ID: "x2", Timestamp: at.Add(time.Second), Status: "success", Provider: "up-a", Model: "gpt-x1", SelectedKeyID: "k1", TokenUsage: usage},
+		}}
+
+		backfill(ctx, s, src, at.Add(time.Minute), time.Nanosecond, sink, slog.New(slog.DiscardHandler))
+
+		if got := sink.calls.Load(); got != 2 {
+			t.Fatalf("RecordCosts calls = %d, want 2", got)
+		}
+		daily, err := mainStore.DailyCosts(ctx, "", "")
+		must(t, err)
+		if len(daily) != 1 || daily[0].Requests != 2 {
+			t.Fatalf("cost_daily after retry = %+v, want 2 requests counted once", daily)
+		}
+		res, err := s.Query(ctx, at, at.Add(time.Minute), 0, nil)
+		must(t, err)
+		if res.Summary.Requests != 2 {
+			t.Fatalf("rollup requests after retry = %d, want 2", res.Summary.Requests)
 		}
 	})
 }
