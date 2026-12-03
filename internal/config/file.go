@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -25,6 +26,8 @@ type File struct {
 	Keys      []FileKey      `yaml:"keys"`
 	// AccountStrategies is the routing strategy per subscription provider; an omitted provider is round-robin.
 	AccountStrategies map[string]string `yaml:"account_strategies,omitempty"`
+	Billing           []FileBilling     `yaml:"billing,omitempty"`
+	PriceAs           []FilePriceAs     `yaml:"price_as,omitempty"`
 }
 
 // FileProvider is an upstream provider and its keys.
@@ -34,7 +37,22 @@ type FileProvider struct {
 	Type                string          `yaml:"type,omitempty"` // builtin only, e.g. openrouter
 	BaseURL             string          `yaml:"base_url,omitempty"`
 	AllowPrivateNetwork bool            `yaml:"allow_private_network,omitempty"`
+	Billing             string          `yaml:"billing,omitempty"` // metered | free; omitted = default
 	Keys                []FileSecretKey `yaml:"keys"`
+}
+
+// FileBilling sets a provider's billing mode and optional monthly subscription fee.
+type FileBilling struct {
+	Provider      string   `yaml:"provider"`
+	Mode          string   `yaml:"mode"`
+	MonthlyFeeUSD *float64 `yaml:"monthly_fee_usd,omitempty"`
+}
+
+// FilePriceAs maps a provider's model to a "<source>/<model>" entry in the price catalogue.
+type FilePriceAs struct {
+	Provider string `yaml:"provider"`
+	Model    string `yaml:"model"`
+	PriceAs  string `yaml:"price_as"`
 }
 
 // FileSecretKey is one provider key. Value must be "env:NAME": a secret never sits in the file.
@@ -117,6 +135,7 @@ func (f File) Validate() error {
 	}
 
 	providers := map[string]bool{}
+	providerBilling := map[string]bool{}
 	for i, p := range f.Providers {
 		at := fmt.Sprintf("providers[%d]", i)
 		switch {
@@ -133,6 +152,14 @@ func (f File) Validate() error {
 			fail("%s.type: required for kind builtin", at)
 		case p.Kind != "builtin" && p.Type != "":
 			fail("%s.type: only kind builtin takes a type", at)
+		}
+		if p.Billing != "" {
+			if p.Billing != "metered" && p.Billing != "free" {
+				fail("%s.billing: %q is not one of metered, free", at, p.Billing)
+			}
+			if p.Name != "" {
+				providerBilling[p.Name] = true
+			}
 		}
 		keys := map[string]bool{}
 		for j, k := range p.Keys {
@@ -187,6 +214,51 @@ func (f File) Validate() error {
 		case !alias.Strategy(st).Valid():
 			fail("account_strategies.%s: %q is not one of priority, fill-first, round-robin, random, p2c, least-used", p, st)
 		}
+	}
+
+	seenBilling := map[string]bool{}
+	for i, b := range f.Billing {
+		at := fmt.Sprintf("billing[%d]", i)
+		switch {
+		case b.Provider == "":
+			fail("%s.provider: required", at)
+		case providerBilling[b.Provider] || seenBilling[b.Provider]:
+			fail("%s.provider: billing for %q is set twice", at, b.Provider)
+		}
+		seenBilling[b.Provider] = true
+		switch b.Mode {
+		case "metered", "subscription", "free":
+		default:
+			fail("%s.mode: mode must be one of metered, subscription, free; got %q", at, b.Mode)
+		}
+		if b.MonthlyFeeUSD != nil {
+			if b.Mode != "subscription" {
+				fail("%s.monthly_fee_usd: monthly_fee_usd applies to subscription billing only", at)
+			} else if math.IsNaN(*b.MonthlyFeeUSD) || math.IsInf(*b.MonthlyFeeUSD, 0) || *b.MonthlyFeeUSD < 0 {
+				fail("%s.monthly_fee_usd: monthly_fee_usd must be non-negative", at)
+			}
+		}
+	}
+
+	type overrideKey struct{ provider, model string }
+	seenOverrides := map[overrideKey]bool{}
+	for i, pa := range f.PriceAs {
+		at := fmt.Sprintf("price_as[%d]", i)
+		if strings.TrimSpace(pa.Provider) == "" {
+			fail("%s.provider: required", at)
+		}
+		if strings.TrimSpace(pa.Model) == "" {
+			fail("%s.model: required", at)
+		}
+		src, mod, ok := strings.Cut(pa.PriceAs, "/")
+		if !ok || strings.TrimSpace(src) == "" || strings.TrimSpace(mod) == "" {
+			fail("%s.price_as: price_as must be \"<source>/<model>\"; got %q", at, pa.PriceAs)
+		}
+		k := overrideKey{pa.Provider, pa.Model}
+		if seenOverrides[k] {
+			fail("%s: duplicate price override for %s/%s", at, pa.Provider, pa.Model)
+		}
+		seenOverrides[k] = true
 	}
 
 	clients := map[string]bool{}

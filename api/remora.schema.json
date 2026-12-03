@@ -26,6 +26,16 @@
       "description": "The routing strategy per subscription provider (e.g. `codex: p2c`); an omitted provider is `round-robin`. Account priorities are set in the console, since accounts are not part of the document.",
       "type": ["object", "null"],
       "additionalProperties": { "enum": ["priority", "fill-first", "round-robin", "random", "p2c", "least-used"] }
+    },
+    "billing": {
+      "description": "Billing modes and monthly subscription fees per provider (subscription providers and overrides).",
+      "type": ["array", "null"],
+      "items": { "$ref": "#/$defs/billing" }
+    },
+    "price_as": {
+      "description": "Catalogue model overrides used for list-price equivalent calculation.",
+      "type": ["array", "null"],
+      "items": { "$ref": "#/$defs/priceAs" }
     }
   },
   "$defs": {
@@ -49,6 +59,10 @@
         },
         "base_url": { "type": "string" },
         "allow_private_network": { "type": "boolean" },
+        "billing": {
+          "description": "Billing mode for this provider: `metered` (default) or `free`. Use the top-level `billing` section for `subscription` and `monthly_fee_usd`.",
+          "enum": ["metered", "free"]
+        },
         "keys": {
           "description": "The provider's keys, matched by name within the provider.",
           "type": ["array", "null"],
@@ -105,6 +119,28 @@
           "items": { "type": "string", "minLength": 1 }
         },
         "enabled": { "type": "boolean" }
+      }
+    },
+    "billing": {
+      "description": "Billing mode and optional monthly subscription fee for a provider.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "mode"],
+      "properties": {
+        "provider": { "type": "string", "minLength": 1 },
+        "mode": { "enum": ["metered", "subscription", "free"] },
+        "monthly_fee_usd": { "type": ["number", "null"], "minimum": 0 }
+      }
+    },
+    "priceAs": {
+      "description": "Maps a provider's model to a `<source>/<model>` entry in the price catalogue.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "model", "price_as"],
+      "properties": {
+        "provider": { "type": "string", "minLength": 1 },
+        "model": { "type": "string", "minLength": 1 },
+        "price_as": { "type": "string", "minLength": 1 }
       }
     }
   }

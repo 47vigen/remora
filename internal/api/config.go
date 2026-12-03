@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/47vigen/remora/internal/api/gen"
 	"github.com/47vigen/remora/internal/config"
@@ -103,6 +104,11 @@ func (s *Server) ApplyConfig(ctx context.Context, req gen.ApplyConfigRequestObje
 	}
 	applied, err := svc.ApplyPlanned(ctx, f, sec, prune, hash)
 	if err == nil {
+		if s.d.Pricer != nil && slices.ContainsFunc(applied, func(c config.Change) bool {
+			return c.Kind == "billing" || c.Kind == "price_override" || c.Kind == "provider"
+		}) {
+			_ = s.d.Pricer.Refresh(ctx)
+		}
 		return gen.ApplyConfig200JSONResponse{Changes: toChanges(applied)}, nil
 	}
 	var pm *config.PlanMismatchError

@@ -63,7 +63,11 @@ func New(d Deps) *Server {
 		if d.Accounts != nil {
 			as = d.Accounts
 		}
-		s.cfg = config.NewService(d.Providers, d.Aliases, d.Keys, as, d.Batch)
+		var bill config.Billing
+		if d.Costs != nil {
+			bill = d.Costs
+		}
+		s.cfg = config.NewService(d.Providers, d.Aliases, d.Keys, as, bill, d.Batch)
 	}
 	return s
 }

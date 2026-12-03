@@ -13,6 +13,8 @@ import (
 	"github.com/47vigen/remora/internal/alias"
 	"github.com/47vigen/remora/internal/api/gen"
 	"github.com/47vigen/remora/internal/config"
+	"github.com/47vigen/remora/internal/cost"
+	"github.com/47vigen/remora/internal/store"
 )
 
 // populate gives the fakes a provider, two aliases and a client key.
@@ -301,5 +303,46 @@ func TestApplyConfigPlanHashMatch(t *testing.T) {
 	doc := "aliases:\n  - {name: fast, kind: chat, members: [up-a/m4]}\n"
 	if code, body := env.do(t, env.client, http.MethodPost, "/api/config/apply", configBody(t, doc, nil, &off)); code != http.StatusOK || len(decodeChanges(t, body)) != 1 {
 		t.Fatalf("apply without a hash = %d %s", code, body)
+	}
+}
+
+func TestApplyConfigBillingRefreshesPricer(t *testing.T) {
+	env := newTestEnv(t)
+	env.populate(t)
+	pricer := &spyPricer{
+		Pricer: cost.New(cost.Deps{
+			Providers: func(ctx context.Context) ([]store.Provider, error) {
+				ps, err := env.providers.List(ctx)
+				if err != nil {
+					return nil, err
+				}
+				out := make([]store.Provider, 0, len(ps))
+				for _, p := range ps {
+					out = append(out, store.Provider{Name: p.Name, Kind: store.ProviderKind(p.Kind), Type: p.Type})
+				}
+				return out, nil
+			},
+			Billings:  env.server.d.Costs.Billings,
+			Overrides: env.server.d.Costs.PriceOverrides,
+		}),
+	}
+	if err := pricer.Pricer.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	env.server.d.Pricer = pricer
+
+	off := false
+	doc := "billing:\n  - {provider: codex, mode: subscription, monthly_fee_usd: 25}\nprice_as:\n  - {provider: up-a, model: m1, price_as: openai/gpt-x1}\n"
+	before := pricer.refreshes
+	code, body := env.do(t, env.client, http.MethodPost, "/api/config/apply", configBody(t, doc, nil, &off))
+	if code != http.StatusOK {
+		t.Fatalf("apply = %d %s", code, body)
+	}
+	if pricer.refreshes != before+1 {
+		t.Errorf("Refresh calls = %d, want %d", pricer.refreshes, before+1)
+	}
+	mode, fee := pricer.Mode("codex")
+	if mode != cost.ModeSubscription || fee == nil || *fee != 25 {
+		t.Errorf("pricer.Mode(codex) = (%v, %v), want subscription/25", mode, fee)
 	}
 }
