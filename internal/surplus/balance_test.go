@@ -116,3 +116,39 @@ func TestBalanceErrorKeepsLastCreditAndRedactsKey(t *testing.T) {
 		t.Fatalf("Balance(sp).Err = %q, want non-empty and redacted", b.Err)
 	}
 }
+
+func TestBalanceCheckedAtBeforeHTTPRequest(t *testing.T) {
+	t0 := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	now := t0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/payments/balance" {
+			// Advance clock while the HTTP request is in flight (simulating a 402 arriving mid-request).
+			now = t0.Add(10 * time.Second)
+			_, _ = w.Write([]byte(`{"credit_balance_usdc":"5000000"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	var observedAt time.Time
+	var w *Worker
+	w = NewWorker(Config{
+		BaseURL:  srv.URL,
+		Interval: time.Hour,
+		Client:   srv.Client(),
+		OnCredit: func(_ context.Context, provider string) {
+			if b, ok := w.Balance(provider); ok {
+				observedAt = b.CheckedAt
+			}
+		},
+	}, func(context.Context) ([]Account, error) {
+		return []Account{{Provider: "sp", KeyID: "k1", Secret: "sk-test"}}, nil
+	}, nil)
+	w.now = func() time.Time { return now }
+
+	w.refreshOneBalance(t.Context(), Account{Provider: "sp", KeyID: "k1", Secret: "sk-test"})
+	if !observedAt.Equal(t0) {
+		t.Fatalf("CheckedAt = %v, want pre-request timestamp %v", observedAt, t0)
+	}
+}

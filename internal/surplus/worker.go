@@ -313,6 +313,9 @@ func (w *Worker) refreshBalances(ctx context.Context, accts []Account) {
 }
 
 func (w *Worker) refreshOneBalance(ctx context.Context, acct Account) {
+	// Capture the conservative observation timestamp before issuing the HTTP request so an in-flight balance check
+	// that started before a 402 cannot lift cooling started while the request was in flight.
+	startedAt := w.now().UTC()
 	body, err := w.fetchJSON(ctx, w.baseURL+"/v1/payments/balance", acct.Secret)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -328,11 +331,10 @@ func (w *Worker) refreshOneBalance(ctx context.Context, acct Account) {
 		w.log.Warn("surplus: parse balance", "provider", acct.Provider, "err", err)
 		return
 	}
-	now := w.now().UTC()
 	w.mu.Lock()
 	w.balances[acct.Provider] = Balance{
 		CreditMicroUSD: credit,
-		CheckedAt:      now,
+		CheckedAt:      startedAt,
 	}
 	w.mu.Unlock()
 	if credit > 0 && w.cfg.OnCredit != nil {

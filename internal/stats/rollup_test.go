@@ -550,6 +550,31 @@ func TestSettleActualCost(t *testing.T) {
 	}
 }
 
+func TestSettleActualCostBeforeIngest(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t, filepath.Join(t.TempDir(), "stats.db"))
+
+	// Settlement arrives before ingestRows runs for row "race-1".
+	must(t, s.SettleActualCost(ctx, "race-1", 0.002))
+
+	must(t, s.Ingest(ctx, []Row{{
+		Log:  bifrost.Log{ID: "race-1", Timestamp: epoch, Provider: "sp", Model: "m1", Status: "success"},
+		Cost: store.RequestCost{ActualUSD: nil, EquivalentUSD: new(0.01)},
+	}}))
+
+	res, err := s.Query(ctx, epoch, epoch, 60, nil)
+	must(t, err)
+	got := res.Summary
+	if got.Requests != 1 || got.UnpricedActual != 0 || math.Abs(got.ActualUSD-0.002) > 1e-12 || math.Abs(got.SavingUSD-0.008) > 1e-12 {
+		t.Fatalf("summary after pre-ingest settle = %+v, want actual=0.002 saving=0.008 unpriced_actual=0", got)
+	}
+	var pending int
+	must(t, s.db.QueryRowContext(ctx, "SELECT count(*) FROM pending_settle").Scan(&pending))
+	if pending != 0 {
+		t.Fatalf("pending_settle count after ingest = %d, want 0", pending)
+	}
+}
+
 func BenchmarkRollupQuery7d(b *testing.B) {
 	s := openTestStore(b, filepath.Join(b.TempDir(), "stats.db"))
 	const days, minutesPerDay, rowsPerMinute = 7, 24 * 60, 35

@@ -162,6 +162,18 @@ func ingestRows(ctx context.Context, tx *sql.Tx, rows []Row) error {
 		} else {
 			a.unpricedEquivalent++
 		}
+		if r.Cost.ActualUSD == nil {
+			var settled float64
+			err := tx.QueryRowContext(ctx, `SELECT actual_usd FROM pending_settle WHERE id = ?`, r.ID).Scan(&settled)
+			if err == nil {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM pending_settle WHERE id = ?`, r.ID); err != nil {
+					return err
+				}
+				r.Cost.ActualUSD = &settled
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		if c := r.Cost.ActualUSD; c != nil && !math.IsNaN(*c) && !math.IsInf(*c, 0) {
 			a.actualUSD += *c
 		} else {
@@ -242,7 +254,17 @@ SELECT bucket_unix_min, provider, model, vk_id, rule_id, key_id, fallback, equiv
 FROM unpriced_cost
 WHERE id = ?`, logID).Scan(&bucket, &d.Provider, &d.Model, &d.VirtualKeyID, &d.RoutingRuleID, &d.SelectedKeyID, &d.FallbackIndex, &equivCol)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+			// If logID has not been ingested into the rollup yet (e.g. settlement beat rollup ingest after
+			// RecordCosts), stash it in pending_settle so ingestRows applies it on arrival.
+			var seenOne int
+			seenErr := tx.QueryRowContext(ctx, `SELECT 1 FROM seen WHERE id = ?`, logID).Scan(&seenOne)
+			if errors.Is(seenErr, sql.ErrNoRows) {
+				_, insErr := tx.ExecContext(ctx, `
+INSERT INTO pending_settle (id, actual_usd, ts) VALUES (?, ?, ?)
+ON CONFLICT(id) DO NOTHING`, logID, actualUSD, time.Now().Unix())
+				return insErr
+			}
+			return seenErr
 		}
 		if err != nil {
 			return err

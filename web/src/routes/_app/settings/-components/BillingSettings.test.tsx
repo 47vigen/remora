@@ -176,3 +176,61 @@ test("monthly history renders months and the caption", async () => {
   expect(within(novRow).getByText("$4.00")).toBeInTheDocument();
   expect(within(novRow).getByText("$2.50")).toBeInTheDocument();
 });
+
+test("surplus provider offers surplus mode even when overridden, while non-surplus providers do not", async () => {
+  const { requests } = mount(async (req, url) => {
+    if (url.pathname === "/api/providers" && req.method === "GET") {
+      return Response.json({
+        items: [
+          { name: "sp", kind: "surplus", keys: [] },
+          { name: "up-a", kind: "openai-compatible", base_url: "https://example.invalid/v1", keys: [] },
+        ],
+      });
+    }
+    if (url.pathname === "/api/billing" && req.method === "GET") {
+      return Response.json({
+        items: [
+          { provider: "sp", mode: "free", default: false, monthly_fee_usd: null },
+          { provider: "up-a", mode: "metered", default: true, monthly_fee_usd: null },
+        ],
+        history: [],
+      });
+    }
+    if (url.pathname === "/api/billing" && req.method === "PUT") {
+      return Response.json({
+        items: [
+          { provider: "sp", mode: "surplus", default: true, monthly_fee_usd: null },
+          { provider: "up-a", mode: "metered", default: true, monthly_fee_usd: null },
+        ],
+        history: [],
+      });
+    }
+    if (url.pathname === "/api/price-overrides" && req.method === "GET") {
+      return Response.json({ items: [] });
+    }
+  });
+
+  const spRow = await screen.findByRole("row", { name: /sp/ });
+  await userEvent.click(within(spRow).getByRole("button", { name: /Billing mode for sp/ }));
+  const surplusOpt = await screen.findByRole("option", { name: "surplus" });
+  await userEvent.click(surplusOpt);
+
+  // Non-surplus provider must not offer "surplus".
+  const upRow = screen.getByRole("row", { name: /up-a/ });
+  await userEvent.click(within(upRow).getByRole("button", { name: /Billing mode for up-a/ }));
+  await screen.findByRole("option", { name: "free" });
+  expect(screen.queryByRole("option", { name: "surplus" })).not.toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+
+  await userEvent.click(screen.getByRole("button", { name: "Save billing" }));
+  await waitFor(() =>
+    expect(requests.some((r) => r.method === "PUT" && new URL(r.url).pathname === "/api/billing")).toBe(true),
+  );
+  const put = requests.find((r) => r.method === "PUT" && new URL(r.url).pathname === "/api/billing")!;
+  expect(await put.json()).toEqual({
+    items: [
+      { provider: "sp", mode: "surplus" },
+      { provider: "up-a", mode: "metered" },
+    ],
+  });
+});

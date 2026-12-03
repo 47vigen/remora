@@ -42,12 +42,13 @@ type chargeEntry struct {
 }
 
 type lookupJob struct {
-	key        chargeKey
-	rowID      string
-	upstreamID string
-	keyID      string
-	readyAt    time.Time
-	retried    bool
+	key            chargeKey
+	rowID          string
+	upstreamID     string
+	keyID          string
+	directMicroUSD *int64 // non-nil when inline charge arrived after Actual already returned unpriced
+	readyAt        time.Time
+	retried        bool
 }
 
 // Charges bridges proxy response headers and the log feed to supply real Surplus per-request charges.
@@ -114,6 +115,8 @@ func (c *Charges) Wants(engineProvider string) bool {
 }
 
 // Seen records the upstream request id and optional inline micro-USD charge captured from response headers.
+// If the log feed already delivered the row via Actual before headers arrived, Seen merges the metadata and
+// either queues an immediate settlement (when an inline charge is present) or lets Ended queue the lookup.
 func (c *Charges) Seen(reqID, engineProvider, model, upstreamID, keyID string, microUSD *int64) {
 	if reqID == "" || engineProvider == "" {
 		return
@@ -124,6 +127,32 @@ func (c *Charges) Seen(reqID, engineProvider, model, upstreamID, keyID string, m
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sweepLocked(now)
+	if e, ok := c.entries[key]; ok && now.Sub(e.seenAt) <= c.ttl {
+		e.seenAt = now
+		e.upstreamID = upstreamID
+		if keyID != "" {
+			e.keyID = keyID
+		}
+		e.microUSD = copyInt64Ptr(microUSD)
+		if e.microUSD != nil && e.rowID != "" && !e.settled && !e.queued {
+			e.queued = true
+			job := lookupJob{
+				key:            key,
+				rowID:          e.rowID,
+				directMicroUSD: copyInt64Ptr(e.microUSD),
+				readyAt:        now,
+			}
+			select {
+			case c.queue <- job:
+			default:
+				c.log.Debug("surplus: charge settle queue full; leaving row unpriced",
+					"row_id", e.rowID, "provider", key.provider, "model", key.model)
+			}
+			return
+		}
+		c.maybeEnqueueLocked(key, e, now)
+		return
+	}
 	c.entries[key] = &chargeEntry{
 		seenAt:     now,
 		upstreamID: upstreamID,
@@ -175,11 +204,13 @@ func (c *Charges) Actual(row bifrost.Log) (float64, bool) {
 	defer c.mu.Unlock()
 	c.sweepLocked(now)
 	e, ok := c.entries[key]
-	if !ok {
-		return 0, false
-	}
-	if now.Sub(e.seenAt) > c.ttl {
-		delete(c.entries, key)
+	if !ok || now.Sub(e.seenAt) > c.ttl {
+		// Preserve row metadata in case the log feed arrives before proxy response headers call Seen.
+		c.entries[key] = &chargeEntry{
+			seenAt: now,
+			rowID:  row.ID,
+			keyID:  row.SelectedKeyID,
+		}
 		return 0, false
 	}
 	if e.microUSD != nil {

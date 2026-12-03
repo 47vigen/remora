@@ -367,3 +367,126 @@ func TestActualJoinsFallbackRow(t *testing.T) {
 		t.Fatal("failed Surplus attempt matched charge")
 	}
 }
+
+func TestActualBeforeSeenInlineSettles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			mu      sync.Mutex
+			settles []struct {
+				id    string
+				usd   float64
+				state string
+			}
+			lookups atomic.Int32
+		)
+		c := NewCharges(
+			"https://example.invalid",
+			func(context.Context, string) (string, error) { return "sk-test", nil },
+			func(_ context.Context, logID string, usd float64, state string) error {
+				mu.Lock()
+				settles = append(settles, struct {
+					id    string
+					usd   float64
+					state string
+				}{logID, usd, state})
+				mu.Unlock()
+				return nil
+			},
+			func(p string) bool { return p == "sp" },
+			nil,
+		)
+		c.client = &http.Client{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				lookups.Add(1)
+				return jsonResp(http.StatusOK, `{}`), nil
+			}),
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			c.Run(ctx)
+			close(done)
+		}()
+
+		// Log feed delivers row before proxy response headers call Seen.
+		row := bifrost.Log{ID: "row-early", ParentRequestID: new("req-early"), Provider: "sp", Model: "m1", SelectedKeyID: "k1", Status: "success"}
+		if _, ok := c.Actual(row); ok {
+			t.Fatal("Actual before Seen returned ok=true, want false")
+		}
+
+		// Proxy headers arrive with an inline charge: must settle row-early without an HTTP lookup.
+		micro := int64(1500)
+		c.Seen("req-early", "sp", "m1", "up-early", "", &micro)
+		synctest.Wait()
+		cancel()
+		<-done
+
+		if lookups.Load() != 0 {
+			t.Fatalf("HTTP lookups = %d, want 0 for inline charge", lookups.Load())
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(settles) != 1 || settles[0].id != "row-early" || math.Abs(settles[0].usd-0.0015) > 1e-12 || settles[0].state != "exact" {
+			t.Fatalf("settles = %+v, want [{row-early 0.0015 exact}]", settles)
+		}
+	})
+}
+
+func TestActualBeforeSeenLookupSettles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			mu      sync.Mutex
+			settles []string
+			lookups atomic.Int32
+		)
+		c := NewCharges(
+			"https://example.invalid",
+			func(context.Context, string) (string, error) { return "sk-test", nil },
+			func(_ context.Context, logID string, _ float64, _ string) error {
+				mu.Lock()
+				settles = append(settles, logID)
+				mu.Unlock()
+				return nil
+			},
+			func(p string) bool { return p == "sp" },
+			nil,
+		)
+		c.client = &http.Client{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				lookups.Add(1)
+				return jsonResp(http.StatusOK, `{"usage":{"buyer_cost_micro":900}}`), nil
+			}),
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			c.Run(ctx)
+			close(done)
+		}()
+
+		// Log feed arrives before Seen and Ended.
+		row := bifrost.Log{ID: "row-stream-early", ParentRequestID: new("req-stream-early"), Provider: "sp", Model: "m1", SelectedKeyID: "k1", Status: "success"}
+		if _, ok := c.Actual(row); ok {
+			t.Fatal("Actual before Seen returned ok=true")
+		}
+
+		c.Seen("req-stream-early", "sp", "m1", "up-stream-early", "", nil)
+		c.Ended("req-stream-early", "sp", "m1")
+
+		time.Sleep(lookupInitialDelay + time.Second)
+		synctest.Wait()
+		cancel()
+		<-done
+
+		if lookups.Load() != 1 {
+			t.Fatalf("lookups = %d, want 1", lookups.Load())
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(settles) != 1 || settles[0] != "row-stream-early" {
+			t.Fatalf("settles = %v, want [row-stream-early]", settles)
+		}
+	})
+}

@@ -59,6 +59,12 @@ CREATE TABLE unpriced_cost (
     equivalent_usd REAL NULL
 ) WITHOUT ROWID;
 CREATE INDEX unpriced_cost_ts ON unpriced_cost(ts);
+CREATE TABLE pending_settle (
+    id TEXT PRIMARY KEY,
+    actual_usd REAL NOT NULL,
+    ts INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX pending_settle_ts ON pending_settle(ts);
 CREATE TABLE cursor (name TEXT PRIMARY KEY, ts TEXT NOT NULL, id TEXT NOT NULL) WITHOUT ROWID;`
 
 // Store holds the derived rollup, with a single SQLite connection serializing writes.
@@ -186,6 +192,9 @@ func (s *Store) prune(ctx context.Context, now time.Time, rawRetentionDays int, 
 		// Use insertion time, not request time: historical pages can overlap too.
 		if seenBefore.Before(cutoff) {
 			seenBefore = cutoff
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM pending_settle WHERE ts < ?`, seenBefore.Unix()); err != nil {
+			return err
 		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM seen WHERE ts < ?`, seenBefore.Unix())
 		return err

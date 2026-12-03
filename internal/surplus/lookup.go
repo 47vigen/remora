@@ -83,6 +83,13 @@ func (c *Charges) Run(ctx context.Context) {
 			next = nil
 		}
 
+		if target.directMicroUSD != nil {
+			if err := c.recordAndSettle(ctx, target, *target.directMicroUSD); err != nil && ctx.Err() == nil {
+				c.log.Debug("surplus: settle inline charge failed", "row_id", target.rowID, "err", err)
+			}
+			continue
+		}
+
 		if err := limiter.Wait(ctx); err != nil {
 			return
 		}
