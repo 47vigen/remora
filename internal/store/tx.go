@@ -18,6 +18,7 @@ import (
 var (
 	ErrNotFound  = errors.New("store: not found")
 	ErrDuplicate = errors.New("store: duplicate")
+	ErrInvalid   = errors.New("store: invalid")
 )
 
 // writeBusyTimeoutMS is how long Write waits for the database lock held by another writer (another process
@@ -242,13 +243,15 @@ type dbtx interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// mapErr turns a SQLite unique or primary-key violation into ErrDuplicate.
+// mapErr turns a SQLite unique, primary-key, or check constraint violation into ErrDuplicate or ErrInvalid.
 func mapErr(err error) error {
 	var se *sqlite.Error
 	if errors.As(err, &se) {
 		switch se.Code() {
 		case sqlite3.SQLITE_CONSTRAINT_UNIQUE, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY:
 			return fmt.Errorf("%w: %w", ErrDuplicate, err)
+		case sqlite3.SQLITE_CONSTRAINT_CHECK:
+			return fmt.Errorf("%w: %w", ErrInvalid, err)
 		}
 	}
 	return err

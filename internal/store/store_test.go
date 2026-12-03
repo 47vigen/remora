@@ -35,8 +35,8 @@ func TestMigrationsApplyWithGap(t *testing.T) {
 	ctx := context.Background()
 	s := openTemp(t)
 
-	if got := latestMigration(t); got != 16 {
-		t.Fatalf("latestMigration = %d, want 16", got)
+	if got := latestMigration(t); got != 17 {
+		t.Fatalf("latestMigration = %d, want 17", got)
 	}
 	checkNumberedSchema(t, s, latestMigration(t))
 
@@ -464,10 +464,10 @@ func fsUpTo(t *testing.T, maxVersion int) fstest.MapFS {
 func TestOpenAppliesMigrations(t *testing.T) {
 	ctx := t.Context()
 	s := openTemp(t)
-	if got := latestMigration(t); got != 16 {
-		t.Fatalf("latestMigration = %d, want 16", got)
+	if got := latestMigration(t); got != 17 {
+		t.Fatalf("latestMigration = %d, want 17", got)
 	}
-	checkNumberedSchema(t, s, 16)
+	checkNumberedSchema(t, s, 17)
 	var count int
 	if err := s.DB().QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatalf("schema_migrations count: %v", err)
@@ -666,7 +666,7 @@ func TestMigrationAddsCostMix(t *testing.T) {
 		t.Fatalf("Open (0016): %v", err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	checkNumberedSchema(t, s, 16)
+	checkNumberedSchema(t, s, latestMigration(t))
 
 	var mix sql.NullString
 	if err := s.DB().QueryRowContext(ctx, `SELECT cost_mix FROM aliases WHERE name = 'legacy'`).Scan(&mix); err != nil {
@@ -682,5 +682,92 @@ func TestMigrationAddsCostMix(t *testing.T) {
 	if _, err := s.DB().ExecContext(ctx,
 		`INSERT INTO aliases (name, kind, strategy, cost_mix) VALUES ('bad', 'chat', 'cost', 'x')`); err == nil {
 		t.Fatal("invalid json cost_mix accepted")
+	}
+}
+
+func TestMigration0017Defaults(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "remora.db")
+	sealer := mustSealer(t, bytes.Repeat([]byte{9}, 32))
+
+	s16, err := openWithMigrations(ctx, path, fsUpTo(t, 16))
+	if err != nil {
+		t.Fatalf("open at 0016: %v", err)
+	}
+	if _, err := s16.DB().ExecContext(ctx,
+		`INSERT INTO providers (name, kind, base_url) VALUES ('p1', 'openai-compatible', 'http://example.invalid/v1')`); err != nil {
+		t.Fatalf("insert provider: %v", err)
+	}
+	sealed, err := sealer.Seal("sk-test-1", providerKeyAAD("k1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s16.DB().ExecContext(ctx,
+		`INSERT INTO provider_keys (id, provider, name, secret, enabled) VALUES ('k1', 'p1', 'main', ?, 1)`, sealed); err != nil {
+		t.Fatalf("insert key: %v", err)
+	}
+	if err := s16.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open (0017): %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	s.SetSealer(sealer)
+
+	entries, err := fs.ReadDir(migrationFS, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkNumberedSchema(t, s, latestMigration(t))
+	var count int
+	if err := s.DB().QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil {
+		t.Fatalf("schema_migrations count: %v", err)
+	}
+	if count != len(entries) {
+		t.Errorf("schema_migrations count = %d, want %d", count, len(entries))
+	}
+
+	var (
+		strategy string
+		priority sql.NullInt64
+		reason   sql.NullString
+	)
+	if err := s.DB().QueryRowContext(ctx, `SELECT key_strategy FROM providers WHERE name = 'p1'`).Scan(&strategy); err != nil {
+		t.Fatalf("select key_strategy: %v", err)
+	}
+	if strategy != "random" {
+		t.Errorf("key_strategy = %q, want random", strategy)
+	}
+	if err := s.DB().QueryRowContext(ctx, `SELECT priority, disabled_reason FROM provider_keys WHERE id = 'k1'`).Scan(&priority, &reason); err != nil {
+		t.Fatalf("select key columns: %v", err)
+	}
+	if priority.Valid {
+		t.Errorf("priority = %d, want NULL", priority.Int64)
+	}
+	if reason.Valid {
+		t.Errorf("disabled_reason = %q, want NULL", reason.String)
+	}
+
+	if err := s.Read(ctx, func(tx *Tx) error {
+		ps, err := tx.Providers(ctx)
+		if err != nil {
+			return err
+		}
+		if len(ps) != 1 || ps[0].KeyStrategy != alias.StrategyRandom {
+			t.Errorf("Providers = %+v, want KeyStrategy random", ps)
+		}
+		ks, err := tx.ProviderKeys(ctx)
+		if err != nil {
+			return err
+		}
+		if len(ks) != 1 || ks[0].Priority != nil || ks[0].DisabledReason != "" {
+			t.Errorf("ProviderKeys = %+v, want nil Priority and empty DisabledReason", ks)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
