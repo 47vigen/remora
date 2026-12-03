@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"net/http"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -20,13 +21,19 @@ type Overview struct {
 	OutOfPool  []gen.AccountPool   `json:"out_of_pool"`
 	Cooling    int                 `json:"cooling"`
 	Quota      []gen.QuotaProvider `json:"quota"` // per provider, account rows dropped
+	Cost24h    struct {
+		ActualUSD     float64      `json:"actual_usd"`
+		EquivalentUSD float64      `json:"equivalent_usd"`
+		SavingUSD     float64      `json:"saving_usd"`
+		Unpriced      gen.Unpriced `json:"unpriced"`
+	} `json:"cost_24h"`
 }
 
 func addOverview(s *sdk.Server, c gen.ClientWithResponsesInterface) {
 	add(s, &sdk.Tool{
 		Name: "remora_overview",
 		Description: "Start here: health, version, counts of providers, aliases, keys and accounts, accounts out of " +
-			"the pool, cooling members, quota per subscription provider.",
+			"the pool, cooling members, quota per subscription provider, and 24-hour cost (actual, list-price equivalent, saving).",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ struct{}) (Overview, error) { return overview(ctx, c) })
 }
@@ -90,6 +97,20 @@ func overview(ctx context.Context, c gen.ClientWithResponsesInterface) (Overview
 	o.Quota = quota.Items
 	for i := range o.Quota {
 		o.Quota[i].Accounts = nil
+	}
+	statsResp, err := c.GetStatsWithResponse(ctx, &gen.GetStatsParams{})
+	if err != nil {
+		return o, err
+	}
+	if statsResp.StatusCode() != http.StatusServiceUnavailable {
+		st, err := ok200(statsResp, nil)
+		if err != nil {
+			return o, err
+		}
+		o.Cost24h.ActualUSD = st.Summary.ActualCostUsd
+		o.Cost24h.EquivalentUSD = st.Summary.EquivalentCostUsd
+		o.Cost24h.SavingUSD = st.Summary.SavingUsd
+		o.Cost24h.Unpriced = st.Summary.Unpriced
 	}
 	return o, nil
 }

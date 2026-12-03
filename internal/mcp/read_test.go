@@ -193,3 +193,40 @@ func TestConfigExport(t *testing.T) {
 		t.Errorf("document = %q", out["document"])
 	}
 }
+
+func TestStatsToolReturnsCostFields(t *testing.T) {
+	f := newFakeAPI(t)
+	f.on("GET /api/stats", http.StatusOK, `{"summary":{"actual_cost_usd":1.5,"equivalent_cost_usd":4,"saving_usd":2.5,"fees_usd":0.5,"unpriced":{"actual":2,"equivalent":1}},"series":[],"groups":[]}`)
+	cs := f.session(t)
+
+	tools, err := cs.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var desc string
+	for _, tool := range tools.Tools {
+		if tool.Name == "remora_stats" {
+			desc = tool.Description
+		}
+	}
+	wantPrefix := "Request, token and cost totals (actual, equivalent at list price, saving, unpriced count) over a range"
+	if !strings.HasPrefix(desc, wantPrefix) {
+		t.Errorf("remora_stats description = %q, want prefix %q", desc, wantPrefix)
+	}
+
+	res, out := call(t, cs, "remora_stats", map[string]any{})
+	if res.IsError {
+		t.Fatalf("isError: %s", text(res))
+	}
+	summary, ok := out["summary"].(map[string]any)
+	if !ok {
+		t.Fatalf("summary = %v", out["summary"])
+	}
+	if summary["actual_cost_usd"] != 1.5 || summary["equivalent_cost_usd"] != 4.0 || summary["saving_usd"] != 2.5 || summary["fees_usd"] != 0.5 {
+		t.Errorf("summary cost fields = %v", summary)
+	}
+	unpriced, _ := summary["unpriced"].(map[string]any)
+	if unpriced["actual"] != float64(2) || unpriced["equivalent"] != float64(1) {
+		t.Errorf("unpriced = %v", unpriced)
+	}
+}
