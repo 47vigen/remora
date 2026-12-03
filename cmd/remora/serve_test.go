@@ -303,7 +303,7 @@ func TestSurplusAccounts(t *testing.T) {
 		if err := tx.PutProviderKey(ctx, store.ProviderKey{ID: "k-1", Provider: "sp-main", Name: "alpha", Secret: "sk-alpha", Enabled: false}); err != nil {
 			return err
 		}
-		if err := tx.PutProviderKey(ctx, store.ProviderKey{ID: "k-2", Provider: "sp-main", Name: "beta", Secret: "sk-beta", Enabled: true}); err != nil {
+		if err := tx.PutProviderKey(ctx, store.ProviderKey{ID: "k-2", Provider: "sp-main", Name: "beta", Secret: "sk-beta", Enabled: true, DisabledReason: "401 credential rejected"}); err != nil {
 			return err
 		}
 		return tx.PutProviderKey(ctx, store.ProviderKey{ID: "k-3", Provider: "sp-main", Name: "gamma", Secret: "sk-gamma", Enabled: true})
@@ -316,7 +316,7 @@ func TestSurplusAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("surplusAccounts: %v", err)
 	}
-	want := []surplus.Account{{Provider: "sp-main", KeyID: "k-2", Secret: "sk-beta"}}
+	want := []surplus.Account{{Provider: "sp-main", KeyID: "k-3", Secret: "sk-gamma"}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("surplusAccounts = %+v, want %+v", got, want)
 	}

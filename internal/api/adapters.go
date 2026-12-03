@@ -179,7 +179,9 @@ func (a providersAdapter) put(ctx context.Context, p Provider, create bool) (Pro
 			return Provider{}, badRequest(fmt.Sprintf("key %q priority must not be negative", k.Name))
 		}
 	}
+	var rotatedIDs []string
 	err := a.rec.Change(ctx, func(ctx context.Context, tx *store.Tx) error {
+		rotatedIDs = rotatedIDs[:0]
 		existing, keys, err := loadProviders(ctx, tx)
 		if err != nil {
 			return err
@@ -217,6 +219,9 @@ func (a providersAdapter) put(ctx context.Context, p Provider, create bool) (Pro
 			if k.Value != "" {
 				if had && k.Value != sk.Secret {
 					sk.DisabledReason = ""
+					if sk.ID != "" {
+						rotatedIDs = append(rotatedIDs, sk.ID)
+					}
 				}
 				sk.Secret = k.Value
 			}
@@ -235,6 +240,11 @@ func (a providersAdapter) put(ctx context.Context, p Provider, create bool) (Pro
 	})
 	if err != nil {
 		return Provider{}, err
+	}
+	if a.endKeyCooling != nil {
+		for _, id := range rotatedIDs {
+			_ = a.endKeyCooling(ctx, id)
+		}
 	}
 	return a.Get(ctx, p.Name)
 }

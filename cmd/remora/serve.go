@@ -767,7 +767,7 @@ func surplusAccounts(ctx context.Context, st *store.Store) ([]surplus.Account, e
 		}
 		firstKey := make(map[string]store.ProviderKey)
 		for _, k := range keys {
-			if !k.Enabled {
+			if !k.Enabled || k.DisabledReason != "" {
 				continue
 			}
 			if _, exists := firstKey[k.Provider]; !exists {

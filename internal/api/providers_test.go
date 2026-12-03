@@ -646,7 +646,7 @@ func TestProviderKeyFields(t *testing.T) {
 	}
 	c := got.Keys[byName["k-cooling"]]
 	if c.ID != "id-cooling" || c.State != "cooling" || c.CoolingUntil == nil || !c.CoolingUntil.Equal(coolUntil) ||
-		c.Failures24h != 7 || c.Served24h != 0 {
+		c.Failures24h != 7 || c.Served24h != 0 || c.LastUsedAt == nil || !c.LastUsedAt.Equal(now.Add(-time.Minute)) {
 		t.Errorf("cooling key = %+v", c)
 	}
 	o := got.Keys[byName["k-off"]]

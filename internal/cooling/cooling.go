@@ -100,6 +100,7 @@ type Cooler struct {
 	keyCooling  map[string]KeyCooling
 	keyHits     map[string][]time.Time // recent per-key 429s by row timestamp, sorted
 	keyFailures map[string]*keyFailureRing
+	keyResetAt  map[string]time.Time // when a key was re-enabled or its secret replaced; older 401/429 rows are ignored
 	breakers    int
 	dirty       bool // the set changed and apply has not yet succeeded since
 	gen         uint64
@@ -138,6 +139,7 @@ func New(cfg Config, apply func(context.Context) error, now func() time.Time, lo
 		keyCooling:  map[string]KeyCooling{},
 		keyHits:     map[string][]time.Time{},
 		keyFailures: map[string]*keyFailureRing{},
+		keyResetAt:  map[string]time.Time{},
 	}
 }
 

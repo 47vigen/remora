@@ -65,9 +65,11 @@ func (c *Cooler) KeySnapshot() []KeyCooling {
 	return out
 }
 
-// EndKeyCooling ends any active cooldown on key id and reconciles when state changed.
+// EndKeyCooling ends any active cooldown on key id, records the reset time so stale in-flight
+// failures from before the recovery/secret rotation cannot re-disable it, and reconciles when state changed.
 func (c *Cooler) EndKeyCooling(ctx context.Context, id string) error {
 	c.mu.Lock()
+	c.keyResetAt[id] = c.now()
 	if _, ok := c.keyCooling[id]; ok {
 		delete(c.keyCooling, id)
 		delete(c.keyHits, id)
@@ -108,10 +110,11 @@ func (c *Cooler) observeAttempts(ctx context.Context, row bifrost.Log) (absorbed
 	if c.cfg.Keys == nil || len(row.AttemptTrail) == 0 || row.Provider == "" {
 		return false
 	}
-	liveIDs, err := c.cfg.Keys.LiveProviderKeys(ctx, row.Provider)
+	provider := bifrost.PublicProvider(row.Provider)
+	liveIDs, err := c.cfg.Keys.LiveProviderKeys(ctx, provider)
 	if err != nil {
 		if ctx.Err() == nil {
-			c.log.WarnContext(ctx, "cooling: read provider keys", "provider", row.Provider, "err", err)
+			c.log.WarnContext(ctx, "cooling: read provider keys", "provider", provider, "err", err)
 		}
 		return false
 	}
@@ -135,7 +138,11 @@ func (c *Cooler) observeAttempts(ctx context.Context, row bifrost.Log) (absorbed
 		}
 		c.mu.Lock()
 		c.recordKeyFailureLocked(rec.KeyID, at)
+		resetAt := c.keyResetAt[rec.KeyID]
 		c.mu.Unlock()
+		if !resetAt.IsZero() && !at.After(resetAt) {
+			continue
+		}
 
 		code := 0
 		if rec.StatusCode != nil {
@@ -146,7 +153,7 @@ func (c *Cooler) observeAttempts(ctx context.Context, row bifrost.Log) (absorbed
 		case code == http.StatusUnauthorized:
 			if err := c.cfg.Keys.DisableProviderKey(ctx, rec.KeyID, disabledReason401); err != nil {
 				if ctx.Err() == nil {
-					c.log.WarnContext(ctx, "cooling: disable provider key", "provider", row.Provider, "key_id", rec.KeyID, "err", err)
+					c.log.WarnContext(ctx, "cooling: disable provider key", "provider", provider, "key_id", rec.KeyID, "err", err)
 				}
 				continue
 			}
@@ -155,7 +162,7 @@ func (c *Cooler) observeAttempts(ctx context.Context, row bifrost.Log) (absorbed
 			delete(c.keyCooling, rec.KeyID)
 			delete(c.keyHits, rec.KeyID)
 			c.changedLocked()
-			c.log.InfoContext(ctx, "provider key disabled", "provider", row.Provider, "key_id", rec.KeyID, "reason", disabledReason401)
+			c.log.InfoContext(ctx, "provider key disabled", "provider", provider, "key_id", rec.KeyID, "reason", disabledReason401)
 			c.mu.Unlock()
 			handled = true
 
@@ -170,7 +177,7 @@ func (c *Cooler) observeAttempts(ctx context.Context, row bifrost.Log) (absorbed
 				if code > 0 {
 					reason = strconv.Itoa(code)
 				}
-				c.coolKeyLocked(rec.KeyID, row.Provider, d, reason)
+				c.coolKeyLocked(rec.KeyID, provider, d, reason)
 				handled = true
 			}
 			c.mu.Unlock()
@@ -180,9 +187,9 @@ func (c *Cooler) observeAttempts(ctx context.Context, row bifrost.Log) (absorbed
 			if c.hasOtherLiveKeyLocked(liveSet, rec.KeyID) {
 				if rec.RetryAfterMS > 0 {
 					d := min(time.Duration(rec.RetryAfterMS)*time.Millisecond, maxCooldown)
-					c.coolKeyLocked(rec.KeyID, row.Provider, d, strconv.Itoa(code))
+					c.coolKeyLocked(rec.KeyID, provider, d, strconv.Itoa(code))
 				} else if countHit(c.keyHits, rec.KeyID, at, c.cfg.Threshold, c.cfg.Window) {
-					c.coolKeyLocked(rec.KeyID, row.Provider, c.cfg.Default, strconv.Itoa(code))
+					c.coolKeyLocked(rec.KeyID, provider, c.cfg.Default, strconv.Itoa(code))
 				}
 				handled = true
 			}

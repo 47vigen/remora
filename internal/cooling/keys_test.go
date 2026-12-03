@@ -471,3 +471,67 @@ func TestKeySnapshotSortedAndSecondKeyIsLastLive(t *testing.T) {
 		t.Fatalf("member Snapshot = %+v, want %+v cooling", got, a)
 	}
 }
+
+func TestSonioxEngineProviderNormalizesToPublicProvider(t *testing.T) {
+	k := &clock{now: t0}
+	p := &applier{}
+	kb := newFakeKeyBook(map[string][]string{"soniox": {"ks1", "ks2"}})
+	cl := New(Config{Keys: kb}, p.apply, k.Now, nil)
+
+	row := bifrost.Log{
+		ID: "s1", Timestamp: t0.Add(time.Second), Provider: bifrost.SonioxProvider, Model: "stt-async-v5",
+		Status: "success", NumberOfRetries: 1,
+		AttemptTrail: []bifrost.KeyAttempt{
+			{KeyID: "ks1", FailureClass: "credential", StatusCode: statusPtr(http.StatusUnauthorized)},
+			{KeyID: "ks2"},
+		},
+	}
+	cl.handle(t.Context(), row, func(context.Context, string) (bifrost.Log, error) { return row, nil }, t0)
+
+	if want := []disabledCall{{id: "ks1", reason: disabledReason401}}; !reflect.DeepEqual(kb.disabled, want) {
+		t.Fatalf("soniox disabled = %+v, want %+v", kb.disabled, want)
+	}
+	if n, _ := cl.KeyFailures("ks1", t0.Add(2*time.Second)); n != 1 {
+		t.Fatalf("soniox ks1 failures = %d, want 1", n)
+	}
+}
+
+func TestStale401AfterKeyResetIgnored(t *testing.T) {
+	k := &clock{now: t0.Add(10 * time.Second)}
+	p := &applier{}
+	kb := newFakeKeyBook(map[string][]string{"or": {"k1", "k2"}})
+	cl := New(Config{Keys: kb}, p.apply, k.Now, nil)
+
+	// Simulate operator replacing k1's secret or re-enabling k1 at t0+10s.
+	if err := cl.EndKeyCooling(t.Context(), "k1"); err != nil {
+		t.Fatalf("EndKeyCooling: %v", err)
+	}
+
+	// Late-arriving log row from a request that started at t0+5s (before the reset) must NOT disable k1.
+	stale := bifrost.Log{
+		ID: "stale", Timestamp: t0.Add(5 * time.Second), Provider: "or", Model: "a",
+		Status: "success", NumberOfRetries: 1,
+		AttemptTrail: []bifrost.KeyAttempt{
+			{KeyID: "k1", FailureClass: "credential", StatusCode: statusPtr(http.StatusUnauthorized)},
+			{KeyID: "k2"},
+		},
+	}
+	cl.handle(t.Context(), stale, func(context.Context, string) (bifrost.Log, error) { return stale, nil }, t0)
+	if len(kb.disabled) != 0 {
+		t.Fatalf("stale 401 disabled replaced key: %+v", kb.disabled)
+	}
+
+	// A genuinely newer 401 after t0+10s still disables k1.
+	fresh := bifrost.Log{
+		ID: "fresh", Timestamp: t0.Add(15 * time.Second), Provider: "or", Model: "a",
+		Status: "success", NumberOfRetries: 1,
+		AttemptTrail: []bifrost.KeyAttempt{
+			{KeyID: "k1", FailureClass: "credential", StatusCode: statusPtr(http.StatusUnauthorized)},
+			{KeyID: "k2"},
+		},
+	}
+	cl.handle(t.Context(), fresh, func(context.Context, string) (bifrost.Log, error) { return fresh, nil }, t0)
+	if want := []disabledCall{{id: "k1", reason: disabledReason401}}; !reflect.DeepEqual(kb.disabled, want) {
+		t.Fatalf("fresh 401 disabled = %+v, want %+v", kb.disabled, want)
+	}
+}

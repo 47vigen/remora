@@ -190,7 +190,12 @@ func (s *Server) toGenProvider(p Provider, h providerHealth, km keyMetrics) gen.
 		gk.Served24h = &served
 		var failures int
 		if km.failures != nil && k.ID != "" {
-			failures, _ = km.failures(k.ID, km.now)
+			var lastFail time.Time
+			failures, lastFail = km.failures(k.ID, km.now)
+			if !lastFail.IsZero() && (gk.LastUsedAt == nil || lastFail.After(*gk.LastUsedAt)) {
+				t := lastFail
+				gk.LastUsedAt = &t
+			}
 		}
 		gk.Failures24h = &failures
 		keys = append(keys, gk)
