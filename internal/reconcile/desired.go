@@ -419,7 +419,7 @@ func (r *Reconciler) aliasRules(d *desiredState, all map[string]alias.Alias, nam
 		}
 		def := bifrost.RoutingRule{Name: RuleName(name), CEL: RuleCEL(name), Target: routes[0], Fallbacks: routes[1:]}
 		if len(routes) < 2 {
-			return []desiredRule{{Object: ruleObject(name), Alias: name, Rule: def}}, nil, nil
+			return []desiredRule{{Object: ruleObject(name), Alias: name, Rule: def}}, &alias.Chain{Strategy: alias.StrategyCost, Members: refs, Prices: prices}, nil
 		}
 		def.CEL = DefaultRuleCEL(name, refs)
 		out := make([]desiredRule, 0, 1+len(routes))

@@ -604,3 +604,49 @@ func TestCompileAliasCostView(t *testing.T) {
 		t.Errorf("cost = %+v", raw.Cost)
 	}
 }
+
+func TestCostAliasViewFiltersUnavailableSubscriptionMembers(t *testing.T) {
+	env := newTestEnv(t)
+	env.server.d.Available = func(targets []alias.Target) ([]alias.Target, []string) {
+		var kept []alias.Target
+		var skipped []string
+		for _, tgt := range targets {
+			if tgt.Provider == "codex" {
+				skipped = append(skipped, tgt.Provider)
+				continue
+			}
+			kept = append(kept, tgt)
+		}
+		return kept, skipped
+	}
+	env.costRanker.ranker = costroute.New(nil, nil, nil)
+	if code, body := env.do(t, env.client, http.MethodPost, "/api/aliases",
+		`{"name":"cheap","kind":"chat","strategy":"cost","members":["codex/gpt-5","up-a/m1"]}`); code != http.StatusCreated {
+		t.Fatalf("create alias = %d %s", code, body)
+	}
+
+	var got struct {
+		Cost *struct {
+			Pick string `json:"pick"`
+		} `json:"cost"`
+	}
+	code, body := env.do(t, env.client, http.MethodGet, "/api/aliases/cheap/chain", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET chain status %d: %s", code, body)
+	}
+	decode(t, body, &got)
+	if got.Cost == nil || got.Cost.Pick != "up-a/m1" {
+		t.Fatalf("GET chain cost = %+v, want pick up-a/m1", got.Cost)
+	}
+
+	got.Cost = nil
+	code, body = env.do(t, env.client, http.MethodPost, "/api/aliases/compile",
+		`{"name":"cheap","kind":"chat","strategy":"cost","members":["codex/gpt-5","up-a/m1"]}`)
+	if code != http.StatusOK {
+		t.Fatalf("POST compile status %d: %s", code, body)
+	}
+	decode(t, body, &got)
+	if got.Cost == nil || got.Cost.Pick != "up-a/m1" {
+		t.Fatalf("POST compile cost = %+v, want pick up-a/m1", got.Cost)
+	}
+}

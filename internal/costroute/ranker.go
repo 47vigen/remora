@@ -4,10 +4,10 @@ package costroute
 import (
 	"cmp"
 	"context"
-	"maps"
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -59,6 +59,11 @@ type View struct {
 	Reason    string       // one plain sentence
 }
 
+type ruleAttribution struct {
+	alias string
+	seen  time.Time
+}
+
 // Ranker orders a cost alias's live members by effective price at its token mix.
 // It is safe for concurrent use.
 type Ranker struct {
@@ -66,6 +71,8 @@ type Ranker struct {
 	tokens      func(ctx context.Context, since time.Time) (map[string]stats.Mix, error)
 	now         func() time.Time
 	mixes       atomic.Pointer[map[string]alias.CostMix]
+	ruleMu      sync.Mutex
+	ruleHistory map[string]ruleAttribution
 	ruleAliases atomic.Pointer[map[string]string]
 }
 
@@ -75,16 +82,33 @@ func New(m Market, tokens func(ctx context.Context, since time.Time) (map[string
 		now = time.Now
 	}
 	return &Ranker{
-		market: m,
-		tokens: tokens,
-		now:    now,
+		market:      m,
+		tokens:      tokens,
+		now:         now,
+		ruleHistory: make(map[string]ruleAttribution),
 	}
 }
 
-// SetRuleAliases replaces the routing-rule-id -> alias-name map used when aggregating learned token mixes.
+// SetRuleAliases updates the routing-rule-id -> alias-name map used when aggregating learned token mixes.
+// Previously observed rule IDs are retained for mixWindow so temporarily removed member rules keep their
+// attribution across the learning window.
 func (r *Ranker) SetRuleAliases(ids map[string]string) {
-	cp := make(map[string]string, len(ids))
-	maps.Copy(cp, ids)
+	now := r.now()
+	cutoff := now.Add(-mixWindow)
+	r.ruleMu.Lock()
+	for id, attr := range r.ruleHistory {
+		if attr.seen.Before(cutoff) {
+			delete(r.ruleHistory, id)
+		}
+	}
+	for id, name := range ids {
+		r.ruleHistory[id] = ruleAttribution{alias: name, seen: now}
+	}
+	cp := make(map[string]string, len(r.ruleHistory))
+	for id, attr := range r.ruleHistory {
+		cp[id] = attr.alias
+	}
+	r.ruleMu.Unlock()
 	r.ruleAliases.Store(&cp)
 }
 

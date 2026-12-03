@@ -389,6 +389,39 @@ func TestExplainUnpricedIsNil(t *testing.T) {
 	}
 }
 
+func TestRankerRetainsRuleAttributionDuringLearningWindow(t *testing.T) {
+	cur := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	tokens := func(_ context.Context, _ time.Time) (map[string]stats.Mix, error) {
+		return map[string]stats.Mix{
+			"rule-member-1": {Requests: 200, Input: 1000, Output: 1000, CacheRead: 0},
+		}, nil
+	}
+	r := New(&fakeMarket{ready: true}, tokens, func() time.Time { return cur })
+	r.SetRuleAliases(map[string]string{"rule-default": "cheap", "rule-member-1": "cheap"})
+	// Member rule temporarily disappears (e.g. second member cooled down).
+	cur = cur.Add(time.Hour)
+	r.SetRuleAliases(map[string]string{"rule-default": "cheap"})
+	if err := r.RefreshMix(context.Background()); err != nil {
+		t.Fatalf("RefreshMix: %v", err)
+	}
+	view := r.Explain(alias.Alias{Name: "cheap", Strategy: alias.StrategyCost}, []string{"sur/a"}, nil)
+	if view.MixSource != "learned" {
+		t.Fatalf("MixSource = %q, want learned (historical rule attribution preserved)", view.MixSource)
+	}
+	assertMixClose(t, view.Mix, alias.CostMix{In: 0.5, Out: 0.5, Cache: 0})
+
+	// Once older than the 7-day learning window, stale rule IDs are pruned.
+	cur = cur.Add(mixWindow + time.Minute)
+	r.SetRuleAliases(map[string]string{"rule-default": "cheap"})
+	if err := r.RefreshMix(context.Background()); err != nil {
+		t.Fatalf("RefreshMix after window: %v", err)
+	}
+	view = r.Explain(alias.Alias{Name: "cheap", Strategy: alias.StrategyCost}, []string{"sur/a"}, nil)
+	if view.MixSource != "default" {
+		t.Fatalf("MixSource after window = %q, want default", view.MixSource)
+	}
+}
+
 func assertMixClose(t *testing.T, got, want alias.CostMix) {
 	t.Helper()
 	if math.Abs(got.In-want.In) > 1e-9 || math.Abs(got.Out-want.Out) > 1e-9 || math.Abs(got.Cache-want.Cache) > 1e-9 {

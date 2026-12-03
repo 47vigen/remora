@@ -1747,8 +1747,9 @@ func TestSync_CostAliasOneLiveMember(t *testing.T) {
 		t.Errorf("default rule = %+v", def)
 	}
 	h.memberRules(t, "cheap", 0)
-	if _, ok := got["cheap"]; ok || got == nil {
-		t.Errorf("published = %+v, want map without cheap", got)
+	want := alias.Chain{Strategy: alias.StrategyCost, Members: []string{"up-b/m1"}, Prices: []int64{-1}}
+	if !reflect.DeepEqual(got["cheap"], want) {
+		t.Errorf("published = %+v, want %+v", got["cheap"], want)
 	}
 }
 
@@ -1806,5 +1807,25 @@ func TestPublishRuleAliasesIncludesMemberRules(t *testing.T) {
 	}
 	if len(calls) != 1 {
 		t.Fatalf("failed Change called RuleAliases: %d calls", len(calls))
+	}
+}
+
+func TestSync_CostAliasSingletonPublishesChainForStickiness(t *testing.T) {
+	h := newHarness(t)
+	var got map[string]alias.Chain
+	h.rec.Publish = func(c map[string]alias.Chain) { got = c }
+	h.rec.Rank = func(_ alias.Alias, _ []string) ([]string, []int64) {
+		return []string{"up-b/m1"}, []int64{420_000}
+	}
+	h.write(t, putAll(upABC, spreading("cheap", alias.StrategyCost, "up-a/m1", "up-b/m1")))
+	h.sync(t)
+
+	// Only default rule exists (no member rules), yet singleton chain is still published for session stickiness.
+	if ms := h.eng.RulesNamed(MemberRuleName("cheap", 1)); len(ms) != 0 {
+		t.Fatalf("unexpected member rules for singleton cost alias: %+v", ms)
+	}
+	want := alias.Chain{Strategy: alias.StrategyCost, Members: []string{"up-b/m1"}, Prices: []int64{420_000}}
+	if !reflect.DeepEqual(got["cheap"], want) {
+		t.Errorf("published = %+v, want %+v", got["cheap"], want)
 	}
 }

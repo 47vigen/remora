@@ -279,7 +279,7 @@ func (s *Server) GetAliasChain(ctx context.Context, req gen.GetAliasChainRequest
 			return nil, err
 		}
 		if a.Strategy == alias.StrategyCost {
-			chain.Cost = toCostView(s.d.CostRanker.Explain(a, targetRefs(targets), cooling))
+			chain.Cost = toCostView(s.d.CostRanker.Explain(a, targetRefs(s.availableTargets(targets)), cooling))
 		}
 	}
 	return gen.GetAliasChain200JSONResponse(chain), nil
@@ -307,9 +307,19 @@ func (s *Server) CompileAlias(ctx context.Context, req gen.CompileAliasRequestOb
 		return nil, err
 	}
 	if s.d.CostRanker != nil && a.Strategy == alias.StrategyCost {
-		chain.Cost = toCostView(s.d.CostRanker.Explain(a, targetRefs(targets), cooling))
+		chain.Cost = toCostView(s.d.CostRanker.Explain(a, targetRefs(s.availableTargets(targets)), cooling))
 	}
 	return gen.CompileAlias200JSONResponse(chain), nil
+}
+
+func (s *Server) availableTargets(targets []alias.Target) []alias.Target {
+	if s.d.Available == nil || len(targets) == 0 {
+		return targets
+	}
+	if kept, _ := s.d.Available(slices.Clone(targets)); len(kept) > 0 {
+		return kept
+	}
+	return targets
 }
 
 func targetRefs(targets []alias.Target) []string {
