@@ -32,6 +32,8 @@ services:
       REMORA_PRICES_URL: http://fakes:9090/u/prices/api.json
       # Surplus provider talks to the fake Surplus API; interval stays at the 5m default.
       REMORA_TEST_SURPLUS_BASE_URL: http://fakes:9090/s/a
+      # TestProxyChain/trusted connects over the compose bridge network and sends a 10.0.0.2 hop in X-Forwarded-For.
+      REMORA_TRUSTED_PROXIES: 127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7
     # Whatever the engine does on its own with a fixture token (a model probe, a token refresh) is refused locally
     # and never reaches a provider.
     extra_hosts:
