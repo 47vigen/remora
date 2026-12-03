@@ -526,3 +526,42 @@ func TestQuotaDefaults(t *testing.T) {
 		}
 	}
 }
+
+func TestFakesPricesRoute(t *testing.T) {
+	srv := newDefaultsServer(t)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/u/prices/api.json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("content-type = %q, want application/json", ct)
+	}
+	var cat map[string]struct {
+		ID     string `json:"id"`
+		Models map[string]struct {
+			ID   string `json:"id"`
+			Cost struct {
+				Input      float64 `json:"input"`
+				Output     float64 `json:"output"`
+				CacheRead  float64 `json:"cache_read"`
+				CacheWrite float64 `json:"cache_write"`
+			} `json:"cost"`
+		} `json:"models"`
+	}
+	decode(t, resp.Body, &cat)
+	m, ok := cat["openai"].Models["gpt-x1"]
+	if !ok {
+		t.Fatalf("missing openai/gpt-x1 in %+v", cat)
+	}
+	if m.Cost.Input != 2 || m.Cost.Output != 8 || m.Cost.CacheRead != 0.5 || m.Cost.CacheWrite != 2.5 {
+		t.Errorf("gpt-x1 cost = %+v, want {2 8 0.5 2.5}", m.Cost)
+	}
+}

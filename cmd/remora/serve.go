@@ -43,8 +43,8 @@ const (
 )
 
 // runServe implements `remora serve`.
-func runServe(ctx context.Context, getenv func(string) string, stderr io.Writer) int {
-	cfg, err := config.Load(getenv)
+func runServe(ctx context.Context, lookupEnv func(string) (string, bool), stderr io.Writer) int {
+	cfg, err := config.LoadLookup(lookupEnv)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1

@@ -40,6 +40,8 @@ const (
 	EnvQuotaInterval              = "REMORA_QUOTA_INTERVAL"
 	EnvQuotaBaseURL               = "REMORA_TEST_QUOTA_BASE_URL"
 	EnvStatsBackfillPace          = "REMORA_STATS_BACKFILL_PACE"
+	EnvPricesURL                  = "REMORA_PRICES_URL"
+	EnvPricesInterval             = "REMORA_PRICES_INTERVAL"
 )
 
 // Defaults applied when a variable is unset or empty.
@@ -66,6 +68,10 @@ const (
 	// accounts, whose tests import config, so config cannot import quota.
 	DefaultQuotaInterval = 15 * time.Minute
 	MinQuotaInterval     = 5 * time.Minute
+
+	DefaultPricesURL      = "https://models.dev/api.json"
+	DefaultPricesInterval = 24 * time.Hour
+	MinPricesInterval     = time.Hour
 )
 
 // Ports are the loopback ports of the internal processes. The Go fields name
@@ -111,8 +117,10 @@ type Config struct {
 	LogContent        bool          // REMORA_LOG_CONTENT, default false: keep request and response bodies in the request log
 	StatsBackfillPace time.Duration // REMORA_STATS_BACKFILL_PACE, default 500ms between historical pages
 
-	QuotaInterval time.Duration // REMORA_QUOTA_INTERVAL, default 15m, at least 5m, 0 = background checks off
-	QuotaBaseURL  string        // REMORA_TEST_QUOTA_BASE_URL, "" = the providers; tests point quota checks at a fake
+	QuotaInterval  time.Duration // REMORA_QUOTA_INTERVAL, default 15m, at least 5m, 0 = background checks off
+	QuotaBaseURL   string        // REMORA_TEST_QUOTA_BASE_URL, "" = the providers; tests point quota checks at a fake
+	PricesURL      string        // REMORA_PRICES_URL, default "https://models.dev/api.json", "" = off
+	PricesInterval time.Duration // REMORA_PRICES_INTERVAL, default 24h, at least 1h
 	// MemoryLimit is the container's memory limit in bytes, 0 = none. serve fills it from the cgroup; it is not read
 	// from the environment.
 	MemoryLimit int64
@@ -120,6 +128,19 @@ type Config struct {
 
 // Load reads the configuration through getenv. Every error names its variable.
 func Load(getenv func(string) string) (Config, error) {
+	return LoadLookup(func(k string) (string, bool) {
+		v := getenv(k)
+		return v, v != ""
+	})
+}
+
+// LoadLookup reads the configuration through lookupEnv, distinguishing an unset variable from an explicit empty value.
+// Every error names its variable.
+func LoadLookup(lookupEnv func(string) (string, bool)) (Config, error) {
+	getenv := func(k string) string {
+		v, _ := lookupEnv(k)
+		return v
+	}
 	c := Config{
 		Listen:        orDefault(getenv(EnvListen), DefaultListen),
 		DataDir:       orDefault(getenv(EnvData), DefaultDataDir),
@@ -210,6 +231,23 @@ func Load(getenv func(string) string) (Config, error) {
 		if u, perr := url.Parse(c.QuotaBaseURL); perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return Config{}, fmt.Errorf("config: %s=%q: want an http or https URL", EnvQuotaBaseURL, c.QuotaBaseURL)
 		}
+	}
+	c.PricesURL = DefaultPricesURL
+	if v, ok := lookupEnv(EnvPricesURL); ok {
+		c.PricesURL = v
+	}
+	if c.PricesURL != "" {
+		if u, perr := url.Parse(c.PricesURL); perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return Config{}, fmt.Errorf("config: %s=%q: want an http or https URL", EnvPricesURL, c.PricesURL)
+		}
+	}
+	c.PricesInterval = DefaultPricesInterval
+	if v := getenv(EnvPricesInterval); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < MinPricesInterval {
+			return Config{}, fmt.Errorf("config: %s=%q: want a duration of at least 1h", EnvPricesInterval, v)
+		}
+		c.PricesInterval = d
 	}
 	return c, nil
 }

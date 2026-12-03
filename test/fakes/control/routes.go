@@ -26,6 +26,8 @@ const (
 	RouteQuotaAntigravityManifest = "quota.antigravity.manifest" // GET  /manifest/latest-arm64-mac.yml
 	RouteQuotaCodexUsage          = "quota.codex.usage"          // GET  /backend-api/wham/usage
 	RouteQuotaClaudeUsage         = "quota.claude.usage"         // GET  /api/oauth/usage
+
+	RoutePricesCatalog = "prices.catalog" // GET  /api.json
 )
 
 // routeSpec binds a route name to its method and path below /u/{upstream}.
@@ -60,5 +62,6 @@ func routeTable() []routeSpec {
 		{RouteQuotaAntigravityManifest, http.MethodGet, "/manifest/latest-arm64-mac.yml"},
 		{RouteQuotaCodexUsage, http.MethodGet, "/backend-api/wham/usage"},
 		{RouteQuotaClaudeUsage, http.MethodGet, "/api/oauth/usage"},
+		{RoutePricesCatalog, http.MethodGet, "/api.json"},
 	}
 }
