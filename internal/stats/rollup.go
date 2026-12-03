@@ -101,6 +101,12 @@ func ingestRows(ctx context.Context, tx *sql.Tx, rows []Row) error {
 		return err
 	}
 	defer func() { _ = seen.Close() }()
+	var unpricedStmt *sql.Stmt
+	defer func() {
+		if unpricedStmt != nil {
+			_ = unpricedStmt.Close()
+		}
+	}()
 	now := time.Now().Unix()
 	minutes := make(map[minuteKey]*tally)
 	for _, r := range rows {
@@ -149,15 +155,30 @@ func ingestRows(ctx context.Context, tx *sql.Tx, rows []Row) error {
 			a.cacheRead += max(0, cr)
 			a.cacheWrite += max(0, cw)
 		}
+		var equivCol sql.NullFloat64
+		if c := r.Cost.EquivalentUSD; c != nil && !math.IsNaN(*c) && !math.IsInf(*c, 0) {
+			a.equivalentUSD += *c
+			equivCol = sql.NullFloat64{Float64: *c, Valid: true}
+		} else {
+			a.unpricedEquivalent++
+		}
 		if c := r.Cost.ActualUSD; c != nil && !math.IsNaN(*c) && !math.IsInf(*c, 0) {
 			a.actualUSD += *c
 		} else {
 			a.unpricedActual++
-		}
-		if c := r.Cost.EquivalentUSD; c != nil && !math.IsNaN(*c) && !math.IsInf(*c, 0) {
-			a.equivalentUSD += *c
-		} else {
-			a.unpricedEquivalent++
+			if unpricedStmt == nil {
+				unpricedStmt, err = tx.PrepareContext(ctx, `
+INSERT INTO unpriced_cost (id, ts, bucket_unix_min, provider, model, vk_id, rule_id, key_id, fallback, equivalent_usd)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO NOTHING`)
+				if err != nil {
+					return err
+				}
+			}
+			if _, err := unpricedStmt.ExecContext(ctx,
+				r.ID, now, k.bucket, k.Provider, k.Model, k.VirtualKeyID, k.RoutingRuleID, k.SelectedKeyID, k.FallbackIndex, equivCol); err != nil {
+				return err
+			}
 		}
 		if saving := r.Cost.Saving(); !math.IsNaN(saving) && !math.IsInf(saving, 0) {
 			a.savingUSD += saving
@@ -206,3 +227,40 @@ func value(p *string) string {
 }
 
 func unixMinute(t time.Time) int64 { return t.Truncate(time.Minute).Unix() / 60 }
+
+// SettleActualCost applies a late actual charge to the minute bucket recorded when logID was ingested as unpriced.
+// If logID is absent or already settled, it is a no-op.
+func (s *Store) SettleActualCost(ctx context.Context, logID string, actualUSD float64) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		var (
+			bucket   int64
+			d        Dimensions
+			equivCol sql.NullFloat64
+		)
+		err := tx.QueryRowContext(ctx, `
+SELECT bucket_unix_min, provider, model, vk_id, rule_id, key_id, fallback, equivalent_usd
+FROM unpriced_cost
+WHERE id = ?`, logID).Scan(&bucket, &d.Provider, &d.Model, &d.VirtualKeyID, &d.RoutingRuleID, &d.SelectedKeyID, &d.FallbackIndex, &equivCol)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM unpriced_cost WHERE id = ?`, logID); err != nil {
+			return err
+		}
+		var savingDelta float64
+		if equivCol.Valid {
+			savingDelta = equivCol.Float64 - actualUSD
+		}
+		_, err = tx.ExecContext(ctx, `
+UPDATE minute
+SET actual_usd = actual_usd + ?,
+    saving_usd = saving_usd + ?,
+    unpriced_actual = MAX(0, unpriced_actual - 1)
+WHERE (bucket_unix_min, `+dimensionColumns+`) = (?, ?, ?, ?, ?, ?, ?)`,
+			actualUSD, savingDelta, bucket, d.Provider, d.Model, d.VirtualKeyID, d.RoutingRuleID, d.SelectedKeyID, d.FallbackIndex)
+		return err
+	})
+}

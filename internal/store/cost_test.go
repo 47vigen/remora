@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"math"
 	"reflect"
 	"testing"
@@ -371,5 +372,89 @@ func TestWriteWithUndoRestoresBillingAndOverrides(t *testing.T) {
 	wantOverrides := []PriceOverride{{Provider: "up-a", Model: "m1", PriceAs: "openai/gpt-x1"}}
 	if !reflect.DeepEqual(gotOverrides, wantOverrides) {
 		t.Errorf("PriceOverrides after undo = %+v, want %+v", gotOverrides, wantOverrides)
+	}
+}
+
+func TestSettleRequestCost(t *testing.T) {
+	ctx := context.Background()
+	s := openTemp(t)
+
+	ts := time.Date(2026, 12, 3, 14, 30, 0, 0, time.UTC)
+	if err := s.RecordCosts(ctx, []RequestCost{
+		{
+			LogID: "unp-with-eq", At: ts, Provider: "sp", Model: "m1", KeyID: "k1",
+			ActualUSD: nil, EquivalentUSD: new(0.010),
+			ActualState: "unpriced", EquivalentState: "exact",
+		},
+		{
+			LogID: "unp-no-eq", At: ts.Add(time.Minute), Provider: "sp", Model: "m1", KeyID: "k1",
+			ActualUSD: nil, EquivalentUSD: nil,
+			ActualState: "unpriced", EquivalentState: "unpriced",
+		},
+		{
+			LogID: "already-priced", At: ts.Add(2 * time.Minute), Provider: "sp", Model: "m1", KeyID: "k1",
+			ActualUSD: new(0.002), EquivalentUSD: new(0.005),
+			ActualState: "exact", EquivalentState: "exact",
+		},
+	}); err != nil {
+		t.Fatalf("RecordCosts: %v", err)
+	}
+
+	// Missing log ID returns ErrNotFound.
+	if settled, err := s.SettleRequestCost(ctx, "missing", 0.001, "exact"); settled || !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing: got (%v, %v), want (false, ErrNotFound)", settled, err)
+	}
+
+	// Already priced row is a no-op.
+	if settled, err := s.SettleRequestCost(ctx, "already-priced", 0.999, "exact"); settled || err != nil {
+		t.Fatalf("already-priced: got (%v, %v), want (false, nil)", settled, err)
+	}
+
+	// Settle unp-with-eq: actual +0.004, saving +(0.010-0.004)=+0.006, unpriced_actual -1.
+	if settled, err := s.SettleRequestCost(ctx, "unp-with-eq", 0.004, "exact"); !settled || err != nil {
+		t.Fatalf("settle unp-with-eq: got (%v, %v), want (true, nil)", settled, err)
+	}
+
+	// Idempotent repeat does not double-count.
+	if settled, err := s.SettleRequestCost(ctx, "unp-with-eq", 0.004, "exact"); settled || err != nil {
+		t.Fatalf("repeat unp-with-eq: got (%v, %v), want (false, nil)", settled, err)
+	}
+
+	// Settle unp-no-eq: actual +0.003, saving +0 (no equivalent), unpriced_actual -1.
+	if settled, err := s.SettleRequestCost(ctx, "unp-no-eq", 0.003, "exact"); !settled || err != nil {
+		t.Fatalf("settle unp-no-eq: got (%v, %v), want (true, nil)", settled, err)
+	}
+
+	got, err := s.RequestCosts(ctx, []string{"unp-with-eq", "unp-no-eq", "already-priced"})
+	if err != nil {
+		t.Fatalf("RequestCosts: %v", err)
+	}
+	if got["unp-with-eq"].ActualUSD == nil || math.Abs(*got["unp-with-eq"].ActualUSD-0.004) > 1e-12 || got["unp-with-eq"].ActualState != "exact" {
+		t.Fatalf("unp-with-eq = %+v", got["unp-with-eq"])
+	}
+	if got["unp-no-eq"].ActualUSD == nil || math.Abs(*got["unp-no-eq"].ActualUSD-0.003) > 1e-12 || got["unp-no-eq"].ActualState != "exact" {
+		t.Fatalf("unp-no-eq = %+v", got["unp-no-eq"])
+	}
+	if got["already-priced"].ActualUSD == nil || math.Abs(*got["already-priced"].ActualUSD-0.002) > 1e-12 {
+		t.Fatalf("already-priced changed: %+v", got["already-priced"])
+	}
+
+	daily, err := s.DailyCosts(ctx, "2026-12-03", "2026-12-03")
+	if err != nil {
+		t.Fatalf("DailyCosts: %v", err)
+	}
+	if len(daily) != 1 {
+		t.Fatalf("len(daily) = %d, want 1", len(daily))
+	}
+	d := daily[0]
+	// Totals: actual = 0.002 + 0.004 + 0.003 = 0.009
+	// equiv = 0.005 + 0.010 = 0.015
+	// saving = (0.005-0.002) + (0.010-0.004) + 0 = 0.009
+	// unpriced_actual = 0, unpriced_equivalent = 1
+	if d.Requests != 3 || d.UnpricedActual != 0 || d.UnpricedEquivalent != 1 {
+		t.Errorf("counts = (req:%d, unpA:%d, unpE:%d), want (3, 0, 1)", d.Requests, d.UnpricedActual, d.UnpricedEquivalent)
+	}
+	if math.Abs(d.ActualUSD-0.009) > 1e-12 || math.Abs(d.EquivalentUSD-0.015) > 1e-12 || math.Abs(d.SavingUSD-0.009) > 1e-12 {
+		t.Errorf("sums = (actual:%v, equiv:%v, saving:%v), want (0.009, 0.015, 0.009)", d.ActualUSD, d.EquivalentUSD, d.SavingUSD)
 	}
 }

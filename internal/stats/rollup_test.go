@@ -343,8 +343,8 @@ PRAGMA user_version = 1;`)
 	must(t, s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
 	must(t, s.db.QueryRowContext(ctx, "SELECT count(*) FROM minute").Scan(&minutes))
 	must(t, s.db.QueryRowContext(ctx, "SELECT count(*) FROM seen").Scan(&seen))
-	if version != 2 || minutes != 0 || seen != 0 {
-		t.Fatalf("v1 rebuild: version=%d minutes=%d seen=%d, want 2/0/0", version, minutes, seen)
+	if version != schemaVersion || minutes != 0 || seen != 0 {
+		t.Fatalf("v1 rebuild: version=%d minutes=%d seen=%d, want %d/0/0", version, minutes, seen, schemaVersion)
 	}
 	pos, err := s.Cursor(ctx, feedCursor)
 	must(t, err)
@@ -473,6 +473,80 @@ func TestTokenMix(t *testing.T) {
 	wantAll := Mix{Requests: 3, Input: 1350, Output: 700, CacheRead: 900}
 	if gotAll != wantAll {
 		t.Fatalf("TokenMix(all) = %+v, want %+v", gotAll, wantAll)
+	}
+}
+
+func TestSettleActualCost(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t, filepath.Join(t.TempDir(), "stats.db"))
+	rows := []Row{
+		{
+			Log: bifrost.Log{
+				ID: "unp-eq", Timestamp: epoch, Provider: "sp", Model: "m1",
+				VirtualKeyID: new("vk1"), RoutingRuleID: new("r1"), SelectedKeyID: "k1",
+				Status: "success",
+			},
+			Cost: store.RequestCost{
+				ActualUSD: nil, EquivalentUSD: new(0.010),
+				ActualState: "unpriced", EquivalentState: "exact",
+			},
+		},
+		{
+			Log: bifrost.Log{
+				ID: "unp-no-eq", Timestamp: epoch, Provider: "sp", Model: "m1",
+				VirtualKeyID: new("vk1"), RoutingRuleID: new("r1"), SelectedKeyID: "k1",
+				Status: "success",
+			},
+			Cost: store.RequestCost{
+				ActualUSD: nil, EquivalentUSD: nil,
+				ActualState: "unpriced", EquivalentState: "unpriced",
+			},
+		},
+		{
+			Log: bifrost.Log{
+				ID: "priced", Timestamp: epoch, Provider: "sp", Model: "m1",
+				VirtualKeyID: new("vk1"), RoutingRuleID: new("r1"), SelectedKeyID: "k1",
+				Status: "success",
+			},
+			Cost: store.RequestCost{
+				ActualUSD: new(0.002), EquivalentUSD: new(0.005),
+				ActualState: "exact", EquivalentState: "exact",
+			},
+		},
+	}
+	must(t, s.Ingest(ctx, rows))
+
+	// Settle unp-eq with 0.004 -> saving delta 0.006.
+	must(t, s.SettleActualCost(ctx, "unp-eq", 0.004))
+	// Repeat is idempotent (no-op).
+	must(t, s.SettleActualCost(ctx, "unp-eq", 0.004))
+	// Unknown or already-priced row is a no-op.
+	must(t, s.SettleActualCost(ctx, "missing", 1.0))
+	must(t, s.SettleActualCost(ctx, "priced", 1.0))
+	// Settle unp-no-eq with 0.003 -> saving delta 0.
+	must(t, s.SettleActualCost(ctx, "unp-no-eq", 0.003))
+
+	res, err := s.Query(ctx, epoch, epoch, 60, nil)
+	must(t, err)
+	got := res.Summary
+	if got.Requests != 3 || got.UnpricedActual != 0 || got.UnpricedEquivalent != 1 {
+		t.Fatalf("counts = (req:%d, unpA:%d, unpE:%d), want (3, 0, 1)", got.Requests, got.UnpricedActual, got.UnpricedEquivalent)
+	}
+	if math.Abs(got.ActualUSD-0.009) > 1e-12 || math.Abs(got.EquivalentUSD-0.015) > 1e-12 || math.Abs(got.SavingUSD-0.009) > 1e-12 {
+		t.Fatalf("sums = (actual:%v, equiv:%v, saving:%v), want (0.009, 0.015, 0.009)", got.ActualUSD, got.EquivalentUSD, got.SavingUSD)
+	}
+
+	// Prune removes expired unpriced_cost rows.
+	old := epoch.Add(-11 * 24 * time.Hour)
+	must(t, s.Ingest(ctx, []Row{{
+		Log:  bifrost.Log{ID: "old-unp", Timestamp: old, Provider: "sp", Model: "m1", Status: "success"},
+		Cost: store.RequestCost{ActualUSD: nil, EquivalentUSD: new(0.01)},
+	}}))
+	must(t, s.Prune(ctx, epoch, 3))
+	var rem int
+	must(t, s.db.QueryRowContext(ctx, "SELECT count(*) FROM unpriced_cost").Scan(&rem))
+	if rem != 0 {
+		t.Fatalf("unpriced_cost count after prune = %d, want 0", rem)
 	}
 }
 
