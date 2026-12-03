@@ -22,6 +22,7 @@ import (
 	"github.com/47vigen/remora/internal/reconcile"
 	"github.com/47vigen/remora/internal/store"
 	"github.com/47vigen/remora/internal/supervise"
+	"github.com/47vigen/remora/internal/surplus"
 )
 
 func TestPasswordLogLevelIsNeverFiltered(t *testing.T) {
@@ -256,5 +257,56 @@ func TestServeSetsCostSinceOnce(t *testing.T) {
 	raw2, _, err := st.Setting(ctx, "cost_since")
 	if err != nil || raw2 != raw {
 		t.Fatalf("stored cost_since changed from %q to %q (err=%v)", raw, raw2, err)
+	}
+}
+
+func TestSurplusAccounts(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "remora.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	sl, err := store.NewSealer(bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.SetSealer(sl)
+
+	err = st.Write(ctx, func(tx *store.Tx) error {
+		if err := tx.PutProvider(ctx, store.Provider{Name: "up-a", Kind: store.KindOpenAICompatible, BaseURL: "https://example.invalid/v1"}); err != nil {
+			return err
+		}
+		if err := tx.PutProviderKey(ctx, store.ProviderKey{ID: "k-up", Provider: "up-a", Name: "main", Secret: "sk-up", Enabled: true}); err != nil {
+			return err
+		}
+		if err := tx.PutProvider(ctx, store.Provider{Name: "sp-disabled", Kind: store.KindSurplus}); err != nil {
+			return err
+		}
+		if err := tx.PutProviderKey(ctx, store.ProviderKey{ID: "k-dis", Provider: "sp-disabled", Name: "main", Secret: "sk-dis", Enabled: false}); err != nil {
+			return err
+		}
+		if err := tx.PutProvider(ctx, store.Provider{Name: "sp-main", Kind: store.KindSurplus}); err != nil {
+			return err
+		}
+		if err := tx.PutProviderKey(ctx, store.ProviderKey{ID: "k-1", Provider: "sp-main", Name: "alpha", Secret: "sk-alpha", Enabled: false}); err != nil {
+			return err
+		}
+		if err := tx.PutProviderKey(ctx, store.ProviderKey{ID: "k-2", Provider: "sp-main", Name: "beta", Secret: "sk-beta", Enabled: true}); err != nil {
+			return err
+		}
+		return tx.PutProviderKey(ctx, store.ProviderKey{ID: "k-3", Provider: "sp-main", Name: "gamma", Secret: "sk-gamma", Enabled: true})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := surplusAccounts(ctx, st)
+	if err != nil {
+		t.Fatalf("surplusAccounts: %v", err)
+	}
+	want := []surplus.Account{{Provider: "sp-main", KeyID: "k-2", Secret: "sk-beta"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("surplusAccounts = %+v, want %+v", got, want)
 	}
 }

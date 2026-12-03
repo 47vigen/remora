@@ -35,6 +35,7 @@ import (
 	"github.com/47vigen/remora/internal/stats"
 	"github.com/47vigen/remora/internal/store"
 	"github.com/47vigen/remora/internal/supervise"
+	"github.com/47vigen/remora/internal/surplus"
 )
 
 const (
@@ -276,6 +277,13 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	})
 	accts.OnChange = qs.Wake
 	loops.Go(func() { qs.Run(rctx) })
+	surplusWorker := surplus.NewWorker(surplus.Config{
+		BaseURL:  cfg.SurplusBaseURL,
+		Interval: cfg.SurplusInterval,
+	}, func(ctx context.Context) ([]surplus.Account, error) {
+		return surplusAccounts(ctx, st)
+	}, logger)
+	loops.Go(func() { surplusWorker.Run(rctx) })
 	defer func() {
 		rcancel()
 		loops.Wait()
@@ -640,4 +648,43 @@ func (c costSink) RecordCosts(ctx context.Context, rows []store.RequestCost) err
 
 func (c costSink) PruneRequestCost(ctx context.Context, before time.Time) error {
 	return c.store.PruneRequestCost(ctx, before)
+}
+
+func surplusAccounts(ctx context.Context, st *store.Store) ([]surplus.Account, error) {
+	var out []surplus.Account
+	err := st.Read(ctx, func(tx *store.Tx) error {
+		providers, err := tx.Providers(ctx)
+		if err != nil {
+			return err
+		}
+		keys, err := tx.ProviderKeys(ctx)
+		if err != nil {
+			return err
+		}
+		firstKey := make(map[string]store.ProviderKey)
+		for _, k := range keys {
+			if !k.Enabled {
+				continue
+			}
+			if _, exists := firstKey[k.Provider]; !exists {
+				firstKey[k.Provider] = k
+			}
+		}
+		for _, p := range providers {
+			if p.Kind != store.KindSurplus {
+				continue
+			}
+			k, ok := firstKey[p.Name]
+			if !ok {
+				continue
+			}
+			out = append(out, surplus.Account{
+				Provider: p.Name,
+				KeyID:    k.ID,
+				Secret:   k.Secret,
+			})
+		}
+		return nil
+	})
+	return out, err
 }
