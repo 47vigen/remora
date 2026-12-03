@@ -306,3 +306,80 @@ func TestCostBillingRoundTrip(t *testing.T) {
 		t.Errorf("exported up-c billing = %q, want free\n%s", upCBilling, exported)
 	}
 }
+
+func TestCostTypesafeAndFreeUpstreamChargeIsExact(t *testing.T) {
+	resetFakes(t)
+	a := loginClient(t)
+
+	// 1. typesafe-compatible returning positive usage.cost on a model absent from models.dev.
+	beforeTS, _ := existingCostLogIDs(t, a, "ts-a")
+	once(t, "ts-a", control.RouteTypeSafeSystemOne, control.Step{
+		Body: mustJSON(t, map[string]any{
+			"model": "jev",
+			"answers": map[string]any{
+				"ok": map[string]any{"type": "noul", "noul": 0.9},
+			},
+			"usage": map[string]any{
+				"input_tokens":  200,
+				"output_tokens": 0,
+				"cost":          0.00042,
+			},
+		}),
+	})
+	rep := doV1(t, http.MethodPost, "/v1/systemone", keyFull, map[string]any{
+		"model": "jev",
+		"state": "check cost",
+		"questions": map[string]any{
+			"ok": map[string]any{"type": "noul", "instructions": "is it ok?"},
+		},
+	})
+	wantStatus(t, rep, http.StatusOK)
+
+	row := awaitNewCostLog(t, a, "ts-a", beforeTS)
+	wantCostNear(t, "typesafe positive actual_cost_usd", row.ActualCostUSD, 0.00042)
+	wantState(t, "typesafe positive actual_state", row.ActualState, "exact")
+	wantState(t, "typesafe positive equivalent_state", row.EquivalentState, "unpriced")
+
+	// 2. typesafe-compatible :free model returning usage.cost: 0 must record actual = 0 exact, not unpriced.
+	beforeTS[row.ID] = true
+	once(t, "ts-a", control.RouteTypeSafeSystemOne, control.Step{
+		Body: mustJSON(t, map[string]any{
+			"model": "jev",
+			"answers": map[string]any{
+				"ok": map[string]any{"type": "noul", "noul": 0.1},
+			},
+			"usage": map[string]any{
+				"input_tokens":  200,
+				"output_tokens": 0,
+				"cost":          0,
+			},
+		}),
+	})
+	rep = doV1(t, http.MethodPost, "/v1/systemone", keyFull, map[string]any{
+		"model": "jev",
+		"state": "check free cost",
+		"questions": map[string]any{
+			"ok": map[string]any{"type": "noul", "instructions": "is it ok?"},
+		},
+	})
+	wantStatus(t, rep, http.StatusOK)
+
+	rowFree := awaitNewCostLog(t, a, "ts-a", beforeTS)
+	wantCostNear(t, "typesafe free actual_cost_usd", rowFree.ActualCostUSD, 0)
+	wantState(t, "typesafe free actual_state", rowFree.ActualState, "exact")
+	wantState(t, "typesafe free equivalent_state", rowFree.EquivalentState, "unpriced")
+
+	// 3. openai-compatible returning usage.cost: 0 must also record actual = 0 exact.
+	beforeChat, _ := existingCostLogIDs(t, a, "cost-a")
+	scriptChatUsage(t, "cost-a", "gpt-x1", map[string]any{
+		"prompt_tokens":     1000,
+		"completion_tokens": 100,
+		"total_tokens":      1100,
+		"cost":              0,
+	})
+	wantStatus(t, chat(t, chatBody("cost", false)), http.StatusOK)
+
+	rowChatFree := awaitNewCostLog(t, a, "cost-a", beforeChat)
+	wantCostNear(t, "openai-compatible free actual_cost_usd", rowChatFree.ActualCostUSD, 0)
+	wantState(t, "openai-compatible free actual_state", rowChatFree.ActualState, "exact")
+}

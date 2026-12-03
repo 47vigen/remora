@@ -347,8 +347,12 @@ func TestUpstreamCharge(t *testing.T) {
 		wantOK  bool
 	}{
 		{"upstream total only", `{"cost":{"total_cost":0.0123}}`, 0.0123, true},
+		{"provider reported positive", `{"cost":{"total_cost":0.0123,"provider_reported":true}}`, 0.0123, true},
+		{"provider reported zero", `{"cost":{"provider_reported":true}}`, 0, true},
+		{"provider reported explicit zero", `{"cost":{"total_cost":0,"provider_reported":true}}`, 0, true},
+		{"provider reported negative", `{"cost":{"total_cost":-0.01,"provider_reported":true}}`, 0, false},
 		{"engine breakdown", `{"cost":{"input_cost":0.01,"output_cost":0.002,"total_cost":0.012}}`, 0, false},
-		{"zero total", `{"cost":{"total_cost":0}}`, 0, false},
+		{"zero total without provider_reported", `{"cost":{"total_cost":0}}`, 0, false},
 		{"no cost", `{"prompt_tokens":10}`, 0, false},
 		{"negative total", `{"cost":{"total_cost":-0.01}}`, 0, false},
 	}
@@ -373,11 +377,7 @@ func TestUpstreamCharge(t *testing.T) {
 		{"-Inf", math.Inf(-1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			u := TokenUsage{Cost: &struct {
-				InputCost  float64 `json:"input_cost"`
-				OutputCost float64 `json:"output_cost"`
-				TotalCost  float64 `json:"total_cost"`
-			}{TotalCost: tc.val}}
+			u := TokenUsage{Cost: &TokenCost{TotalCost: tc.val, ProviderReported: true}}
 			if usd, ok := u.UpstreamCharge(); ok || usd != 0 {
 				t.Errorf("UpstreamCharge(%v) = (%v, %v), want (0, false)", tc.val, usd, ok)
 			}

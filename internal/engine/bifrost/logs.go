@@ -113,6 +113,14 @@ type Log struct {
 	Params        json.RawMessage `json:"params,omitempty"`
 }
 
+// TokenCost is the optional cost block carried on TokenUsage.
+type TokenCost struct {
+	InputCost        float64 `json:"input_cost"`
+	OutputCost       float64 `json:"output_cost"`
+	TotalCost        float64 `json:"total_cost"`
+	ProviderReported bool    `json:"provider_reported"`
+}
+
 // TokenUsage is a row's token counts and optional cache and cost details.
 type TokenUsage struct {
 	PromptTokens        int64 `json:"prompt_tokens"`
@@ -122,11 +130,7 @@ type TokenUsage struct {
 		CachedReadTokens  int64 `json:"cached_read_tokens"`
 		CachedWriteTokens int64 `json:"cached_write_tokens"`
 	} `json:"prompt_tokens_details,omitempty"`
-	Cost *struct {
-		InputCost  float64 `json:"input_cost"`
-		OutputCost float64 `json:"output_cost"`
-		TotalCost  float64 `json:"total_cost"`
-	} `json:"cost,omitempty"`
+	Cost *TokenCost `json:"cost,omitempty"`
 }
 
 // Cache returns the prompt's cached read and cached write token counts. Nil-safe.
@@ -137,14 +141,22 @@ func (u *TokenUsage) Cache() (read, write int64) {
 	return u.PromptTokensDetails.CachedReadTokens, u.PromptTokensDetails.CachedWriteTokens
 }
 
-// UpstreamCharge returns the upstream's own reported charge: a positive finite total_cost with zero input_cost and
-// output_cost. Engine-calculated costs always populate input/output parts. Nil-safe.
+// UpstreamCharge returns the upstream's own reported charge: a finite non-negative total_cost marked
+// provider_reported (including 0 for free models), or for older rows a positive finite total_cost with zero
+// input_cost and output_cost. Engine-calculated costs populate input/output parts and leave provider_reported
+// false. Nil-safe.
 func (u *TokenUsage) UpstreamCharge() (usd float64, ok bool) {
 	if u == nil || u.Cost == nil {
 		return 0, false
 	}
 	c := u.Cost
-	if c.InputCost != 0 || c.OutputCost != 0 || !(c.TotalCost > 0) || math.IsInf(c.TotalCost, 0) {
+	if math.IsNaN(c.TotalCost) || math.IsInf(c.TotalCost, 0) {
+		return 0, false
+	}
+	if c.ProviderReported && c.TotalCost >= 0 {
+		return c.TotalCost, true
+	}
+	if c.InputCost != 0 || c.OutputCost != 0 || !(c.TotalCost > 0) {
 		return 0, false
 	}
 	return c.TotalCost, true
