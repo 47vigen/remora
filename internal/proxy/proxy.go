@@ -150,16 +150,18 @@ func shapeFor(path string) shape {
 
 // reqInfo travels with a forwarded request from ServeHTTP to the ReverseProxy callbacks.
 type reqInfo struct {
-	in       *http.Request // the client's request
-	upstream string
-	shape    shape
-	model    string
-	isAlias  bool
-	first    string // X-Remora-First to send, "" for none
-	reqID    string // remora-owned x-request-id sent to the front door on HTTP routes
-	vk       string
-	body     []byte
-	spans    bodySpans // where the parts of body the proxy reads sit; zero for multipart
+	in          *http.Request // the client's request
+	upstream    string
+	shape       shape
+	model       string
+	isAlias     bool
+	first       string // X-Remora-First to send, "" for none
+	affinity    string // conversation affinity key, computed once in forward and reused in rewrite
+	affinitySet bool
+	reqID       string // remora-owned x-request-id sent to the front door on HTTP routes
+	vk          string
+	body        []byte
+	spans       bodySpans // where the parts of body the proxy reads sit; zero for multipart
 
 	headerTimeout    cooling.Event // set only for a capped request with one attributable target
 	probe            alias.Target
@@ -327,6 +329,8 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, rt route, sh sha
 			}
 		}()
 	}
+	info.affinity = affinityKey(r.Header, key.VKValue, sp.promptCacheKeyIn(raw), affinitySource(raw, sp))
+	info.affinitySet = true
 	body := raw
 	outModel := model
 	if isAlias {
@@ -336,7 +340,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, rt route, sh sha
 			outModel = probe.Provider + "/" + probe.Model
 			chain = []alias.Target{probe}
 		} else if p.Picker != nil {
-			info.first = p.Picker.Pick(model)
+			info.first = p.Picker.Pick(model, info.affinity)
 		}
 	}
 	if name, ok := strings.CutPrefix(outModel, bifrost.SonioxPublicName+"/"); ok {
@@ -440,7 +444,11 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 		pr.Out.Header.Set(alias.FirstHeader, info.first)
 	}
 	pr.Out.Header.Set(headerForwardSession, opencodeSession(pr.In.Header, info.body, info.spans))
-	if k := affinityKey(pr.In.Header, info.vk, info.spans.promptCacheKeyIn(info.body), affinitySource(info.body, info.spans)); k != "" {
+	k := info.affinity
+	if !info.affinitySet {
+		k = affinityKey(pr.In.Header, info.vk, info.spans.promptCacheKeyIn(info.body), affinitySource(info.body, info.spans))
+	}
+	if k != "" {
 		pr.Out.Header.Set(headerForwardAffinity, k)
 	}
 }

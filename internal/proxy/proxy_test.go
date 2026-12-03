@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"path/filepath"
 	"strconv"
@@ -1422,5 +1423,64 @@ func TestProbeClientCancelLeavesBreaker(t *testing.T) {
 	// The probe slot is released, so the next request can probe.
 	if _, ok := f.px.Cooler.Admit([]alias.Target{target}); !ok {
 		t.Fatal("no probe admitted after the cancelled one")
+	}
+}
+
+func TestAffinityComputedOnce(t *testing.T) {
+	f := newFixture(t)
+	if err := f.st.Write(t.Context(), func(tx *store.Tx) error {
+		return tx.PutAlias(t.Context(), alias.Alias{
+			Name:     "cost-chat",
+			Kind:     alias.KindChat,
+			Strategy: alias.StrategyCost,
+			Members:  []alias.Member{{Ref: "up-a/m1"}, {Ref: "up-b/m1"}},
+		})
+	}); err != nil {
+		t.Fatalf("seed cost alias: %v", err)
+	}
+	f.px.Picker = NewPicker(nil, nil)
+	f.px.Picker.SetChains(map[string]alias.Chain{
+		"cost-chat": {Strategy: alias.StrategyCost, Members: []string{"up-a/m1", "up-b/m1"}, Prices: []int64{100, 110}},
+	})
+
+	body := []byte(`{"model":"cost-chat","messages":[{"role":"user","content":"hello cost"}]}`)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+keyFull)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	f.px.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	got := f.seen()
+	_, sp, _ := scanBody(body)
+	wantAff := affinityKey(req.Header, vkFull, sp.promptCacheKeyIn(body), affinitySource(body, sp))
+	if wantAff == "" {
+		t.Fatal("expected non-empty derived affinity key")
+	}
+	if gotAff := got.header.Get(headerForwardAffinity); gotAff != wantAff {
+		t.Errorf("%s = %q, want %q", headerForwardAffinity, gotAff, wantAff)
+	}
+	if gotFirst := got.header.Get(alias.FirstHeader); gotFirst != "up-a/m1" {
+		t.Errorf("%s = %q, want up-a/m1", alias.FirstHeader, gotFirst)
+	}
+	if entry, ok := f.px.Picker.cost.entries[sessKey{alias: "cost-chat", session: wantAff}]; !ok || entry.ref != "up-a/m1" {
+		t.Errorf("cost session for derived affinity %q = (%+v, %v), want up-a/m1", wantAff, entry, ok)
+	}
+
+	// Verify rewrite reuses info.affinity rather than recomputing from headers/body.
+	in := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", nil)
+	in.Header.Set(headerSessionID, "different-header")
+	info := &reqInfo{
+		in: in, upstream: "/v1/chat/completions", vk: vkFull, body: body, spans: sp,
+		affinity: "precomputed-aff", affinitySet: true,
+	}
+	in = in.WithContext(context.WithValue(in.Context(), reqInfoKey{}, info))
+	out := in.Clone(in.Context())
+	out.Header = in.Header.Clone()
+	f.px.rewrite(&httputil.ProxyRequest{In: in, Out: out})
+	if gotAff := out.Header.Get(headerForwardAffinity); gotAff != "precomputed-aff" {
+		t.Errorf("rewrite recomputed affinity: got %q, want precomputed-aff", gotAff)
 	}
 }

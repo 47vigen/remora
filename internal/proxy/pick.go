@@ -13,12 +13,13 @@ type pickChain struct {
 	cursor *atomic.Uint64 // round-robin; kept across SetChains for the same alias
 }
 
-// Picker picks the member a spreading alias's request tries first, from the live chains the reconciler publishes
-// and the starts of the last minute. It is safe for concurrent use.
+// Picker picks the member a spreading or cost alias's request tries first, from the live chains the reconciler
+// publishes, the starts of the last minute, and sticky cost sessions. It is safe for concurrent use.
 type Picker struct {
 	chains  atomic.Pointer[map[string]pickChain]
 	members atomic.Pointer[map[string]bool] // load keys of every published member; only these are counted
 	recent  *recentStarts
+	cost    *costSessions
 	intn    func(n int) int
 }
 
@@ -27,7 +28,7 @@ func NewPicker(now func() time.Time, intn func(n int) int) *Picker {
 	if intn == nil {
 		intn = rand.IntN
 	}
-	return &Picker{recent: newRecentStarts(now), intn: intn}
+	return &Picker{recent: newRecentStarts(now), cost: newCostSessions(now), intn: intn}
 }
 
 // SetChains replaces every published chain; the reconciler calls it after each committed pass.
@@ -54,8 +55,9 @@ func (p *Picker) SetChains(chains map[string]alias.Chain) {
 }
 
 // Pick returns the member ref to send as X-Remora-First for aliasName, or "" when it has no published chain.
+// session is the conversation affinity key ("" disables stickiness for cost aliases; other strategies ignore it).
 // Ties go to the lower index (declared order).
-func (p *Picker) Pick(aliasName string) string {
+func (p *Picker) Pick(aliasName, session string) string {
 	m := p.chains.Load()
 	if m == nil {
 		return ""
@@ -91,6 +93,8 @@ func (p *Picker) Pick(aliasName string) string {
 			}
 		}
 		return c.Members[best]
+	case alias.StrategyCost:
+		return p.cost.pick(aliasName, session, c.Chain)
 	}
 	return ""
 }
