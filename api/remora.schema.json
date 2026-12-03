@@ -65,6 +65,10 @@
           "description": "Billing mode for this provider: `metered`, `free`, or `surplus` (only for kind surplus).",
           "enum": ["metered", "free", "surplus"]
         },
+        "key_strategy": {
+          "description": "Which key a request tries first; omitted is `random`.",
+          "enum": ["priority", "fill-first", "round-robin", "random", "p2c", "least-used"]
+        },
         "keys": {
           "description": "The provider's keys, matched by name within the provider.",
           "type": ["array", "null"],
@@ -74,7 +78,12 @@
             "required": ["name", "value"],
             "properties": {
               "name": { "type": "string", "minLength": 1 },
-              "value": { "$ref": "#/$defs/secretRef" }
+              "value": { "$ref": "#/$defs/secretRef" },
+              "priority": {
+                "description": "Optional priority; higher is tried first under `priority` and `fill-first`.",
+                "type": ["integer", "null"],
+                "minimum": 0
+              }
             }
           }
         }

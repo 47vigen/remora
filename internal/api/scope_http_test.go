@@ -29,7 +29,7 @@ func scopeToken(t *testing.T, env *testEnv, scope string) string {
 func TestScopeEnforcement(t *testing.T) {
 	env := newTestEnv(t)
 	paths := loadSpec(t).Paths.Map()
-	params := strings.NewReplacer("{id}", "1", "{name}", "absent", "{state}", "absent", "{provider}", "absent")
+	params := strings.NewReplacer("{id}", "1", "{name}", "absent", "{state}", "absent", "{provider}", "absent", "{key}", "absent")
 	for _, tc := range []struct {
 		scope, allowed string
 	}{

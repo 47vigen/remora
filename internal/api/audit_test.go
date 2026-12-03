@@ -39,6 +39,7 @@ func TestAuditRecordsManagementWrites(t *testing.T) {
 	}{
 		{"createProvider", "POST", "/api/providers", provider, 201, nil},
 		{"updateProvider", "PUT", "/api/providers/up", provider, 200, nil},
+		{"enableProviderKey", "POST", "/api/providers/up/keys/primary/enable", "", 200, nil},
 		{"testProvider", "POST", "/api/providers/up/test", "", 200, nil},
 		{"startAccountLogin", "POST", "/api/accounts/logins", `{"provider":"codex"}`, 201, nil},
 		{"getAccountLogin", "GET", "/api/accounts/logins/oauth-state-fixture", "", 200, nil},

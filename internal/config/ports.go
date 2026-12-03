@@ -15,7 +15,13 @@ import (
 type Batch func(ctx context.Context, fn func(ctx context.Context) error) error
 
 // ProviderKey is one credential of a provider. Value is never serialised by handlers.
-type ProviderKey struct{ Name, Value string }
+type ProviderKey struct {
+	ID             string
+	Name, Value    string
+	Enabled        bool
+	Priority       *int
+	DisabledReason string
+}
 
 // Provider is an upstream reached with API keys.
 type Provider struct {
@@ -23,6 +29,7 @@ type Provider struct {
 	AllowPrivateNetwork       bool
 	MinDiscount               *int
 	ZDR                       bool
+	KeyStrategy               alias.Strategy
 	Keys                      []ProviderKey
 }
 

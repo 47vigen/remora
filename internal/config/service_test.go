@@ -945,3 +945,59 @@ func TestExportCostMix(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanAndExportKeyRouting(t *testing.T) {
+	w := newWorld()
+	w.providers["rand-p"] = Provider{
+		Name: "rand-p", Kind: "openai-compatible", BaseURL: "http://u/1", KeyStrategy: alias.StrategyRandom,
+		Keys: []ProviderKey{{Name: "main", Value: "sk-1"}},
+	}
+	w.providers["prio-p"] = Provider{
+		Name: "prio-p", Kind: "openai-compatible", BaseURL: "http://u/2", KeyStrategy: alias.StrategyP2C,
+		Keys: []ProviderKey{{Name: "a", Value: "sk-a", Priority: new(3)}, {Name: "b", Value: "sk-b"}},
+	}
+
+	doc, raw := exportDoc(t, w)
+	yamlText := string(raw)
+	byName := map[string]FileProvider{}
+	for _, p := range doc.Providers {
+		byName[p.Name] = p
+	}
+	if byName["rand-p"].KeyStrategy != "" {
+		t.Errorf("random provider exported key_strategy = %q, want omitted", byName["rand-p"].KeyStrategy)
+	}
+	if byName["prio-p"].KeyStrategy != "p2c" {
+		t.Errorf("p2c provider exported key_strategy = %q, want p2c", byName["prio-p"].KeyStrategy)
+	}
+	if got := byName["prio-p"].Keys; got[0].Priority == nil || *got[0].Priority != 3 || got[1].Priority != nil {
+		t.Errorf("prio-p keys = %+v, want a=3 b=nil", got)
+	}
+	// Ensure rand-p block omits key_strategy and priority.
+	lines := strings.Split(yamlText, "\n")
+	for i, line := range lines {
+		if strings.Contains(line, "name: rand-p") {
+			block := strings.Join(lines[i:min(len(lines), i+6)], "\n")
+			if strings.Contains(block, "key_strategy") || strings.Contains(block, "priority") {
+				t.Errorf("rand-p block unexpectedly contains key_strategy/priority:\n%s", block)
+			}
+		}
+	}
+
+	// Changing priority produces one provider update and Apply persists it.
+	for i := range doc.Providers {
+		if doc.Providers[i].Name == "prio-p" {
+			doc.Providers[i].Keys[1].Priority = new(1)
+		}
+	}
+	changes, err := w.service().Plan(context.Background(), doc, nil, true)
+	want := []Change{{Op: "update", Kind: "provider", Name: "prio-p", Fields: []string{"keys"}}}
+	if err != nil || !reflect.DeepEqual(changes, want) {
+		t.Fatalf("Plan = %+v, %v; want %+v", changes, err, want)
+	}
+	if _, err := w.service().Apply(context.Background(), doc, nil, true); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if again, err := w.service().Plan(context.Background(), doc, nil, true); err != nil || len(again) != 0 {
+		t.Errorf("Plan after apply = %+v, %v; want empty", again, err)
+	}
+}

@@ -31,10 +31,11 @@ type Provider = config.Provider
 // ProviderTest is config.ProviderTest.
 type ProviderTest = config.ProviderTest
 
-// Providers adds the model catalog read to the shared configuration port.
+// Providers adds the model catalog read and key re-enablement to the shared configuration port.
 type Providers interface {
 	config.Providers
 	Models(ctx context.Context, name string) ([]string, error)
+	EnableKey(ctx context.Context, provider, keyName string) error
 }
 
 // Cooling is config.CoolingMember.
@@ -126,6 +127,7 @@ type EngineNames interface {
 type StatsSource interface {
 	Query(ctx context.Context, from, to time.Time, bucketSec int64, filter func(stats.Dimensions) bool, groups ...func(stats.Dimensions) bool) (stats.Result, error)
 	ModelPairs(ctx context.Context, from, to time.Time, filter func(stats.Dimensions) bool) ([]stats.ModelPair, error)
+	KeyUsage(ctx context.Context, now time.Time) (map[string]stats.KeyUse, error)
 }
 
 var _ StatsSource = (*stats.Store)(nil)

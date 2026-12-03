@@ -13,32 +13,37 @@ import (
 	"github.com/47vigen/remora/internal/api/gen"
 	"github.com/47vigen/remora/internal/auth"
 	"github.com/47vigen/remora/internal/config"
+	"github.com/47vigen/remora/internal/cooling"
 	"github.com/47vigen/remora/internal/engine/bifrost"
+	"github.com/47vigen/remora/internal/stats"
 	"github.com/47vigen/remora/internal/store"
 )
 
 // Deps are the services the management API runs on. A nil port answers 501 not_implemented for the operations
 // that need it (remora.yaml export, plan and apply need Providers, Aliases, Keys and Batch). Stats answers 503 when absent.
 type Deps struct {
-	Providers  Providers
-	Accounts   Accounts // plan 03's accounts.Service, through NewAccounts
-	Aliases    Aliases
-	Keys       Keys
-	Batch      config.Batch // joins the writes of one remora.yaml apply; reconcile.Reconciler.Batch
-	System     System
-	Names      EngineNames
-	Stats      StatsSource                                     // the local request rollup
-	Costs      Costs                                           // stored per-request costs, optional
-	Pricer     Pricer                                          // inline pricer and effective billing modes, optional
-	Logs       LogSource                                       // the front door's request log
-	Quota      Quotas                                          // subscription accounts' quota, through NewQuota
-	Surplus    Surplus                                         // Surplus market, models and balances, optional
-	CostRanker CostRanker                                      // cost alias member prices and current pick, optional
-	Available  func([]alias.Target) ([]alias.Target, []string) // subscription account availability filter, optional
-	Tail       *bifrost.Tail                                   // the one poller following it, fanned out to live log viewers
-	Audit      *store.Store
-	Auth       *auth.Service
-	Log        *slog.Logger
+	Providers   Providers
+	Accounts    Accounts // plan 03's accounts.Service, through NewAccounts
+	Aliases     Aliases
+	Keys        Keys
+	Batch       config.Batch // joins the writes of one remora.yaml apply; reconcile.Reconciler.Batch
+	System      System
+	Names       EngineNames
+	Stats       StatsSource                                                       // the local request rollup
+	KeyUsage    func(context.Context, time.Time) (map[string]stats.KeyUse, error) // per-key 24h usage, optional
+	KeyCooling  func() []cooling.KeyCooling                                       // cooling provider keys, optional
+	KeyFailures func(id string, now time.Time) (int, time.Time)                   // per-key 24h failures, optional
+	Costs       Costs                                                             // stored per-request costs, optional
+	Pricer      Pricer                                                            // inline pricer and effective billing modes, optional
+	Logs        LogSource                                                         // the front door's request log
+	Quota       Quotas                                                            // subscription accounts' quota, through NewQuota
+	Surplus     Surplus                                                           // Surplus market, models and balances, optional
+	CostRanker  CostRanker                                                        // cost alias member prices and current pick, optional
+	Available   func([]alias.Target) ([]alias.Target, []string)                   // subscription account availability filter, optional
+	Tail        *bifrost.Tail                                                     // the one poller following it, fanned out to live log viewers
+	Audit       *store.Store
+	Auth        *auth.Service
+	Log         *slog.Logger
 
 	liveBuffer, liveBacklog int // a positive buffer overrides both live log queue sizes
 }

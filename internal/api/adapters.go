@@ -74,16 +74,24 @@ type SonioxFiles interface {
 }
 
 // NewProviders manages providers in st through rec. A test lists models through fd, or, for a speech provider,
-// lists its files through sx.
-func NewProviders(st *store.Store, rec *reconcile.Reconciler, fd ModelLister, sx SonioxFiles) Providers {
-	return providersAdapter{st: st, rec: rec, fd: fd, sx: sx}
+// lists its files through sx. endKeyCooling, when non-nil, clears in-memory cooldowns on key re-enable.
+func NewProviders(st *store.Store, rec *reconcile.Reconciler, fd ModelLister, sx SonioxFiles, endKeyCooling func(context.Context, string) error) Providers {
+	return providersAdapter{st: st, rec: rec, fd: fd, sx: sx, endKeyCooling: endKeyCooling}
 }
 
 type providersAdapter struct {
-	st  *store.Store
-	rec *reconcile.Reconciler
-	fd  ModelLister
-	sx  SonioxFiles
+	st            *store.Store
+	rec           *reconcile.Reconciler
+	fd            ModelLister
+	sx            SonioxFiles
+	endKeyCooling func(context.Context, string) error
+}
+
+func cloneInt(v *int) *int {
+	if v == nil {
+		return nil
+	}
+	return new(*v)
 }
 
 func loadProviders(ctx context.Context, tx *store.Tx) ([]Provider, map[string][]store.ProviderKey, error) {
@@ -104,9 +112,13 @@ func loadProviders(ctx context.Context, tx *store.Tx) ([]Provider, map[string][]
 		v := Provider{
 			Name: p.Name, Kind: string(p.Kind), Type: p.Type, BaseURL: p.BaseURL,
 			AllowPrivateNetwork: p.AllowPrivateNetwork, MinDiscount: p.MinDiscount, ZDR: p.ZDR,
+			KeyStrategy: cmp.Or(p.KeyStrategy, alias.StrategyRandom),
 		}
 		for _, k := range byProvider[p.Name] {
-			v.Keys = append(v.Keys, ProviderKey{Name: k.Name, Value: k.Secret})
+			v.Keys = append(v.Keys, ProviderKey{
+				ID: k.ID, Name: k.Name, Value: k.Secret, Enabled: k.Enabled,
+				Priority: cloneInt(k.Priority), DisabledReason: k.DisabledReason,
+			})
 		}
 		out = append(out, v)
 	}
@@ -158,6 +170,15 @@ func (a providersAdapter) Update(ctx context.Context, p Provider) (Provider, err
 // put creates (create) or replaces a provider. On update, empty Keys keep the stored keys; otherwise the keys are
 // replaced by name, a key with an empty Value keeping its stored secret.
 func (a providersAdapter) put(ctx context.Context, p Provider, create bool) (Provider, error) {
+	st := cmp.Or(p.KeyStrategy, alias.StrategyRandom)
+	if !st.Valid() {
+		return Provider{}, badStrategy(st)
+	}
+	for _, k := range p.Keys {
+		if k.Priority != nil && *k.Priority < 0 {
+			return Provider{}, badRequest(fmt.Sprintf("key %q priority must not be negative", k.Name))
+		}
+	}
 	err := a.rec.Change(ctx, func(ctx context.Context, tx *store.Tx) error {
 		existing, keys, err := loadProviders(ctx, tx)
 		if err != nil {
@@ -173,6 +194,7 @@ func (a providersAdapter) put(ctx context.Context, p Provider, create bool) (Pro
 		if err := tx.PutProvider(ctx, store.Provider{
 			Name: p.Name, Kind: store.ProviderKind(p.Kind), Type: p.Type, BaseURL: p.BaseURL,
 			AllowPrivateNetwork: p.AllowPrivateNetwork, MinDiscount: p.MinDiscount, ZDR: p.ZDR,
+			KeyStrategy: st,
 		}); err != nil {
 			return err
 		}
@@ -191,7 +213,11 @@ func (a providersAdapter) put(ctx context.Context, p Provider, create bool) (Pro
 				return badRequest(fmt.Sprintf("key %q needs a value", k.Name))
 			}
 			sk.Provider, sk.Name, sk.Enabled = p.Name, k.Name, true
+			sk.Priority = cloneInt(k.Priority)
 			if k.Value != "" {
+				if had && k.Value != sk.Secret {
+					sk.DisabledReason = ""
+				}
 				sk.Secret = k.Value
 			}
 			if err := tx.PutProviderKey(ctx, sk); err != nil {
@@ -211,6 +237,38 @@ func (a providersAdapter) put(ctx context.Context, p Provider, create bool) (Pro
 		return Provider{}, err
 	}
 	return a.Get(ctx, p.Name)
+}
+
+func (a providersAdapter) EnableKey(ctx context.Context, provider, keyName string) error {
+	var keyID string
+	err := read(ctx, a.st, func(tx *store.Tx) error {
+		ps, byProvider, err := loadProviders(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(ps, func(p Provider) bool { return p.Name == provider }) {
+			return fmt.Errorf("%w: provider %s", store.ErrNotFound, provider)
+		}
+		for _, k := range byProvider[provider] {
+			if k.Name == keyName {
+				keyID = k.ID
+				return nil
+			}
+		}
+		return fmt.Errorf("%w: key %s", store.ErrNotFound, keyName)
+	})
+	if err != nil {
+		return err
+	}
+	if err := a.st.DisableProviderKey(ctx, keyID, ""); err != nil {
+		return err
+	}
+	if a.endKeyCooling != nil {
+		if err := a.endKeyCooling(ctx, keyID); err != nil {
+			return err
+		}
+	}
+	return a.rec.Sync(ctx)
 }
 
 func (a providersAdapter) Delete(ctx context.Context, name string) error {

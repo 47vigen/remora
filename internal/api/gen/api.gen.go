@@ -363,6 +363,30 @@ func (e LogEntryStatus) Valid() bool {
 	}
 }
 
+// Defines values for ProviderKeyState.
+const (
+	ProviderKeyStateActive   ProviderKeyState = "active"
+	ProviderKeyStateCooling  ProviderKeyState = "cooling"
+	ProviderKeyStateDisabled ProviderKeyState = "disabled"
+	ProviderKeyStateOff      ProviderKeyState = "off"
+)
+
+// Valid indicates whether the value is a known member of the ProviderKeyState enum.
+func (e ProviderKeyState) Valid() bool {
+	switch e {
+	case ProviderKeyStateActive:
+		return true
+	case ProviderKeyStateCooling:
+		return true
+	case ProviderKeyStateDisabled:
+		return true
+	case ProviderKeyStateOff:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ProviderKind.
 const (
 	ProviderKindBuiltin            ProviderKind = "builtin"
@@ -967,12 +991,22 @@ type KeyUpdate struct {
 	Name    *string   `json:"name,omitempty"`
 }
 
+// LogAttempt defines model for LogAttempt.
+type LogAttempt struct {
+	Failure     *string `json:"failure,omitempty"`
+	ProviderKey string  `json:"provider_key"`
+	StatusCode  *int    `json:"status_code,omitempty"`
+}
+
 // LogDetail defines model for LogDetail.
 type LogDetail struct {
 	ActualCostUsd *float64   `json:"actual_cost_usd"`
 	ActualState   *CostState `json:"actual_state"`
 	Alias         *string    `json:"alias,omitempty"`
 	Attempt       int        `json:"attempt"`
+
+	// Attempts Per-key attempts inside this request attempt (detail only).
+	Attempts *[]LogAttempt `json:"attempts,omitempty"`
 
 	// CostUsd Equal to actual_cost_usd.
 	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
@@ -994,12 +1028,15 @@ type LogDetail struct {
 	Model     string  `json:"model"`
 
 	// ParentId The id of the first attempt when this entry is a fallback.
-	ParentId  *string         `json:"parent_id,omitempty"`
-	Provider  string          `json:"provider"`
-	Request   *map[string]any `json:"request,omitempty"`
-	Response  *map[string]any `json:"response,omitempty"`
-	SavingUsd *float64        `json:"saving_usd"`
-	Status    LogDetailStatus `json:"status"`
+	ParentId *string `json:"parent_id,omitempty"`
+	Provider string  `json:"provider"`
+
+	// ProviderKey The provider key name that served the attempt, or its id when unknown.
+	ProviderKey *string         `json:"provider_key,omitempty"`
+	Request     *map[string]any `json:"request,omitempty"`
+	Response    *map[string]any `json:"response,omitempty"`
+	SavingUsd   *float64        `json:"saving_usd"`
+	Status      LogDetailStatus `json:"status"`
 
 	// StatusCode The recorded HTTP status code, when available.
 	StatusCode *int       `json:"status_code,omitempty"`
@@ -1018,6 +1055,9 @@ type LogEntry struct {
 	Alias         *string    `json:"alias,omitempty"`
 	Attempt       int        `json:"attempt"`
 
+	// Attempts Per-key attempts inside this request attempt (detail only).
+	Attempts *[]LogAttempt `json:"attempts,omitempty"`
+
 	// CostUsd Equal to actual_cost_usd.
 	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	CostUsd           *float64   `json:"cost_usd,omitempty"`
@@ -1035,10 +1075,13 @@ type LogEntry struct {
 	Model     string  `json:"model"`
 
 	// ParentId The id of the first attempt when this entry is a fallback.
-	ParentId  *string        `json:"parent_id,omitempty"`
-	Provider  string         `json:"provider"`
-	SavingUsd *float64       `json:"saving_usd"`
-	Status    LogEntryStatus `json:"status"`
+	ParentId *string `json:"parent_id,omitempty"`
+	Provider string  `json:"provider"`
+
+	// ProviderKey The provider key name that served the attempt, or its id when unknown.
+	ProviderKey *string        `json:"provider_key,omitempty"`
+	SavingUsd   *float64       `json:"saving_usd"`
+	Status      LogEntryStatus `json:"status"`
 
 	// StatusCode The recorded HTTP status code, when available.
 	StatusCode *int       `json:"status_code,omitempty"`
@@ -1121,11 +1164,14 @@ type Provider struct {
 	AllowPrivateNetwork *bool `json:"allow_private_network,omitempty"`
 
 	// BalanceUsd Only for `surplus`; last read credit balance in USD, null before the first read.
-	BalanceUsd *float64       `json:"balance_usd"`
-	BaseUrl    *string        `json:"base_url,omitempty"`
-	KeyCount   *int           `json:"key_count,omitempty"`
-	Keys       *[]ProviderKey `json:"keys,omitempty"`
-	Kind       ProviderKind   `json:"kind"`
+	BalanceUsd *float64 `json:"balance_usd"`
+	BaseUrl    *string  `json:"base_url,omitempty"`
+	KeyCount   *int     `json:"key_count,omitempty"`
+
+	// KeyStrategy Which key a request tries first; absent on input means `random`. Always set in responses.
+	KeyStrategy *RoutingStrategy `json:"key_strategy,omitempty"`
+	Keys        *[]ProviderKey   `json:"keys,omitempty"`
+	Kind        ProviderKind     `json:"kind"`
 
 	// MinDiscount Only for `surplus`; minimum discount percent (0–100, 0 or omitted means no floor).
 	MinDiscount *int   `json:"min_discount"`
@@ -1144,11 +1190,24 @@ type Provider struct {
 
 // ProviderKey defines model for ProviderKey.
 type ProviderKey struct {
-	Name string `json:"name"`
+	CoolingUntil   *time.Time `json:"cooling_until,omitempty"`
+	DisabledReason *string    `json:"disabled_reason,omitempty"`
+	Failures24h    *int       `json:"failures_24h,omitempty"`
+	Id             *string    `json:"id,omitempty"`
+	LastUsedAt     *time.Time `json:"last_used_at,omitempty"`
+	Name           string     `json:"name"`
 
-	// Value The secret. Write-only; responses list key names only.
+	// Priority Optional priority; higher is tried first under `priority` and `fill-first`.
+	Priority  *int              `json:"priority,omitempty"`
+	Served24h *int              `json:"served_24h,omitempty"`
+	State     *ProviderKeyState `json:"state,omitempty"`
+
+	// Value The secret. Write-only; responses never return it.
 	Value *string `json:"value,omitempty"`
 }
+
+// ProviderKeyState defines model for ProviderKeyState.
+type ProviderKeyState string
 
 // ProviderKind defines model for ProviderKind.
 type ProviderKind string
@@ -1404,6 +1463,9 @@ type Offset = int
 
 // ProviderFilter defines model for ProviderFilter.
 type ProviderFilter = string
+
+// ProviderKeyName defines model for ProviderKeyName.
+type ProviderKeyName = string
 
 // ProviderName defines model for ProviderName.
 type ProviderName = string
@@ -2136,6 +2198,11 @@ type ClientInterface interface {
 	//
 	// Corresponds with PUT /api/providers/{name} (the `UpdateProvider` operationId).
 	UpdateProvider(ctx context.Context, name ProviderName, body UpdateProviderJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// EnableProviderKey Re-enable a disabled provider key and end any cooldown.
+	//
+	// Corresponds with POST /api/providers/{name}/keys/{key}/enable (the `EnableProviderKey` operationId).
+	EnableProviderKey(ctx context.Context, name ProviderName, key ProviderKeyName, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetProviderMarket Get a Surplus provider's cached market prices.
 	//
@@ -3220,6 +3287,21 @@ func (c *Client) UpdateProviderWithBody(ctx context.Context, name ProviderName, 
 // Corresponds with PUT /api/providers/{name} (the `UpdateProvider` operationId).
 func (c *Client) UpdateProvider(ctx context.Context, name ProviderName, body UpdateProviderJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUpdateProviderRequest(c.Server, name, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// EnableProviderKey Re-enable a disabled provider key and end any cooldown.
+//
+// Corresponds with POST /api/providers/{name}/keys/{key}/enable (the `EnableProviderKey` operationId).
+func (c *Client) EnableProviderKey(ctx context.Context, name ProviderName, key ProviderKeyName, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewEnableProviderKeyRequest(c.Server, name, key)
 	if err != nil {
 		return nil, err
 	}
@@ -5618,6 +5700,47 @@ func NewUpdateProviderRequestWithBody(server string, name ProviderName, contentT
 	return req, nil
 }
 
+// NewEnableProviderKeyRequest constructs an http.Request for the EnableProviderKey method
+func NewEnableProviderKeyRequest(server string, name ProviderName, key ProviderKeyName) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "key", key, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/providers/" + pathParam0 + "/keys/" + pathParam1 + "/enable"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetProviderMarketRequest constructs an http.Request for the GetProviderMarket method
 func NewGetProviderMarketRequest(server string, name ProviderName) (*http.Request, error) {
 	var err error
@@ -6678,6 +6801,13 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with PUT /api/providers/{name} (the `UpdateProvider` operationId).
 	UpdateProviderWithResponse(ctx context.Context, name ProviderName, body UpdateProviderJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateProviderResponse, error)
+
+	// EnableProviderKeyWithResponse Re-enable a disabled provider key and end any cooldown.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/providers/{name}/keys/{key}/enable (the `EnableProviderKey` operationId).
+	EnableProviderKeyWithResponse(ctx context.Context, name ProviderName, key ProviderKeyName, reqEditors ...RequestEditorFn) (*EnableProviderKeyResponse, error)
 
 	// GetProviderMarketWithResponse Get a Surplus provider's cached market prices.
 	//
@@ -8930,6 +9060,54 @@ func (r UpdateProviderResponse) ContentType() string {
 	return ""
 }
 
+type EnableProviderKeyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Provider
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r EnableProviderKeyResponse) GetJSON200() *Provider {
+	return r.JSON200
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r EnableProviderKeyResponse) GetJSONDefault() *Error {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r EnableProviderKeyResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r EnableProviderKeyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r EnableProviderKeyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r EnableProviderKeyResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type GetProviderMarketResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -10279,6 +10457,19 @@ func (c *ClientWithResponses) UpdateProviderWithResponse(ctx context.Context, na
 		return nil, err
 	}
 	return ParseUpdateProviderResponse(rsp)
+}
+
+// EnableProviderKeyWithResponse Re-enable a disabled provider key and end any cooldown.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/providers/{name}/keys/{key}/enable (the `EnableProviderKey` operationId).
+func (c *ClientWithResponses) EnableProviderKeyWithResponse(ctx context.Context, name ProviderName, key ProviderKeyName, reqEditors ...RequestEditorFn) (*EnableProviderKeyResponse, error) {
+	rsp, err := c.EnableProviderKey(ctx, name, key, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseEnableProviderKeyResponse(rsp)
 }
 
 // GetProviderMarketWithResponse Get a Surplus provider's cached market prices.
@@ -11985,6 +12176,39 @@ func ParseUpdateProviderResponse(rsp *http.Response) (*UpdateProviderResponse, e
 	return response, nil
 }
 
+// ParseEnableProviderKeyResponse parses an HTTP response from a EnableProviderKeyWithResponse call
+func ParseEnableProviderKeyResponse(rsp *http.Response) (*EnableProviderKeyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &EnableProviderKeyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Provider
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseGetProviderMarketResponse parses an HTTP response from a GetProviderMarketWithResponse call
 func ParseGetProviderMarketResponse(rsp *http.Response) (*GetProviderMarketResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -12500,6 +12724,9 @@ type ServerInterface interface {
 	// UpdateProvider Replace a provider. Keys sent without a value keep their stored secret.
 	// (PUT /api/providers/{name})
 	UpdateProvider(w http.ResponseWriter, r *http.Request, name ProviderName)
+	// EnableProviderKey Re-enable a disabled provider key and end any cooldown.
+	// (POST /api/providers/{name}/keys/{key}/enable)
+	EnableProviderKey(w http.ResponseWriter, r *http.Request, name ProviderName, key ProviderKeyName)
 	// GetProviderMarket Get a Surplus provider's cached market prices.
 	// (GET /api/providers/{name}/market)
 	GetProviderMarket(w http.ResponseWriter, r *http.Request, name ProviderName)
@@ -13947,6 +14174,41 @@ func (siw *ServerInterfaceWrapper) UpdateProvider(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// EnableProviderKey operation middleware
+func (siw *ServerInterfaceWrapper) EnableProviderKey(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name ProviderName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "key" -------------
+	var key ProviderKeyName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "key", r.PathValue("key"), &key, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.EnableProviderKey(w, r, name, key)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetProviderMarket operation middleware
 func (siw *ServerInterfaceWrapper) GetProviderMarket(w http.ResponseWriter, r *http.Request) {
 
@@ -14482,6 +14744,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/providers/{name}/models", wrapper.GetProviderModels)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/providers/{name}/market", wrapper.GetProviderMarket)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/providers/{name}/test", wrapper.TestProvider)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/providers/{name}/keys/{key}/enable", wrapper.EnableProviderKey)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/accounts", wrapper.ListAccounts)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/accounts/pool", wrapper.GetAccountPool)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/accounts/strategies", wrapper.ListAccountStrategies)
@@ -16340,6 +16603,46 @@ func (response UpdateProviderdefaultJSONResponse) VisitUpdateProviderResponse(w 
 	return err
 }
 
+type EnableProviderKeyRequestObject struct {
+	Name ProviderName    `json:"name"`
+	Key  ProviderKeyName `json:"key"`
+}
+
+type EnableProviderKeyResponseObject interface {
+	VisitEnableProviderKeyResponse(w http.ResponseWriter) error
+}
+
+type EnableProviderKey200JSONResponse Provider
+
+func (response EnableProviderKey200JSONResponse) VisitEnableProviderKeyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type EnableProviderKeydefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response EnableProviderKeydefaultJSONResponse) VisitEnableProviderKeyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetProviderMarketRequestObject struct {
 	Name ProviderName `json:"name"`
 }
@@ -16937,6 +17240,9 @@ type StrictServerInterface interface {
 	// UpdateProvider Replace a provider. Keys sent without a value keep their stored secret.
 	// (PUT /api/providers/{name})
 	UpdateProvider(ctx context.Context, request UpdateProviderRequestObject) (UpdateProviderResponseObject, error)
+	// EnableProviderKey Re-enable a disabled provider key and end any cooldown.
+	// (POST /api/providers/{name}/keys/{key}/enable)
+	EnableProviderKey(ctx context.Context, request EnableProviderKeyRequestObject) (EnableProviderKeyResponseObject, error)
 	// GetProviderMarket Get a Surplus provider's cached market prices.
 	// (GET /api/providers/{name}/market)
 	GetProviderMarket(ctx context.Context, request GetProviderMarketRequestObject) (GetProviderMarketResponseObject, error)
@@ -18261,6 +18567,33 @@ func (sh *strictHandler) UpdateProvider(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpdateProviderResponseObject); ok {
 		if err := validResponse.VisitUpdateProviderResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// EnableProviderKey operation middleware
+func (sh *strictHandler) EnableProviderKey(w http.ResponseWriter, r *http.Request, name ProviderName, key ProviderKeyName) {
+	var request EnableProviderKeyRequestObject
+
+	request.Name = name
+	request.Key = key
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.EnableProviderKey(ctx, request.(EnableProviderKeyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "EnableProviderKey")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(EnableProviderKeyResponseObject); ok {
+		if err := validResponse.VisitEnableProviderKeyResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

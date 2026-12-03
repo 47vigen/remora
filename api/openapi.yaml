@@ -308,6 +308,25 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /api/providers/{name}/keys/{key}/enable:
+    parameters:
+      - $ref: "#/components/parameters/ProviderName"
+      - $ref: "#/components/parameters/ProviderKeyName"
+    post:
+      tags: [providers]
+      operationId: enableProviderKey
+      x-remora-scope: operate
+      summary: Re-enable a disabled provider key and end any cooldown.
+      responses:
+        "200":
+          description: The provider.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Provider"
+        default:
+          $ref: "#/components/responses/Error"
+
   /api/accounts:
     get:
       tags: [accounts]
@@ -1324,6 +1343,13 @@ components:
       description: The provider name.
       schema:
         type: string
+    ProviderKeyName:
+      name: key
+      in: path
+      required: true
+      description: The provider key name.
+      schema:
+        type: string
     AliasName:
       name: name
       in: path
@@ -1454,16 +1480,48 @@ components:
     ProviderStatus:
       type: string
       enum: [ok, degraded, down, unknown]
+    ProviderKeyState:
+      type: string
+      enum: [active, disabled, cooling, off]
     ProviderKey:
       type: object
       required: [name]
       properties:
+        id:
+          type: string
+          readOnly: true
         name:
           type: string
         value:
           type: string
           writeOnly: true
-          description: The secret. Write-only; responses list key names only.
+          description: The secret. Write-only; responses never return it.
+        priority:
+          type: [integer, "null"]
+          minimum: 0
+          x-omitempty: true
+          description: Optional priority; higher is tried first under `priority` and `fill-first`.
+        state:
+          allOf:
+            - $ref: "#/components/schemas/ProviderKeyState"
+          readOnly: true
+        disabled_reason:
+          type: string
+          readOnly: true
+        cooling_until:
+          type: string
+          format: date-time
+          readOnly: true
+        served_24h:
+          type: integer
+          readOnly: true
+        failures_24h:
+          type: integer
+          readOnly: true
+        last_used_at:
+          type: string
+          format: date-time
+          readOnly: true
     Provider:
       type: object
       required: [name, kind, key_count, status]
@@ -1492,6 +1550,9 @@ components:
           format: double
           readOnly: true
           description: Only for `surplus`; last read credit balance in USD, null before the first read.
+        key_strategy:
+          $ref: "#/components/schemas/RoutingStrategy"
+          description: Which key a request tries first; absent on input means `random`. Always set in responses.
         key_count:
           type: integer
           readOnly: true
@@ -2236,6 +2297,16 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PriceOverride"
+    LogAttempt:
+      type: object
+      required: [provider_key]
+      properties:
+        provider_key:
+          type: string
+        status_code:
+          type: integer
+        failure:
+          type: string
     LogEntry:
       type: object
       required:
@@ -2273,6 +2344,9 @@ components:
           type: string
         provider:
           type: string
+        provider_key:
+          type: string
+          description: The provider key name that served the attempt, or its id when unknown.
         model:
           type: string
         status:
@@ -2311,6 +2385,11 @@ components:
           type: boolean
         error:
           type: string
+        attempts:
+          type: array
+          description: Per-key attempts inside this request attempt (detail only).
+          items:
+            $ref: "#/components/schemas/LogAttempt"
     LogDetail:
       allOf:
         - $ref: "#/components/schemas/LogEntry"

@@ -17,7 +17,7 @@ func TestScopeOperations(t *testing.T) {
 			case "listAudit", "streamLogs", "compileAlias", "planConfig", "testProvider", "getProviderModels":
 				want = "read"
 			case "updateAccount", "resetAccountCooldown", "refreshQuota", "startAccountLogin", "getAccountLogin",
-				"cancelAccountLogin", "completeAccountLogin":
+				"cancelAccountLogin", "completeAccountLogin", "enableProviderKey":
 				want = "operate"
 			default:
 				want = "admin"

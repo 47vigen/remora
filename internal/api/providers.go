@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/47vigen/remora/internal/alias"
 	"github.com/47vigen/remora/internal/api/gen"
+	"github.com/47vigen/remora/internal/stats"
 	"github.com/47vigen/remora/internal/store"
 	"github.com/47vigen/remora/internal/surplus"
 )
@@ -113,15 +115,90 @@ func (h providerHealth) status(name string) gen.ProviderStatus {
 	return gen.ProviderStatusUnknown
 }
 
-// toGenProvider maps a provider to its answer: key names only, never a value.
-func (s *Server) toGenProvider(p Provider, h providerHealth) gen.Provider {
+type keyMetrics struct {
+	now      time.Time
+	cooling  map[string]time.Time
+	usage    map[string]stats.KeyUse
+	failures func(id string, now time.Time) (int, time.Time)
+}
+
+func (s *Server) keyMetrics(ctx context.Context) (keyMetrics, error) {
+	km := keyMetrics{
+		now:      s.now(),
+		cooling:  map[string]time.Time{},
+		failures: s.d.KeyFailures,
+	}
+	if s.d.KeyCooling != nil {
+		for _, c := range s.d.KeyCooling() {
+			km.cooling[c.KeyID] = c.Until
+		}
+	}
+	switch {
+	case s.d.KeyUsage != nil:
+		u, err := s.d.KeyUsage(ctx, km.now)
+		if err != nil {
+			return keyMetrics{}, err
+		}
+		km.usage = u
+	case s.d.Stats != nil:
+		u, err := s.d.Stats.KeyUsage(ctx, km.now)
+		if err != nil {
+			return keyMetrics{}, err
+		}
+		km.usage = u
+	}
+	return km, nil
+}
+
+// toGenProvider maps a provider to its answer: key metadata only, never a secret value.
+func (s *Server) toGenProvider(p Provider, h providerHealth, km keyMetrics) gen.Provider {
 	keys := make([]gen.ProviderKey, 0, len(p.Keys))
 	for _, k := range p.Keys {
-		keys = append(keys, gen.ProviderKey{Name: k.Name})
+		gk := gen.ProviderKey{Name: k.Name}
+		if k.ID != "" {
+			id := k.ID
+			gk.Id = &id
+		}
+		if k.Priority != nil {
+			prio := *k.Priority
+			gk.Priority = &prio
+		}
+		state := gen.ProviderKeyStateActive
+		switch {
+		case !k.Enabled:
+			state = gen.ProviderKeyStateOff
+		case k.DisabledReason != "":
+			state = gen.ProviderKeyStateDisabled
+			reason := k.DisabledReason
+			gk.DisabledReason = &reason
+		default:
+			if until, ok := km.cooling[k.ID]; ok {
+				state = gen.ProviderKeyStateCooling
+				u := until
+				gk.CoolingUntil = &u
+			}
+		}
+		gk.State = &state
+		var served int
+		if u, ok := km.usage[k.ID]; ok {
+			served = int(u.Served24h)
+			if !u.LastUsed.IsZero() {
+				t := u.LastUsed
+				gk.LastUsedAt = &t
+			}
+		}
+		gk.Served24h = &served
+		var failures int
+		if km.failures != nil && k.ID != "" {
+			failures, _ = km.failures(k.ID, km.now)
+		}
+		gk.Failures24h = &failures
+		keys = append(keys, gk)
 	}
 	n, st, apn := len(keys), h.status(p.Name), p.AllowPrivateNetwork
+	ks := gen.RoutingStrategy(cmp.Or(p.KeyStrategy, alias.StrategyRandom))
 	out := gen.Provider{
-		Name: p.Name, Kind: gen.ProviderKind(p.Kind), Keys: &keys, KeyCount: &n, Status: &st,
+		Name: p.Name, Kind: gen.ProviderKind(p.Kind), KeyStrategy: &ks, Keys: &keys, KeyCount: &n, Status: &st,
 		AllowPrivateNetwork: &apn,
 	}
 	if p.Type != "" {
@@ -199,6 +276,12 @@ func fromGenProvider(b *gen.Provider, create bool) (Provider, error) {
 		}
 		p.ZDR = true
 	}
+	p.KeyStrategy = alias.StrategyRandom
+	if b.KeyStrategy != nil {
+		if p.KeyStrategy = alias.Strategy(*b.KeyStrategy); !p.KeyStrategy.Valid() {
+			return Provider{}, badStrategy(p.KeyStrategy)
+		}
+	}
 	seen := map[string]bool{}
 	for _, k := range deref(b.Keys) {
 		v := deref(k.Value)
@@ -209,9 +292,15 @@ func fromGenProvider(b *gen.Provider, create bool) (Provider, error) {
 			return Provider{}, badRequest(fmt.Sprintf("key %q appears twice", k.Name))
 		case create && v == "":
 			return Provider{}, badRequest(fmt.Sprintf("key %q needs a value", k.Name))
+		case k.Priority != nil && *k.Priority < 0:
+			return Provider{}, badRequest(fmt.Sprintf("key %q priority must not be negative", k.Name))
 		}
 		seen[k.Name] = true
-		p.Keys = append(p.Keys, ProviderKey{Name: k.Name, Value: v})
+		var prio *int
+		if k.Priority != nil {
+			prio = new(*k.Priority)
+		}
+		p.Keys = append(p.Keys, ProviderKey{Name: k.Name, Value: v, Enabled: true, Priority: prio})
 	}
 	return p, nil
 }
@@ -229,6 +318,10 @@ func (s *Server) ListProviders(ctx context.Context, req gen.ListProvidersRequest
 	if err != nil {
 		return nil, err
 	}
+	km, err := s.keyMetrics(ctx)
+	if err != nil {
+		return nil, err
+	}
 	pr := req.Params
 	var out []gen.Provider
 	for _, p := range all {
@@ -238,7 +331,7 @@ func (s *Server) ListProviders(ctx context.Context, req gen.ListProvidersRequest
 			pr.Status != nil && *pr.Status != h.status(p.Name) || !matches(pr.Q, p.Name) {
 			continue
 		}
-		out = append(out, s.toGenProvider(p, h))
+		out = append(out, s.toGenProvider(p, h, km))
 	}
 	items, total := page(out, pr.Limit, pr.Offset)
 	return gen.ListProviders200JSONResponse{Items: items, Total: total}, nil
@@ -261,7 +354,11 @@ func (s *Server) CreateProvider(ctx context.Context, req gen.CreateProviderReque
 	if err != nil {
 		return nil, err
 	}
-	return gen.CreateProvider201JSONResponse(s.toGenProvider(p, h)), nil
+	km, err := s.keyMetrics(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return gen.CreateProvider201JSONResponse(s.toGenProvider(p, h, km)), nil
 }
 
 // GetProvider returns a provider.
@@ -277,7 +374,11 @@ func (s *Server) GetProvider(ctx context.Context, req gen.GetProviderRequestObje
 	if err != nil {
 		return nil, err
 	}
-	return gen.GetProvider200JSONResponse(s.toGenProvider(p, h)), nil
+	km, err := s.keyMetrics(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return gen.GetProvider200JSONResponse(s.toGenProvider(p, h, km)), nil
 }
 
 // GetProviderModels returns known models with the provider name used by clients.
@@ -396,7 +497,34 @@ func (s *Server) UpdateProvider(ctx context.Context, req gen.UpdateProviderReque
 	if err != nil {
 		return nil, err
 	}
-	return gen.UpdateProvider200JSONResponse(s.toGenProvider(p, h)), nil
+	km, err := s.keyMetrics(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return gen.UpdateProvider200JSONResponse(s.toGenProvider(p, h, km)), nil
+}
+
+// EnableProviderKey re-enables a disabled provider key and clears any cooldown.
+func (s *Server) EnableProviderKey(ctx context.Context, req gen.EnableProviderKeyRequestObject) (gen.EnableProviderKeyResponseObject, error) {
+	if s.d.Providers == nil {
+		return nil, errNotImplemented
+	}
+	if err := s.d.Providers.EnableKey(ctx, req.Name, req.Key); err != nil {
+		return nil, err
+	}
+	p, err := s.d.Providers.Get(ctx, req.Name)
+	if err != nil {
+		return nil, err
+	}
+	h, err := s.health(ctx)
+	if err != nil {
+		return nil, err
+	}
+	km, err := s.keyMetrics(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return gen.EnableProviderKey200JSONResponse(s.toGenProvider(p, h, km)), nil
 }
 
 // DeleteProvider deletes a provider.

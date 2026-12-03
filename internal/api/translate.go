@@ -88,15 +88,67 @@ func (s *Server) ruleAlias(ctx context.Context, rule *string) string {
 	return name
 }
 
-// toEntry maps a front-door log row to remora's names: the client key by its virtual key, the alias by its routing
-// rule (rootAlias, the alias of the request's first attempt, when the row has none), the provider and model as the
-// user knows them, the cost from costs or inline Pricer (nil for processing rows), and the error text scrubbed of
-// engine names.
+// providerKeyNames returns a map of provider key ID to key name.
+func (s *Server) providerKeyNames(ctx context.Context) map[string]string {
+	if s.d.Providers == nil {
+		return nil
+	}
+	ps, err := s.d.Providers.List(ctx)
+	if err != nil {
+		return nil
+	}
+	names := map[string]string{}
+	for _, p := range ps {
+		for _, k := range p.Keys {
+			if k.ID != "" {
+				names[k.ID] = k.Name
+			}
+		}
+	}
+	return names
+}
+
+func resolveProviderKey(names map[string]string, id string) string {
+	if name := names[id]; name != "" {
+		return name
+	}
+	return id
+}
+
+// toEntry maps a front-door log row to remora's names without provider-key resolution or attempt trails.
 func (s *Server) toEntry(ctx context.Context, l bifrost.Log, rootAlias string, costs map[string]store.RequestCost) gen.LogEntry {
+	return s.toEntryWithKeys(ctx, l, rootAlias, costs, nil, false)
+}
+
+// toEntryWithKeys maps a front-door log row to remora's names: the client key by its virtual key, the alias by its routing
+// rule (rootAlias, the alias of the request's first attempt, when the row has none), the provider and model as the
+// user knows them, the provider key name from keyNames, the cost from costs or inline Pricer (nil for processing rows),
+// and the error text scrubbed of engine names.
+func (s *Server) toEntryWithKeys(ctx context.Context, l bifrost.Log, rootAlias string, costs map[string]store.RequestCost, keyNames map[string]string, includeAttempts bool) gen.LogEntry {
 	t := s.d.Names.Target(ctx, l.Provider, l.Model)
 	e := gen.LogEntry{
 		Id: l.ID, Attempt: l.FallbackIndex, Time: l.Timestamp, Provider: t.Provider, Model: t.Model,
 		Status: gen.LogEntryStatus(l.Status), Stream: l.Stream,
+	}
+	if l.SelectedKeyID != "" {
+		pk := resolveProviderKey(keyNames, l.SelectedKeyID)
+		e.ProviderKey = &pk
+	}
+	if includeAttempts && len(l.AttemptTrail) > 0 {
+		attempts := make([]gen.LogAttempt, 0, len(l.AttemptTrail))
+		for _, a := range l.AttemptTrail {
+			la := gen.LogAttempt{ProviderKey: resolveProviderKey(keyNames, a.KeyID)}
+			if a.StatusCode != nil {
+				sc := *a.StatusCode
+				la.StatusCode = &sc
+			}
+			if a.FailureClass != "" {
+				fc := a.FailureClass
+				la.Failure = &fc
+			}
+			attempts = append(attempts, la)
+		}
+		e.Attempts = &attempts
 	}
 	if l.Status == "success" || l.Status == "error" || l.Status == "cancelled" {
 		rc, ok := costs[l.ID]

@@ -350,30 +350,37 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	api.RegisterHealthz(mux, sup, accts)
 	authSvc := auth.NewService(st, nil)
 	defer authSvc.StartTokenTouches(stopCtx, logger)()
-	var statsSrc api.StatsSource // a nil *stats.Store would make a non-nil interface
+	var (
+		statsSrc api.StatsSource // a nil *stats.Store would make a non-nil interface
+		keyUsage func(context.Context, time.Time) (map[string]stats.KeyUse, error)
+	)
 	if rollup != nil {
 		statsSrc = rollup
+		keyUsage = rollup.KeyUsage
 	}
 	mgmt := api.New(api.Deps{
-		Providers:  api.NewProviders(st, rec, fd, soniox.NewClient(cfg.SonioxBaseURL, &http.Client{})),
-		Accounts:   api.NewAccounts(accts),
-		Aliases:    api.NewAliases(st, rec, cooler.Snapshot),
-		Keys:       api.NewKeys(st, rec),
-		Batch:      rec.Batch,
-		System:     api.NewSystem(sup),
-		Names:      api.NewNames(st),
-		Logs:       fd,
-		Stats:      statsSrc,
-		Costs:      api.NewCosts(st),
-		Pricer:     pricer,
-		Quota:      api.NewQuota(accts, qs),
-		Surplus:    surplusWorker,
-		CostRanker: ranker,
-		Available:  accts.Available,
-		Tail:       liveTail,
-		Audit:      st,
-		Auth:       authSvc,
-		Log:        logger,
+		Providers:   api.NewProviders(st, rec, fd, soniox.NewClient(cfg.SonioxBaseURL, &http.Client{}), cooler.EndKeyCooling),
+		Accounts:    api.NewAccounts(accts),
+		Aliases:     api.NewAliases(st, rec, cooler.Snapshot),
+		Keys:        api.NewKeys(st, rec),
+		Batch:       rec.Batch,
+		System:      api.NewSystem(sup),
+		Names:       api.NewNames(st),
+		Logs:        fd,
+		Stats:       statsSrc,
+		KeyUsage:    keyUsage,
+		KeyCooling:  cooler.KeySnapshot,
+		KeyFailures: cooler.KeyFailures,
+		Costs:       api.NewCosts(st),
+		Pricer:      pricer,
+		Quota:       api.NewQuota(accts, qs),
+		Surplus:     surplusWorker,
+		CostRanker:  ranker,
+		Available:   accts.Available,
+		Tail:        liveTail,
+		Audit:       st,
+		Auth:        authSvc,
+		Log:         logger,
 	})
 	mgmtH := mgmt.Handler()
 	mux.Handle("/api/", mgmtH)

@@ -252,3 +252,35 @@ WHERE bucket_unix_min BETWEEN ? AND ? AND model != '' GROUP BY `+dimensionGroup,
 	})
 	return pairs, nil
 }
+
+// KeyUse holds a provider key's 24-hour served request count and newest usage bucket.
+type KeyUse struct {
+	Served24h int64
+	LastUsed  time.Time
+}
+
+// KeyUsage summarizes per-key request volume in the 24 hours ending at now and the newest rollup bucket per key.
+func (s *Store) KeyUsage(ctx context.Context, now time.Time) (map[string]KeyUse, error) {
+	cutoff := unixMinute(now.Add(-24 * time.Hour))
+	rows, err := s.db.QueryContext(ctx, `SELECT key_id,
+    COALESCE(SUM(CASE WHEN bucket_unix_min >= ? THEN requests END), 0),
+    MAX(bucket_unix_min)
+FROM minute WHERE key_id != '' GROUP BY key_id`, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]KeyUse)
+	for rows.Next() {
+		var id string
+		var served, lastMin int64
+		if err := rows.Scan(&id, &served, &lastMin); err != nil {
+			return nil, err
+		}
+		out[id] = KeyUse{
+			Served24h: served,
+			LastUsed:  time.Unix(lastMin*60, 0).UTC(),
+		}
+	}
+	return out, rows.Err()
+}

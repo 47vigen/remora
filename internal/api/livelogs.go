@@ -88,7 +88,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 			} else {
 				rootAlias = roots[*l.ParentRequestID]
 			}
-			e := s.toEntry(ctx, l, rootAlias, nil)
+			e := s.toEntryWithKeys(ctx, l, rootAlias, nil, s.providerKeyNames(ctx), false)
 			if !f.match(e) {
 				continue
 			}
