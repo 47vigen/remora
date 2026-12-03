@@ -52,7 +52,7 @@ test("in edit mode key hints are shown and a blank key keeps its value", () => {
         ...emptyDraft("openai-compatible"),
         name: "local",
         baseUrl: "http://h",
-        keys: [{ name: "main", value: "" }],
+        keys: [{ name: "main", value: "", priority: null }],
       }}
     />,
   );
@@ -118,4 +118,44 @@ test("surplus hides base URL and offers minimum discount and zero data retention
   await userEvent.clear(discount);
   await userEvent.tab();
   expect(latest?.minDiscount).toBeNull();
+});
+
+test("strategy select describes Busy once, warns when priorities do not apply, and edits key priority", async () => {
+  let latest: ProviderDraft | undefined;
+  function StrategyHarness() {
+    const [draft, setDraft] = useState(emptyDraft("builtin"));
+    return (
+      <ProviderForm
+        draft={draft}
+        errors={{}}
+        isEdit={false}
+        keyHints={[]}
+        isPending={false}
+        onChange={(next) => {
+          latest = next;
+          setDraft(next);
+        }}
+        onSubmit={() => {}}
+        onCancel={() => {}}
+      />
+    );
+  }
+  render(<StrategyHarness />);
+
+  expect(screen.getByText(/"Busy" means requests started in the last minute/)).toBeInTheDocument();
+  expect(screen.getByText(/priorities do not apply/i)).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: /Strategy/ }));
+  await userEvent.click(await screen.findByRole("option", { name: /Priority/ }));
+  expect(latest?.keyStrategy).toBe("priority");
+  expect(screen.queryByText(/priorities do not apply/i)).toBeNull();
+
+  const prio = screen.getByRole("textbox", { name: "Key 1 priority" });
+  await userEvent.type(prio, "5");
+  await userEvent.tab();
+  expect(latest?.keys[0]?.priority).toBe(5);
+
+  await userEvent.clear(prio);
+  await userEvent.tab();
+  expect(latest?.keys[0]?.priority).toBeNull();
 });

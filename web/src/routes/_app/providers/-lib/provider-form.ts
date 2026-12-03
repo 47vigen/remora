@@ -1,6 +1,21 @@
-import type { Provider, ProviderWritable } from "../../../../client/types.gen";
+import type { Provider, ProviderWritable, RoutingStrategy } from "../../../../client/types.gen";
 import { isKeyRequiredByProvider } from "../../../../lib/provider-meta";
 import { KnownProvidersNames, type ProviderName } from "../../../../lib/providers";
+
+/** The routing strategies for an API-key provider's keys, in the order the editor offers them. */
+export const KEY_STRATEGIES: { id: RoutingStrategy; label: string; description: string }[] = [
+  { id: "priority", label: "Priority", description: "Highest priority first; equal priorities take turns." },
+  { id: "fill-first", label: "Fill first", description: "One key at a time: highest priority, then by name." },
+  { id: "round-robin", label: "Round robin", description: "Keys take turns." },
+  { id: "random", label: "Random", description: "A random key (the default)." },
+  { id: "p2c", label: "Power of two", description: "Two random keys; the less busy one serves." },
+  { id: "least-used", label: "Least used", description: "The least busy key." },
+];
+
+/** Whether a key strategy reads the keys' priority numbers. */
+export function keyUsesPriority(st: RoutingStrategy): boolean {
+  return st === "priority" || st === "fill-first";
+}
 
 export const DISPLAY_GROUPS = ["api_key", "decisions", "speech", "subscription"] as const;
 export type DisplayGroup = (typeof DISPLAY_GROUPS)[number];
@@ -53,7 +68,8 @@ export type ProviderDraft = {
   allowPrivateNetwork: boolean;
   minDiscount: number | null;
   zdr: boolean;
-  keys: { name: string; value: string }[];
+  keyStrategy: RoutingStrategy;
+  keys: { name: string; value: string; priority: number | null }[];
 };
 
 export type DraftErrors = Partial<Record<keyof ProviderDraft, string>>;
@@ -80,7 +96,8 @@ export function emptyDraft(kind: Provider["kind"]): ProviderDraft {
     allowPrivateNetwork: false,
     minDiscount: null,
     zdr: false,
-    keys: [{ name: "default", value: "" }],
+    keyStrategy: "random",
+    keys: [{ name: "default", value: "", priority: null }],
   };
 }
 
@@ -94,7 +111,8 @@ export function fromProvider(p: Provider): ProviderDraft {
     allowPrivateNetwork: p.allow_private_network ?? false,
     minDiscount: p.min_discount ?? null,
     zdr: p.zdr ?? false,
-    keys: (p.keys ?? []).map((k) => ({ name: k.name, value: "" })),
+    keyStrategy: p.key_strategy ?? "random",
+    keys: (p.keys ?? []).map((k) => ({ name: k.name, value: "", priority: k.priority ?? null })),
   };
 }
 
@@ -142,12 +160,14 @@ export function validateProviderDraft(d: ProviderDraft, isEdit: boolean): DraftE
   else if (takesOneKey(d.kind) && d.keys.filter((k) => k.name.trim() !== "" || k.value.trim() !== "").length > 1)
     errors.keys = "Use one key.";
   else if (!isEdit && filled.length === 0 && keyRequired(d)) errors.keys = "Add at least one key.";
+  else if (d.keys.some((k) => k.priority !== null && (!Number.isInteger(k.priority) || k.priority < 0)))
+    errors.keys = "Use a whole number 0 or higher for priority, or leave it empty.";
 
   return errors;
 }
 
 function common(d: ProviderDraft): ProviderWritable {
-  const body: ProviderWritable = { name: d.name.trim(), kind: d.kind };
+  const body: ProviderWritable = { name: d.name.trim(), kind: d.kind, key_strategy: d.keyStrategy };
   if (d.kind === "builtin") body.type = d.type;
   if (hasBaseUrl(d.kind)) {
     body.base_url = d.baseUrl.trim();
@@ -166,7 +186,7 @@ export function toCreateBody(d: ProviderDraft): ProviderWritable {
     ...common(d),
     keys: d.keys
       .filter((k) => k.name.trim() !== "" && k.value.trim() !== "")
-      .map((k) => ({ name: k.name.trim(), value: k.value.trim() })),
+      .map((k) => ({ name: k.name.trim(), value: k.value.trim(), priority: k.priority })),
   };
 }
 
@@ -176,6 +196,10 @@ export function toUpdateBody(d: ProviderDraft): ProviderWritable {
     ...common(d),
     keys: d.keys
       .filter((k) => k.name.trim() !== "")
-      .map((k) => (k.value.trim() === "" ? { name: k.name.trim() } : { name: k.name.trim(), value: k.value.trim() })),
+      .map((k) =>
+        k.value.trim() === ""
+          ? { name: k.name.trim(), priority: k.priority }
+          : { name: k.name.trim(), value: k.value.trim(), priority: k.priority },
+      ),
   };
 }

@@ -7,6 +7,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import {
   deleteAccountMutation,
   deleteProviderMutation,
+  enableProviderKeyMutation,
   getProviderMarketOptions,
   getProviderOptions,
   listAccountStrategiesOptions,
@@ -31,12 +32,13 @@ import { useNow } from "../../../lib/use-now";
 import { AccountLoginDialog } from "./-components/AccountLoginDialog";
 import { AccountsTable } from "./-components/AccountsTable";
 import { ProviderEditorDrawer } from "./-components/ProviderEditorDrawer";
+import { ProviderKeysTable } from "./-components/ProviderKeysTable";
 import { ProviderMark } from "./-components/ProviderMark";
 import { ProviderTraffic } from "./-components/ProviderTraffic";
 import { SpecSheet } from "./-components/SpecSheet";
 import { useAccountLogin } from "./-hooks/useAccountLogin";
 import { ACCOUNT_STRATEGIES, usesPriority } from "./-lib/accounts";
-import { displayGroup, GROUP_LABELS, KIND_LABELS } from "./-lib/provider-form";
+import { displayGroup, GROUP_LABELS, KEY_STRATEGIES, keyUsesPriority, KIND_LABELS } from "./-lib/provider-form";
 
 type DetailSearch = ListSearch & { login?: "1"; edit?: "1" };
 
@@ -353,6 +355,14 @@ function ApiKeyProvider({ providerId }: { providerId: string }) {
     onError: (e) => toast.danger(errorMessage(e)),
     onSettled: () => invalidateOps(qc, "listProviders", "getProvider"),
   });
+  const enableKey = useMutation({
+    ...enableProviderKeyMutation(),
+    onSuccess: async (_data, vars) => {
+      toast.success(`Re-enabled ${vars.path.key}`);
+      await invalidateOps(qc, "listProviders", "getProvider");
+    },
+    onError: (e) => toast.danger(errorMessage(e)),
+  });
   const remove = useMutation({
     ...deleteProviderMutation(),
     onSuccess: async () => {
@@ -388,6 +398,8 @@ function ApiKeyProvider({ providerId }: { providerId: string }) {
 
   const p = provider.data;
   const keys = p.keys ?? [];
+  const strategyId = p.key_strategy ?? "random";
+  const strategyLabel = KEY_STRATEGIES.find((s) => s.id === strategyId)?.label ?? strategyId;
   const lastTest = test.data
     ? test.data.ok
       ? `Reachable · ${test.data.latency_ms} ms`
@@ -468,6 +480,7 @@ function ApiKeyProvider({ providerId }: { providerId: string }) {
         <SpecSheet.Item label="Keys" mono>
           {p.key_count}
         </SpecSheet.Item>
+        <SpecSheet.Item label="Key strategy">{strategyLabel}</SpecSheet.Item>
         <SpecSheet.Item label="Last test" mono>
           {lastTest}
         </SpecSheet.Item>
@@ -491,17 +504,13 @@ function ApiKeyProvider({ providerId }: { providerId: string }) {
         {keys.length === 0 ? (
           <p className="text-muted text-sm">No key is stored. Add one to authenticate requests to this provider.</p>
         ) : (
-          <ul className="divide-separator flex flex-col divide-y">
-            {keys.map((k) => (
-              <li key={k.name} className="flex items-center justify-between gap-3 py-2">
-                <span className="truncate font-mono text-[13px]">{k.name}</span>
-                <span className="text-muted font-mono text-xs tracking-widest">
-                  <span aria-hidden="true">••••••••</span>
-                  <span className="sr-only">Value hidden</span>
-                </span>
-              </li>
-            ))}
-          </ul>
+          <ProviderKeysTable
+            items={keys}
+            now={now}
+            priorityApplies={keyUsesPriority(strategyId)}
+            enablingKey={enableKey.isPending ? enableKey.variables?.path.key : undefined}
+            onEnable={(key) => enableKey.mutate({ path: { name: p.name, key } })}
+          />
         )}
       </section>
 
