@@ -10,10 +10,12 @@ import {
   Input,
   InputGroup,
   Label,
+  ListBox,
   NumberField,
   Radio,
   RadioGroup,
   SearchField,
+  Select,
   Switch,
   TextField,
 } from "@heroui/react";
@@ -22,6 +24,8 @@ import { type ReactNode, useState } from "react";
 import {
   type DraftErrors,
   hasBaseUrl,
+  KEY_STRATEGIES,
+  keyUsesPriority,
   KIND_LABELS,
   PROVIDER_KINDS,
   type ProviderDraft,
@@ -32,6 +36,7 @@ import type { Provider } from "../../../../client/types.gen";
 import { ProviderIcon } from "../../../../components/provider-icon/ProviderIcon";
 import { ModelPlaceholders } from "../../../../lib/provider-meta";
 import { getProviderLabel, KnownProvidersNames, ProviderLabels } from "../../../../lib/providers";
+import { StrategyIcon, StrategyValue } from "../../../../lib/routing";
 
 const TYPES = [...KnownProvidersNames].sort((a, b) => ProviderLabels[a].localeCompare(ProviderLabels[b]));
 
@@ -132,6 +137,8 @@ export function ProviderForm({
   const hint = draft.kind === "builtin" ? modelHint(draft.type) : undefined;
   const q = typeFilter.trim().toLowerCase();
   const types = TYPES.filter((t) => q === "" || t.includes(q) || ProviderLabels[t].toLowerCase().includes(q));
+  const selectedStrategy = KEY_STRATEGIES.find((s) => s.id === draft.keyStrategy);
+  const priorityApplies = keyUsesPriority(draft.keyStrategy);
 
   return (
     <Form
@@ -296,6 +303,39 @@ export function ProviderForm({
       </Block>
 
       <Block legend={takesOneKey(draft.kind) ? "Key" : "Keys"}>
+        <Select
+          value={draft.keyStrategy}
+          onChange={(v) => {
+            const keyStrategy = KEY_STRATEGIES.find((s) => s.id === v)?.id;
+            if (keyStrategy) set({ keyStrategy });
+          }}
+        >
+          <Label>Strategy</Label>
+          <Select.Trigger>
+            <Select.Value>
+              {({ selectedText }) => <StrategyValue id={draft.keyStrategy} text={selectedText ?? ""} />}
+            </Select.Value>
+            <Select.Indicator />
+          </Select.Trigger>
+          <Description>
+            {selectedStrategy?.description} {'"Busy" means requests started in the last minute.'}
+          </Description>
+          <Select.Popover placement="bottom start">
+            <ListBox aria-label="Strategy">
+              {KEY_STRATEGIES.map((s) => (
+                <ListBox.Item key={s.id} id={s.id} textValue={s.label}>
+                  <StrategyIcon id={s.id} />
+                  <div className="flex min-w-0 flex-1 flex-col">
+                    <Label>{s.label}</Label>
+                    <Description>{s.description}</Description>
+                  </div>
+                  <ListBox.ItemIndicator />
+                </ListBox.Item>
+              ))}
+            </ListBox>
+          </Select.Popover>
+        </Select>
+        {!priorityApplies ? <p className="text-muted text-xs">Key priorities do not apply.</p> : null}
         {isEdit && keyHints.length > 0 ? (
           <p className="text-muted text-sm">
             Stored keys: <span className="text-foreground font-mono text-[13px]">{keyHints.join(", ")}</span>
@@ -314,6 +354,18 @@ export function ProviderForm({
                 placeholder={isEdit ? "Leave blank to keep" : "Secret value"}
                 onChange={(value) => setKey(i, { value })}
               />
+              <NumberField
+                value={k.priority ?? Number.NaN}
+                onChange={(v) => setKey(i, { priority: Number.isNaN(v) ? null : v })}
+                minValue={0}
+                step={1}
+                className={cn("w-20 shrink-0", !priorityApplies && "opacity-50")}
+              >
+                <Label className="sr-only">{`Key ${i + 1} priority`}</Label>
+                <NumberField.Group>
+                  <NumberField.Input className="font-mono" placeholder="Priority" />
+                </NumberField.Group>
+              </NumberField>
               {draft.keys.length > 1 ? (
                 <Button
                   isIconOnly
@@ -338,7 +390,7 @@ export function ProviderForm({
             variant="secondary"
             size="sm"
             className="self-start"
-            onPress={() => set({ keys: [...draft.keys, { name: "", value: "" }] })}
+            onPress={() => set({ keys: [...draft.keys, { name: "", value: "", priority: null }] })}
           >
             <Plus aria-hidden="true" />
             Add key

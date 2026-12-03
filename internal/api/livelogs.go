@@ -70,6 +70,8 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	roots := map[string]string{} // request id → its alias, for its fallback attempts
+	keyNames := s.providerKeyNames(ctx)
+	keyNamesAt := time.Now()
 	for {
 		select {
 		case <-ctx.Done():
@@ -88,7 +90,11 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 			} else {
 				rootAlias = roots[*l.ParentRequestID]
 			}
-			e := s.toEntry(ctx, l, rootAlias, nil)
+			if l.SelectedKeyID != "" && keyNames[l.SelectedKeyID] == "" && time.Since(keyNamesAt) >= 5*time.Second {
+				keyNames = s.providerKeyNames(ctx)
+				keyNamesAt = time.Now()
+			}
+			e := s.toEntryWithKeys(ctx, l, rootAlias, nil, keyNames, false)
 			if !f.match(e) {
 				continue
 			}

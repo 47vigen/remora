@@ -163,3 +163,75 @@ test("surplus detail page shows balance, floor, market read time and last market
   expect(screen.getByText("On")).toBeInTheDocument();
   expect(await screen.findByText("market upstream 503")).toBeInTheDocument();
 });
+
+test("saving an API-key provider with least-used sends key_strategy in PUT /api/providers/<name>", async () => {
+  let stored = {
+    ...local,
+    key_strategy: "random",
+    keys: [{ name: "main", state: "active", served_24h: 0, failures_24h: 0 }],
+  };
+  const { requests } = renderRoute("/providers/local", async (req, url) => {
+    if (url.pathname === "/api/providers/local" && req.method === "GET") return Response.json(stored);
+    if (url.pathname === "/api/providers/local" && req.method === "PUT") {
+      stored = { ...stored, ...(await req.json()) };
+      return Response.json(stored);
+    }
+  });
+  await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  expect(await screen.findByRole("heading", { name: "Edit local" })).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: /Strategy/ }));
+  await userEvent.click(await screen.findByRole("option", { name: /Least used/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+  await waitFor(() => expect(requests.some((r) => r.method === "PUT")).toBe(true));
+  const put = requests.find((r) => r.method === "PUT")!;
+  expect(new URL(put.url).pathname).toBe("/api/providers/local");
+  expect(await put.json()).toMatchObject({ key_strategy: "least-used" });
+});
+
+test("the detail page shows key strategy in the spec sheet and re-enables a disabled key", async () => {
+  let twoState = "disabled";
+  const { requests } = renderRoute("/providers/local", (req, url) => {
+    if (url.pathname === "/api/providers/local/keys/two/enable" && req.method === "POST") {
+      twoState = "active";
+      return Response.json({
+        ...local,
+        key_strategy: "priority",
+        key_count: 2,
+        keys: [
+          { name: "one", state: "active", priority: 1, served_24h: 4, failures_24h: 0 },
+          { name: "two", state: twoState, priority: 5, served_24h: 0, failures_24h: 1 },
+        ],
+      });
+    }
+    if (url.pathname === "/api/providers/local" && req.method === "GET") {
+      return Response.json({
+        ...local,
+        key_strategy: "priority",
+        key_count: 2,
+        keys: [
+          { name: "one", state: "active", priority: 1, served_24h: 4, failures_24h: 0 },
+          {
+            name: "two",
+            state: twoState,
+            disabled_reason: twoState === "disabled" ? "401 credential rejected" : undefined,
+            priority: 5,
+            served_24h: 0,
+            failures_24h: 1,
+          },
+        ],
+      });
+    }
+  });
+  expect(await screen.findByText("Key strategy")).toBeInTheDocument();
+  expect(screen.getByText("Key strategy").closest("div")).toHaveTextContent("Priority");
+  const row = screen.getByRole("row", { name: "two" });
+  await userEvent.click(within(row).getByRole("button", { name: "Re-enable" }));
+  await waitFor(() =>
+    expect(
+      requests.some((r) => r.method === "POST" && new URL(r.url).pathname === "/api/providers/local/keys/two/enable"),
+    ).toBe(true),
+  );
+  expect(await within(screen.getByRole("row", { name: "two" })).findByText("Active")).toBeInTheDocument();
+});

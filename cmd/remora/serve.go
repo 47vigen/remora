@@ -184,6 +184,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 		Threshold: cfg.Cooling.Count429, Window: cfg.Cooling.Window429, Default: cfg.Cooling.Default,
 		SubscriptionDefault: cfg.Cooling.SubscriptionDefault,
 		ProviderWide:        surplusSet.has,
+		Keys:                st,
 	}, rec.Sync, nil, logger)
 	if err := cooler.Restore(ctx, st); err != nil {
 		return err
@@ -195,6 +196,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 		available, skipped := accts.Available(chain)
 		return cooler.Filter(available), skipped
 	}
+	rec.KeyLive = cooler.KeyLive
 	// Every committed pass hands the spreading aliases' live chains to the proxy, so it never names a member
 	// without a rule.
 	costSince, err := ensureCostSince(ctx, st, time.Now)
@@ -293,15 +295,16 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	var loops sync.WaitGroup
 	loops.Go(func() { rec.Run(rctx) })
 	loops.Go(func() { priceWorker.Run(rctx) })
-	// Cooling, stats and log viewers each follow the content-free log with their own tail. Cooling reads only the rows
-	// it acts on: a tail of every row pages through all recent traffic each poll, and cooling must not wait behind it.
+	// Cooling, stats and log viewers each follow the content-free log with their own tail. Cooling reads error rows on
+	// its own tail so member and 429 cooling never waits behind all traffic, and also reads rotated non-error rows from
+	// statsTail so a key that failed before another key served the request is still seen.
 	coolTail := bifrost.NewTail(fd, cfg.Cooling.Poll, []string{"error", "processing"}, logger)
 	statsTail := bifrost.NewTail(fd, cfg.Cooling.Poll, nil, logger)
 	liveTail := bifrost.NewTail(fd, cfg.Cooling.Poll, nil, logger).Live()
 	if rollup != nil {
 		loops.Go(stats.StartFeed(rctx, rollup, fd, statsTail, cfg.StatsBackfillPace, supervise.RawLogRetentionDays, costSink{pricer: pricer, store: st}, logger))
 	}
-	loops.Go(func() { runCooling(rctx, cooler, coolTail, fd, logger) })
+	loops.Go(func() { runCooling(rctx, cooler, coolTail, statsTail, fd, logger) })
 	loops.Go(func() { coolTail.Run(rctx) })
 	loops.Go(func() { statsTail.Run(rctx) })
 	loops.Go(func() { liveTail.Run(rctx) })
@@ -347,30 +350,37 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	api.RegisterHealthz(mux, sup, accts)
 	authSvc := auth.NewService(st, nil)
 	defer authSvc.StartTokenTouches(stopCtx, logger)()
-	var statsSrc api.StatsSource // a nil *stats.Store would make a non-nil interface
+	var (
+		statsSrc api.StatsSource // a nil *stats.Store would make a non-nil interface
+		keyUsage func(context.Context, time.Time) (map[string]stats.KeyUse, error)
+	)
 	if rollup != nil {
 		statsSrc = rollup
+		keyUsage = rollup.KeyUsage
 	}
 	mgmt := api.New(api.Deps{
-		Providers:  api.NewProviders(st, rec, fd, soniox.NewClient(cfg.SonioxBaseURL, &http.Client{})),
-		Accounts:   api.NewAccounts(accts),
-		Aliases:    api.NewAliases(st, rec, cooler.Snapshot),
-		Keys:       api.NewKeys(st, rec),
-		Batch:      rec.Batch,
-		System:     api.NewSystem(sup),
-		Names:      api.NewNames(st),
-		Logs:       fd,
-		Stats:      statsSrc,
-		Costs:      api.NewCosts(st),
-		Pricer:     pricer,
-		Quota:      api.NewQuota(accts, qs),
-		Surplus:    surplusWorker,
-		CostRanker: ranker,
-		Available:  accts.Available,
-		Tail:       liveTail,
-		Audit:      st,
-		Auth:       authSvc,
-		Log:        logger,
+		Providers:   api.NewProviders(st, rec, fd, soniox.NewClient(cfg.SonioxBaseURL, &http.Client{}), cooler.EndKeyCooling),
+		Accounts:    api.NewAccounts(accts),
+		Aliases:     api.NewAliases(st, rec, cooler.Snapshot),
+		Keys:        api.NewKeys(st, rec),
+		Batch:       rec.Batch,
+		System:      api.NewSystem(sup),
+		Names:       api.NewNames(st),
+		Logs:        fd,
+		Stats:       statsSrc,
+		KeyUsage:    keyUsage,
+		KeyCooling:  cooler.KeySnapshot,
+		KeyFailures: cooler.KeyFailures,
+		Costs:       api.NewCosts(st),
+		Pricer:      pricer,
+		Quota:       api.NewQuota(accts, qs),
+		Surplus:     surplusWorker,
+		CostRanker:  ranker,
+		Available:   accts.Available,
+		Tail:        liveTail,
+		Audit:       st,
+		Auth:        authSvc,
+		Log:         logger,
 	})
 	mgmtH := mgmt.Handler()
 	mux.Handle("/api/", mgmtH)
@@ -564,13 +574,52 @@ const (
 	coolingFeedBacklog = 64 * 1024
 )
 
-// runCooling feeds the front door's log rows to the cooler until ctx ends, subscribing again when the tail drops a
-// subscription that fell behind.
-func runCooling(ctx context.Context, cooler *cooling.Cooler, tail *bifrost.Tail, fd *bifrost.Client, logger *slog.Logger) {
+// runCooling feeds the front door's log rows to the cooler until ctx ends, subscribing again when a tail drops a
+// subscription that fell behind. Error rows come from errTail for low latency; rotated non-error rows come from
+// allTail so failed keys on rotated successes are still observed.
+func runCooling(ctx context.Context, cooler *cooling.Cooler, errTail, allTail *bifrost.Tail, fd *bifrost.Client, logger *slog.Logger) {
 	for {
-		rows, cancel := tail.Subscribe(ctx, coolingFeedBuffer, coolingFeedBacklog)
+		errRows, cancelErr := errTail.Subscribe(ctx, coolingFeedBuffer, coolingFeedBacklog)
+		allRows, cancelAll := allTail.Subscribe(ctx, coolingFeedBuffer, coolingFeedBacklog)
+		rows := make(chan bifrost.Log, coolingFeedBuffer)
+		fctx, fcancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer close(rows)
+			for {
+				var row bifrost.Log
+				var ok bool
+				select {
+				case <-fctx.Done():
+					return
+				case row, ok = <-errRows:
+					if !ok {
+						return
+					}
+					if row.Status != "error" {
+						continue
+					}
+				case row, ok = <-allRows:
+					if !ok {
+						return
+					}
+					if row.Status == "error" || row.NumberOfRetries <= 0 {
+						continue
+					}
+				}
+				select {
+				case rows <- row:
+				case <-fctx.Done():
+					return
+				}
+			}
+		}()
 		err := cooler.Run(ctx, rows, fd.GetLog, 0)
-		cancel()
+		fcancel()
+		cancelErr()
+		cancelAll()
+		<-done
 		if ctx.Err() != nil {
 			return
 		}
@@ -718,7 +767,7 @@ func surplusAccounts(ctx context.Context, st *store.Store) ([]surplus.Account, e
 		}
 		firstKey := make(map[string]store.ProviderKey)
 		for _, k := range keys {
-			if !k.Enabled {
+			if !k.Enabled || k.DisabledReason != "" {
 				continue
 			}
 			if _, exists := firstKey[k.Provider]; !exists {

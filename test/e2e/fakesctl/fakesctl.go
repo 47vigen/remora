@@ -8,21 +8,44 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/47vigen/remora/test/fakes/control"
 )
 
-// Script sets the script of one (upstream, route) through
-// PUT /_control/upstreams/{upstream}/routes/{route}. base is the fakes' root
-// URL, such as http://127.0.0.1:9090.
-func Script(t testing.TB, base, upstream, route string, s control.Script) {
+type scriptConfig struct {
+	key string
+}
+
+// ScriptOption configures a Script call.
+type ScriptOption func(*scriptConfig)
+
+// Key restricts a scripted reply to requests bearing Authorization: Bearer <token>.
+func Key(bearer string) ScriptOption {
+	return func(c *scriptConfig) { c.key = bearer }
+}
+
+// Script sets the script of one (upstream, route) — or (upstream, route, key)
+// when Key is passed — through PUT /_control/upstreams/{upstream}/routes/{route}.
+// base is the fakes' root URL, such as http://127.0.0.1:9090.
+func Script(t testing.TB, base, upstream, route string, s control.Script, opts ...ScriptOption) {
 	t.Helper()
+	var cfg scriptConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
 	b, err := json.Marshal(s)
 	if err != nil {
 		t.Fatalf("fakesctl: marshal script: %v", err)
 	}
-	call(t, http.MethodPut, base+"/_control/upstreams/"+upstream+"/routes/"+route, b, http.StatusNoContent)
+	u := base + "/_control/upstreams/" + upstream + "/routes/" + route
+	if cfg.key != "" {
+		u += "?key=" + url.QueryEscape(cfg.key)
+	}
+	call(t, http.MethodPut, u, b, http.StatusNoContent)
 }
 
 // Requests returns GET /_control/upstreams/{upstream}/requests: every request

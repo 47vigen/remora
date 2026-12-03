@@ -64,6 +64,15 @@ func (f *fakeProviders) Create(_ context.Context, p Provider) (Provider, error) 
 	if f.m == nil {
 		f.m = map[string]Provider{}
 	}
+	if p.KeyStrategy == "" {
+		p.KeyStrategy = alias.StrategyRandom
+	}
+	for i := range p.Keys {
+		if p.Keys[i].ID == "" {
+			p.Keys[i].ID = p.Name + ":" + p.Keys[i].Name
+		}
+		p.Keys[i].Enabled = true
+	}
 	f.m[p.Name] = p
 	return p, nil
 }
@@ -75,11 +84,52 @@ func (f *fakeProviders) Update(_ context.Context, p Provider) (Provider, error) 
 	if !ok {
 		return Provider{}, fmt.Errorf("%w: provider %s", store.ErrNotFound, p.Name)
 	}
+	if p.KeyStrategy == "" {
+		p.KeyStrategy = alias.StrategyRandom
+	}
 	if len(p.Keys) == 0 {
 		p.Keys = old.Keys
+	} else {
+		byName := map[string]ProviderKey{}
+		for _, k := range old.Keys {
+			byName[k.Name] = k
+		}
+		for i := range p.Keys {
+			prev, had := byName[p.Keys[i].Name]
+			if had {
+				p.Keys[i].ID = prev.ID
+				if p.Keys[i].Value == "" || p.Keys[i].Value == prev.Value {
+					p.Keys[i].DisabledReason = prev.DisabledReason
+				}
+				if p.Keys[i].Value == "" {
+					p.Keys[i].Value = prev.Value
+				}
+			}
+			if p.Keys[i].ID == "" {
+				p.Keys[i].ID = p.Name + ":" + p.Keys[i].Name
+			}
+			p.Keys[i].Enabled = true
+		}
 	}
 	f.m[p.Name] = p
 	return p, nil
+}
+
+func (f *fakeProviders) EnableKey(_ context.Context, provider, keyName string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.m[provider]
+	if !ok {
+		return fmt.Errorf("%w: provider %s", store.ErrNotFound, provider)
+	}
+	for i := range p.Keys {
+		if p.Keys[i].Name == keyName {
+			p.Keys[i].DisabledReason = ""
+			f.m[provider] = p
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: key %s", store.ErrNotFound, keyName)
 }
 
 func (f *fakeProviders) Delete(_ context.Context, name string) error {
@@ -624,7 +674,7 @@ func (f *fakeLogs) SearchLogs(_ context.Context, fl bifrost.LogFilter) (bifrost.
 			fl.Start != nil && l.Timestamp.Before(*fl.Start) || fl.End != nil && l.Timestamp.After(*fl.End) {
 			continue
 		}
-		l.ErrorDetails, l.InputHistory, l.OutputMessage, l.Params = nil, nil, nil, nil
+		l.ErrorDetails, l.AttemptTrail, l.InputHistory, l.OutputMessage, l.Params = nil, nil, nil, nil, nil
 		out = append(out, l)
 	}
 	desc := fl.Order != "asc"

@@ -104,6 +104,8 @@ func auditChanges(request, response any) map[string]any {
 		auditProvider(d, r.Body)
 	case gen.UpdateProviderRequestObject:
 		auditProvider(d, r.Body)
+	case gen.EnableProviderKeyRequestObject:
+		d["provider"], d["key"] = r.Name, r.Key
 	case gen.DeleteProviderRequestObject:
 		d["name"] = r.Name
 	case gen.CreateAliasRequestObject:

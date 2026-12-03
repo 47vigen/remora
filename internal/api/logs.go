@@ -74,11 +74,12 @@ func (s *Server) ListLogs(ctx context.Context, req gen.ListLogsRequestObject) (g
 	if err != nil {
 		return nil, err
 	}
+	keyNames := s.providerKeyNames(ctx)
 	items := make([]gen.LogEntry, len(page.Logs))
 	var g errgroup.Group
 	g.SetLimit(statusLookups)
 	for i, l := range page.Logs {
-		items[i] = s.toEntry(ctx, l, aliases[deref(l.ParentRequestID)], costs)
+		items[i] = s.toEntryWithKeys(ctx, l, aliases[deref(l.ParentRequestID)], costs, keyNames, false)
 		g.Go(func() error { s.fillStatusCode(ctx, l, &items[i]); return nil })
 	}
 	_ = g.Wait()
@@ -137,19 +138,20 @@ func (s *Server) GetLog(ctx context.Context, req gen.GetLogRequestObject) (gen.G
 	if err != nil {
 		return nil, err
 	}
-	e := s.toEntry(ctx, l, rootAlias, costs)
+	keyNames := s.providerKeyNames(ctx)
+	e := s.toEntryWithKeys(ctx, l, rootAlias, costs, keyNames, true)
 	d := gen.GetLog200JSONResponse{
 		Id: e.Id, ParentId: e.ParentId, Attempt: e.Attempt, Time: e.Time, Key: e.Key, KeyName: e.KeyName, Alias: e.Alias,
-		Provider: e.Provider, Model: e.Model, Status: gen.LogDetailStatus(e.Status), StatusCode: e.StatusCode, LatencyMs: e.LatencyMs,
+		Provider: e.Provider, ProviderKey: e.ProviderKey, Model: e.Model, Status: gen.LogDetailStatus(e.Status), StatusCode: e.StatusCode, LatencyMs: e.LatencyMs,
 		Tokens: e.Tokens, CostUsd: e.CostUsd, ActualCostUsd: e.ActualCostUsd, EquivalentCostUsd: e.EquivalentCostUsd,
 		SavingUsd: e.SavingUsd, ActualState: e.ActualState, EquivalentState: e.EquivalentState,
-		Stream: e.Stream, Error: e.Error,
+		Stream: e.Stream, Error: e.Error, Attempts: e.Attempts,
 		Request:      bodies(map[string]json.RawMessage{"messages": l.InputHistory, "params": l.Params}),
 		Response:     bodies(map[string]json.RawMessage{"message": l.OutputMessage}),
 		FallbackPath: make([]gen.LogEntry, 0, len(path)),
 	}
 	for _, a := range path {
-		d.FallbackPath = append(d.FallbackPath, s.toEntry(ctx, a, rootAlias, costs))
+		d.FallbackPath = append(d.FallbackPath, s.toEntryWithKeys(ctx, a, rootAlias, costs, keyNames, true))
 	}
 	return d, nil
 }

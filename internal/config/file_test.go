@@ -274,3 +274,39 @@ func TestValidateAccountStrategiesRefusesCost(t *testing.T) {
 		t.Error("Parse accepted cost for account_strategies")
 	}
 }
+
+func TestValidateKeyRouting(t *testing.T) {
+	for _, st := range []string{"priority", "fill-first", "round-robin", "random", "p2c", "least-used"} {
+		doc := "providers:\n  - {name: p, kind: openai-compatible, base_url: http://u, key_strategy: " + st + ", keys: [{name: a, value: env:A, priority: 0}]}\n"
+		if _, err := Parse([]byte(doc)); err != nil {
+			t.Errorf("Parse(%s): %v", st, err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name, doc, want string
+	}{
+		{
+			"bad key_strategy",
+			"providers:\n  - {name: p, kind: openai-compatible, base_url: http://u, key_strategy: bogus, keys: [{name: a, value: env:A}]}\n",
+			`providers[0].key_strategy: "bogus" is not one of priority, fill-first, round-robin, random, p2c, least-used`,
+		},
+		{
+			"cost key_strategy",
+			"providers:\n  - {name: p, kind: openai-compatible, base_url: http://u, key_strategy: cost, keys: [{name: a, value: env:A}]}\n",
+			`providers[0].key_strategy: "cost" is not one of priority, fill-first, round-robin, random, p2c, least-used`,
+		},
+		{
+			"negative priority",
+			"providers:\n  - {name: p, kind: openai-compatible, base_url: http://u, keys: [{name: a, value: env:A, priority: -1}]}\n",
+			"providers[0].keys[0].priority",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse([]byte(tc.doc))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Parse = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

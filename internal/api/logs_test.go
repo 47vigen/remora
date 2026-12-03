@@ -352,3 +352,67 @@ func TestLogEntryJoinsRequestCost(t *testing.T) {
 		t.Errorf("detail stored = %+v", detail)
 	}
 }
+
+func TestLogEntryProviderKey(t *testing.T) {
+	env := newTestEnv(t)
+	env.providers.m = map[string]Provider{
+		"up": {
+			Name: "up", Kind: "openai-compatible", BaseURL: "http://upstream.test/v1",
+			Keys: []ProviderKey{{ID: "key-1", Name: "primary", Value: "s1", Enabled: true}},
+		},
+	}
+	ts := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	env.server.now = func() time.Time { return ts.Add(time.Minute) }
+	c401 := 401
+	env.logs.add(
+		bifrost.Log{
+			ID: "known", Timestamp: ts, Provider: "up", Model: "m1", Status: "success", SelectedKeyID: "key-1",
+			AttemptTrail: []bifrost.KeyAttempt{
+				{KeyID: "key-1", FailureClass: "credential", StatusCode: &c401},
+				{KeyID: "gone-id"},
+			},
+		},
+		bifrost.Log{ID: "unknown", Timestamp: ts.Add(-time.Second), Provider: "up", Model: "m1", Status: "success", SelectedKeyID: "gone-id"},
+		bifrost.Log{ID: "empty", Timestamp: ts.Add(-2 * time.Second), Provider: "up", Model: "m1", Status: "success"},
+	)
+
+	code, body := env.do(t, env.client, http.MethodGet, "/api/logs", "")
+	if code != http.StatusOK {
+		t.Fatalf("list = %d %s", code, body)
+	}
+	var list gen.LogList
+	decode(t, body, &list)
+	byID := map[string]gen.LogEntry{}
+	for _, item := range list.Items {
+		byID[item.Id] = item
+	}
+	if deref(byID["known"].ProviderKey) != "primary" || byID["known"].Attempts != nil {
+		t.Errorf("known list entry = %+v, want provider_key primary and nil attempts", byID["known"])
+	}
+	if deref(byID["unknown"].ProviderKey) != "gone-id" {
+		t.Errorf("unknown list entry = %+v, want provider_key gone-id", byID["unknown"])
+	}
+	if byID["empty"].ProviderKey != nil {
+		t.Errorf("empty list entry = %+v, want nil provider_key", byID["empty"])
+	}
+
+	code, body = env.do(t, env.client, http.MethodGet, "/api/logs/known", "")
+	if code != http.StatusOK {
+		t.Fatalf("detail = %d %s", code, body)
+	}
+	var detail gen.LogDetail
+	decode(t, body, &detail)
+	if deref(detail.ProviderKey) != "primary" {
+		t.Errorf("detail provider_key = %q, want primary", deref(detail.ProviderKey))
+	}
+	if detail.Attempts == nil || len(*detail.Attempts) != 2 {
+		t.Fatalf("detail attempts = %+v, want 2 attempts", detail.Attempts)
+	}
+	a0, a1 := (*detail.Attempts)[0], (*detail.Attempts)[1]
+	if a0.ProviderKey != "primary" || deref(a0.StatusCode) != 401 || deref(a0.Failure) != "credential" {
+		t.Errorf("attempt[0] = %+v", a0)
+	}
+	if a1.ProviderKey != "gone-id" || a1.StatusCode != nil || a1.Failure != nil {
+		t.Errorf("attempt[1] = %+v", a1)
+	}
+}

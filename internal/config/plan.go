@@ -154,9 +154,11 @@ func (s *Service) providerSteps(ctx context.Context, want File, sec Secrets, pru
 			v := *wp.MinDiscount
 			minDiscount = &v
 		}
+		keyStrategy := cmp.Or(alias.Strategy(wp.KeyStrategy), alias.StrategyRandom)
 		p := Provider{
 			Name: wp.Name, Kind: wp.Kind, Type: wp.Type, BaseURL: wp.BaseURL,
 			AllowPrivateNetwork: wp.AllowPrivateNetwork, MinDiscount: minDiscount, ZDR: wp.ZDR,
+			KeyStrategy: keyStrategy,
 		}
 		cur, exists := stored[wp.Name]
 		if !exists {
@@ -165,7 +167,7 @@ func (s *Service) providerSteps(ctx context.Context, want File, sec Secrets, pru
 				if !ok {
 					return nil, unset(fmt.Sprintf("provider %q key %q", wp.Name, k.Name), env)
 				}
-				p.Keys = append(p.Keys, ProviderKey{Name: k.Name, Value: v})
+				p.Keys = append(p.Keys, ProviderKey{Name: k.Name, Value: v, Priority: cloneInt(k.Priority)})
 			}
 			steps = append(steps, created("provider", wp.Name, func(ctx context.Context) (string, error) {
 				_, err := s.p.Create(ctx, p)
@@ -193,6 +195,9 @@ func (s *Service) providerSteps(ctx context.Context, want File, sec Secrets, pru
 		if cur.ZDR != p.ZDR {
 			fields = append(fields, "zdr")
 		}
+		if cmp.Or(cur.KeyStrategy, alias.StrategyRandom) != p.KeyStrategy {
+			fields = append(fields, "key_strategy")
+		}
 		keysChanged, err := providerKeys(&p, cur, wp, sec, prune)
 		if err != nil {
 			return nil, err
@@ -214,9 +219,9 @@ func (s *Service) providerSteps(ctx context.Context, want File, sec Secrets, pru
 // providerKeys sets p.Keys for an update of cur to wp, the port's way: an empty Value keeps the stored secret, a
 // key left out is deleted. Without prune, a stored key wp leaves out is kept. It reports whether the keys change.
 func providerKeys(p *Provider, cur Provider, wp FileProvider, sec Secrets, prune bool) (bool, error) {
-	stored := map[string]string{}
+	stored := map[string]ProviderKey{}
 	for _, k := range cur.Keys {
-		stored[k.Name] = k.Value
+		stored[k.Name] = k
 	}
 	if len(wp.Keys) == 0 && len(cur.Keys) > 0 && prune {
 		return false, fmt.Errorf("%w: provider %q: list at least one of its keys; a provider's keys cannot all be removed", ErrInvalid, wp.Name)
@@ -230,12 +235,13 @@ func providerKeys(p *Provider, cur Provider, wp FileProvider, sec Secrets, prune
 		switch {
 		case !had && !ok:
 			return false, unset(fmt.Sprintf("provider %q key %q", wp.Name, k.Name), env)
-		case !had || (ok && v != old):
+		case !had || (ok && v != old.Value) || !intPtrEqual(old.Priority, k.Priority):
 			changed = true
-		default:
+		}
+		if had && (!ok || v == old.Value) {
 			v = "" // keep the stored secret
 		}
-		p.Keys = append(p.Keys, ProviderKey{Name: k.Name, Value: v})
+		p.Keys = append(p.Keys, ProviderKey{Name: k.Name, Value: v, Priority: cloneInt(k.Priority)})
 	}
 	for _, k := range cur.Keys {
 		if listed[k.Name] {
@@ -244,7 +250,7 @@ func providerKeys(p *Provider, cur Provider, wp FileProvider, sec Secrets, prune
 		if prune {
 			changed = true
 		} else {
-			p.Keys = append(p.Keys, ProviderKey{Name: k.Name})
+			p.Keys = append(p.Keys, ProviderKey{Name: k.Name, Priority: cloneInt(k.Priority)})
 		}
 	}
 	return changed, nil
@@ -483,6 +489,20 @@ func intValue(p *int) int {
 		return 0
 	}
 	return *p
+}
+
+func cloneInt(v *int) *int {
+	if v == nil {
+		return nil
+	}
+	return new(*v)
+}
+
+func intPtrEqual(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func cloneFloat(v *float64) *float64 {

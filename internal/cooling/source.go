@@ -62,9 +62,9 @@ func RetryAfter(value string, now time.Time) time.Duration {
 	return 0
 }
 
-// Run follows the shared log feed until ctx is done or rows is closed. It ignores non-errors and fetches details only
-// for failures; a failed fetch is logged and the row skipped. Every tick (DefaultTick when tick ≤ 0) it puts back
-// members whose cooldown ended.
+// Run follows the shared log feed until ctx is done or rows is closed. It fetches details for error rows and for
+// rotated rows (NumberOfRetries > 0 when key routing is enabled); a failed fetch is logged and the row skipped. Every
+// tick (DefaultTick when tick ≤ 0) it puts back members and keys whose cooldown ended.
 //
 // Rows that started before Run did are skipped: the feed replays its recent past when it starts, and a failure from
 // before a restart already had its cooldown, so it must not start a new full one. Call Run before /v1 opens.
@@ -94,7 +94,11 @@ func (c *Cooler) Run(ctx context.Context, rows <-chan bifrost.Log, detail func(c
 
 // handle observes one row of the feed.
 func (c *Cooler) handle(ctx context.Context, row bifrost.Log, detail func(context.Context, string) (bifrost.Log, error), since time.Time) {
-	if row.Status != "error" || row.Timestamp.Before(since) {
+	if row.Timestamp.Before(since) {
+		return
+	}
+	wantDetail := row.Status == "error" || (c.cfg.Keys != nil && row.Status != "processing" && row.NumberOfRetries > 0)
+	if !wantDetail {
 		return
 	}
 	full, err := detail(ctx, row.ID)
@@ -119,6 +123,12 @@ func (c *Cooler) handle(ctx context.Context, row bifrost.Log, detail func(contex
 	}
 	if full.Status == "" {
 		full.Status = row.Status
+	}
+	if full.NumberOfRetries == 0 {
+		full.NumberOfRetries = row.NumberOfRetries
+	}
+	if c.observeAttempts(ctx, full) {
+		return
 	}
 	e, ok := EventFrom(full)
 	if !ok {

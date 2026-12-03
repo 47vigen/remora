@@ -1,8 +1,12 @@
 package store
 
 import (
+	"cmp"
 	"context"
+	"database/sql"
 	"fmt"
+
+	"github.com/47vigen/remora/internal/alias"
 )
 
 // ProviderKind is how remora drives a provider: "builtin" (a provider the front door ships, named by Type),
@@ -25,14 +29,17 @@ type Provider struct {
 	Type                string // builtin only: the front door's provider, e.g. "openrouter"
 	BaseURL             string
 	AllowPrivateNetwork bool
-	MinDiscount         *int // surplus only: 1..100; nil (or 0) means no floor
-	ZDR                 bool // surplus only: route via zero-data-retention endpoints
+	MinDiscount         *int           // surplus only: 1..100; nil (or 0) means no floor
+	ZDR                 bool           // surplus only: route via zero-data-retention endpoints
+	KeyStrategy         alias.Strategy // "" stored and read as random
 }
 
 // ProviderKey is one credential of a provider. Secret is in clear in memory only; at rest it is sealed.
 type ProviderKey struct {
 	ID, Provider, Name, Secret string
 	Enabled                    bool
+	Priority                   *int   // nil = unset
+	DisabledReason             string // "" = not disabled
 }
 
 func providerKeyAAD(id string) string { return "provider_key:" + id }
@@ -40,7 +47,7 @@ func providerKeyAAD(id string) string { return "provider_key:" + id }
 // Providers lists the providers by name.
 func (tx *Tx) Providers(ctx context.Context) ([]Provider, error) {
 	rows, err := tx.tx.QueryContext(ctx,
-		"SELECT name, kind, type, base_url, allow_private_network, min_discount, zdr FROM providers ORDER BY name")
+		"SELECT name, kind, type, base_url, allow_private_network, min_discount, zdr, key_strategy FROM providers ORDER BY name")
 	if err != nil {
 		return nil, fmt.Errorf("store: providers: %w", err)
 	}
@@ -48,8 +55,11 @@ func (tx *Tx) Providers(ctx context.Context) ([]Provider, error) {
 	var out []Provider
 	for rows.Next() {
 		var p Provider
-		if err := rows.Scan(&p.Name, &p.Kind, &p.Type, &p.BaseURL, &p.AllowPrivateNetwork, &p.MinDiscount, &p.ZDR); err != nil {
+		if err := rows.Scan(&p.Name, &p.Kind, &p.Type, &p.BaseURL, &p.AllowPrivateNetwork, &p.MinDiscount, &p.ZDR, &p.KeyStrategy); err != nil {
 			return nil, fmt.Errorf("store: providers: %w", err)
+		}
+		if p.KeyStrategy == "" {
+			p.KeyStrategy = alias.StrategyRandom
 		}
 		out = append(out, p)
 	}
@@ -66,8 +76,9 @@ func (tx *Tx) PutProvider(ctx context.Context, p Provider) error {
 		v := *p.MinDiscount
 		minDiscount = &v
 	}
+	keyStrategy := cmp.Or(p.KeyStrategy, alias.StrategyRandom)
 	_, err := tx.tx.ExecContext(ctx, `
-INSERT INTO providers (name, kind, type, base_url, allow_private_network, min_discount, zdr) VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO providers (name, kind, type, base_url, allow_private_network, min_discount, zdr, key_strategy) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (name) DO UPDATE SET
   kind = excluded.kind,
   type = excluded.type,
@@ -75,8 +86,9 @@ ON CONFLICT (name) DO UPDATE SET
   allow_private_network = excluded.allow_private_network,
   min_discount = excluded.min_discount,
   zdr = excluded.zdr,
+  key_strategy = excluded.key_strategy,
   updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
-		p.Name, string(p.Kind), p.Type, p.BaseURL, boolInt(p.AllowPrivateNetwork), minDiscount, boolInt(p.ZDR))
+		p.Name, string(p.Kind), p.Type, p.BaseURL, boolInt(p.AllowPrivateNetwork), minDiscount, boolInt(p.ZDR), string(keyStrategy))
 	if err != nil {
 		return fmt.Errorf("store: put provider %q: %w", p.Name, mapErr(err))
 	}
@@ -107,7 +119,7 @@ func (tx *Tx) ProviderKeys(ctx context.Context) ([]ProviderKey, error) {
 		return nil, ErrNoSealer
 	}
 	rows, err := tx.tx.QueryContext(ctx,
-		"SELECT id, provider, name, secret, enabled FROM provider_keys ORDER BY provider, name")
+		"SELECT id, provider, name, secret, enabled, priority, disabled_reason FROM provider_keys ORDER BY provider, name")
 	if err != nil {
 		return nil, fmt.Errorf("store: provider keys: %w", err)
 	}
@@ -117,10 +129,12 @@ func (tx *Tx) ProviderKeys(ctx context.Context) ([]ProviderKey, error) {
 		var (
 			k      ProviderKey
 			sealed []byte
+			reason sql.NullString
 		)
-		if err := rows.Scan(&k.ID, &k.Provider, &k.Name, &sealed, &k.Enabled); err != nil {
+		if err := rows.Scan(&k.ID, &k.Provider, &k.Name, &sealed, &k.Enabled, &k.Priority, &reason); err != nil {
 			return nil, fmt.Errorf("store: provider keys: %w", err)
 		}
+		k.DisabledReason = reason.String
 		if k.Secret, err = tx.sealer.Open(sealed, providerKeyAAD(k.ID)); err != nil {
 			return nil, err
 		}
@@ -144,18 +158,63 @@ func (tx *Tx) PutProviderKey(ctx context.Context, k ProviderKey) error {
 	if err != nil {
 		return err
 	}
+	var reason sql.NullString
+	if k.DisabledReason != "" {
+		reason = sql.NullString{String: k.DisabledReason, Valid: true}
+	}
 	_, err = tx.tx.ExecContext(ctx, `
-INSERT INTO provider_keys (id, provider, name, secret, enabled) VALUES (?, ?, ?, ?, ?)
+INSERT INTO provider_keys (id, provider, name, secret, enabled, priority, disabled_reason) VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET
   provider = excluded.provider,
   name = excluded.name,
   secret = excluded.secret,
-  enabled = excluded.enabled`,
-		k.ID, k.Provider, k.Name, sealed, boolInt(k.Enabled))
+  enabled = excluded.enabled,
+  priority = excluded.priority,
+  disabled_reason = excluded.disabled_reason`,
+		k.ID, k.Provider, k.Name, sealed, boolInt(k.Enabled), k.Priority, reason)
 	if err != nil {
 		return fmt.Errorf("store: put provider key %s/%s: %w", k.Provider, k.Name, mapErr(err))
 	}
 	return nil
+}
+
+// DisableProviderKey sets or clears a provider key's disabled_reason without rebuilding the snapshot.
+// An empty reason clears it. ErrNotFound when the key does not exist.
+func (s *Store) DisableProviderKey(ctx context.Context, id, reason string) error {
+	return s.write(ctx, func(tx *Tx) error {
+		var r sql.NullString
+		if reason != "" {
+			r = sql.NullString{String: reason, Valid: true}
+		}
+		res, err := tx.tx.ExecContext(ctx, "UPDATE provider_keys SET disabled_reason = ? WHERE id = ?", r, id)
+		if err != nil {
+			return fmt.Errorf("store: disable provider key %s: %w", id, err)
+		}
+		return mustAffect(res, "provider key "+id)
+	})
+}
+
+// LiveProviderKeys returns the IDs of enabled, non-disabled keys of provider, sorted by ID.
+func (s *Store) LiveProviderKeys(ctx context.Context, provider string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT id FROM provider_keys WHERE provider = ? AND enabled = 1 AND disabled_reason IS NULL ORDER BY id",
+		provider)
+	if err != nil {
+		return nil, fmt.Errorf("store: live provider keys %q: %w", provider, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("store: live provider keys %q: %w", provider, err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: live provider keys %q: %w", provider, err)
+	}
+	return out, nil
 }
 
 // DeleteProviderKey deletes a provider key. ErrNotFound when it does not exist.

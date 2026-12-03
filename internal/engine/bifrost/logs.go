@@ -86,6 +86,14 @@ func withQuery(path string, q url.Values) string {
 	return path
 }
 
+// KeyAttempt is one per-key attempt recorded on a log row's attempt_trail.
+type KeyAttempt struct {
+	KeyID        string `json:"key_id"`
+	FailureClass string `json:"failure_class,omitempty"` // credential, quota, rate_limit, …
+	StatusCode   *int   `json:"status_code,omitempty"`
+	RetryAfterMS int64  `json:"retry_after_ms,omitempty"`
+}
+
 // Log is one row of the front door's request log. Timestamp is when the request started; the row is written when it
 // completes.
 type Log struct {
@@ -97,16 +105,19 @@ type Log struct {
 	Status          string    `json:"status"` // "processing", "success", "error" or "cancelled"
 	// FallbackIndex is the attempt: 0 for the request itself, n for its nth fallback, whose ParentRequestID is the
 	// request's id.
-	FallbackIndex int         `json:"fallback_index"`
-	VirtualKeyID  *string     `json:"virtual_key_id"`
-	RoutingRuleID *string     `json:"routing_rule_id"`
-	SelectedKeyID string      `json:"selected_key_id"`
-	Latency       *float64    `json:"latency"` // milliseconds
-	Cost          *float64    `json:"cost"`    // dollars
-	Stream        bool        `json:"stream"`
-	TokenUsage    *TokenUsage `json:"token_usage"`
+	FallbackIndex   int         `json:"fallback_index"`
+	NumberOfRetries int         `json:"number_of_retries"` // list and detail
+	VirtualKeyID    *string     `json:"virtual_key_id"`
+	RoutingRuleID   *string     `json:"routing_rule_id"`
+	SelectedKeyID   string      `json:"selected_key_id"`
+	Latency         *float64    `json:"latency"` // milliseconds
+	Cost            *float64    `json:"cost"`    // dollars
+	Stream          bool        `json:"stream"`
+	TokenUsage      *TokenUsage `json:"token_usage"`
 	// ErrorDetails is filled by GetLog only: the list leaves it out.
 	ErrorDetails json.RawMessage `json:"error_details,omitempty"`
+	// AttemptTrail is filled by GetLog only: the list leaves it out.
+	AttemptTrail []KeyAttempt `json:"attempt_trail,omitempty"`
 	// The bodies, filled by GetLog only.
 	InputHistory  json.RawMessage `json:"input_history,omitempty"`
 	OutputMessage json.RawMessage `json:"output_message,omitempty"`

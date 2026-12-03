@@ -79,7 +79,7 @@ func TestPendingChangeHiddenFromConcurrentRead(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			st, rec, eng := adapterStore(t)
-			providers := NewProviders(st, rec, nil, nil)
+			providers := NewProviders(st, rec, nil, nil, nil)
 			if _, err := providers.Create(ctx, Provider{
 				Name: "up", Kind: "openai-compatible", BaseURL: "http://up.test/v1",
 				Keys: []ProviderKey{{Name: "main", Value: store.GenerateKeyValue()}},
@@ -198,7 +198,7 @@ func TestAdapterReadDoesNotWaitForWriter(t *testing.T) {
 func TestProvidersAdapter(t *testing.T) {
 	ctx := context.Background()
 	st, rec, _ := adapterStore(t)
-	ps := NewProviders(st, rec, nil, nil)
+	ps := NewProviders(st, rec, nil, nil, nil)
 
 	p := Provider{
 		Name: "up", Kind: "openai-compatible", BaseURL: "http://up.test/v1",
@@ -224,7 +224,7 @@ func TestProvidersAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Update keys: %v", err)
 	}
-	if len(got.Keys) != 1 || got.Keys[0] != (ProviderKey{Name: "main", Value: "k1"}) {
+	if len(got.Keys) != 1 || got.Keys[0].Name != "main" || got.Keys[0].Value != "k1" || got.Keys[0].ID == "" || !got.Keys[0].Enabled {
 		t.Errorf("after replacing keys = %+v", got.Keys)
 	}
 	if _, err := ps.Update(ctx, Provider{Name: "nope", Kind: "openai-compatible", BaseURL: "http://x.test"}); !errors.Is(err, store.ErrNotFound) {
@@ -241,7 +241,7 @@ func TestProvidersAdapter(t *testing.T) {
 func TestAliasesAndNamesAdapters(t *testing.T) {
 	ctx := context.Background()
 	st, rec, _ := adapterStore(t)
-	if _, err := NewProviders(st, rec, nil, nil).Create(ctx, Provider{
+	if _, err := NewProviders(st, rec, nil, nil, nil).Create(ctx, Provider{
 		Name: "up", Kind: "openai-compatible",
 		BaseURL: "http://up.test/v1", Keys: []ProviderKey{{Name: "main", Value: "k1"}},
 	}); err != nil {
@@ -629,7 +629,7 @@ func TestProvidersAdapterTest(t *testing.T) {
 	ctx := context.Background()
 	st, rec, _ := adapterStore(t)
 	rec.SonioxURL = "http://127.0.0.1:1"
-	create := NewProviders(st, rec, nil, nil)
+	create := NewProviders(st, rec, nil, nil, nil)
 	for _, p := range []Provider{
 		{Name: "up", Kind: "openai-compatible", BaseURL: "http://up.test/v1", Keys: []ProviderKey{{Name: "main", Value: "k1"}, {Name: "spare", Value: "k2"}}},
 		{Name: "soniox", Kind: "soniox", Keys: []ProviderKey{{Name: "a", Value: "s1"}, {Name: "b", Value: "s2"}}},
@@ -651,7 +651,7 @@ func TestProvidersAdapterTest(t *testing.T) {
 		t.Fatalf("keys %v %v", ids, err)
 	}
 	lister := fakeLister{"up": {{ID: ids[0], Status: "success"}, {ID: ids[1], Status: "list_models_failed", Description: "401 from bifrost"}}}
-	ps := NewProviders(st, rec, lister, fakeSonioxFiles{"s2": errors.New("bad key")})
+	ps := NewProviders(st, rec, lister, fakeSonioxFiles{"s2": errors.New("bad key")}, nil)
 
 	r, err := ps.Test(ctx, "up")
 	if err != nil || r.OK || !strings.Contains(r.Message, ": 401 from gateway") {
@@ -674,7 +674,7 @@ func TestProvidersAdapterTest(t *testing.T) {
 func TestApplyOverAdaptersIsAtomic(t *testing.T) {
 	ctx := context.Background()
 	st, rec, _ := adapterStore(t)
-	ps, as, ks := NewProviders(st, rec, nil, nil), NewAliases(st, rec, nil), NewKeys(st, rec)
+	ps, as, ks := NewProviders(st, rec, nil, nil, nil), NewAliases(st, rec, nil), NewKeys(st, rec)
 	svc := config.NewService(ps, as, ks, nil, NewCosts(st), rec.Batch)
 	f, err := config.Parse([]byte(`
 providers:
@@ -711,5 +711,203 @@ keys:
 	}
 	if cs, err := svc.Plan(ctx, f, sec, true); err != nil || len(cs) != 0 {
 		t.Errorf("Plan after apply = %+v, %v; want no changes", cs, err)
+	}
+}
+
+func TestPutProviderKeepsDisabledUnlessValueChanges(t *testing.T) {
+	ctx := context.Background()
+	st, rec, _ := adapterStore(t)
+	ps := NewProviders(st, rec, nil, nil, nil)
+
+	created, err := ps.Create(ctx, Provider{
+		Name: "up", Kind: "openai-compatible", BaseURL: "http://up.test/v1",
+		Keys: []ProviderKey{{Name: "main", Value: "sec-1", Priority: new(5)}},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if len(created.Keys) != 1 || created.Keys[0].ID == "" || created.Keys[0].Priority == nil || *created.Keys[0].Priority != 5 {
+		t.Fatalf("created keys = %+v", created.Keys)
+	}
+	if err := st.DisableProviderKey(ctx, created.Keys[0].ID, "401 credential rejected"); err != nil {
+		t.Fatalf("DisableProviderKey: %v", err)
+	}
+
+	// Same secret value and absent priority: keeps disabled_reason, clears priority.
+	got, err := ps.Update(ctx, Provider{
+		Name: "up", Kind: "openai-compatible", BaseURL: "http://up.test/v1",
+		Keys: []ProviderKey{{Name: "main", Value: "sec-1"}},
+	})
+	if err != nil {
+		t.Fatalf("Update same value: %v", err)
+	}
+	if got.Keys[0].DisabledReason != "401 credential rejected" || got.Keys[0].Priority != nil {
+		t.Errorf("after same-value PUT: key = %+v, want disabled_reason kept and priority nil", got.Keys[0])
+	}
+
+	// Empty secret value (keep secret): keeps disabled_reason.
+	got, err = ps.Update(ctx, Provider{
+		Name: "up", Kind: "openai-compatible", BaseURL: "http://up.test/v1",
+		Keys: []ProviderKey{{Name: "main", Priority: new(2)}},
+	})
+	if err != nil {
+		t.Fatalf("Update empty value: %v", err)
+	}
+	if got.Keys[0].DisabledReason != "401 credential rejected" || got.Keys[0].Priority == nil || *got.Keys[0].Priority != 2 {
+		t.Errorf("after empty-value PUT: key = %+v, want disabled_reason kept and priority 2", got.Keys[0])
+	}
+
+	// New secret value: clears disabled_reason.
+	got, err = ps.Update(ctx, Provider{
+		Name: "up", Kind: "openai-compatible", BaseURL: "http://up.test/v1",
+		Keys: []ProviderKey{{Name: "main", Value: "sec-2"}},
+	})
+	if err != nil {
+		t.Fatalf("Update new value: %v", err)
+	}
+	if got.Keys[0].DisabledReason != "" {
+		t.Errorf("after new-value PUT: disabled_reason = %q, want empty", got.Keys[0].DisabledReason)
+	}
+}
+
+func TestEnableProviderKey(t *testing.T) {
+	ctx := context.Background()
+	st, rec, eng := adapterStore(t)
+	var ended []string
+	ps := NewProviders(st, rec, nil, nil, func(_ context.Context, id string) error {
+		ended = append(ended, id)
+		return nil
+	})
+	created, err := ps.Create(ctx, Provider{
+		Name: "up", Kind: "openai-compatible", BaseURL: "http://up.test/v1",
+		Keys: []ProviderKey{{Name: "one", Value: "sec-1"}, {Name: "two", Value: "sec-2"}},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	var twoID string
+	for _, k := range created.Keys {
+		if k.Name == "two" {
+			twoID = k.ID
+		}
+	}
+	if err := st.DisableProviderKey(ctx, twoID, "401 credential rejected"); err != nil {
+		t.Fatalf("DisableProviderKey: %v", err)
+	}
+	if err := rec.Sync(ctx); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	engKeyEnabled := func(id string) bool {
+		keys, err := eng.ListKeys(ctx, "up")
+		if err != nil {
+			t.Fatalf("ListKeys: %v", err)
+		}
+		for _, k := range keys {
+			if k.ID == id {
+				return k.Enabled
+			}
+		}
+		t.Fatalf("engine key %s not found", id)
+		return false
+	}
+	if engKeyEnabled(twoID) {
+		t.Fatalf("disabled key sent enabled to engine")
+	}
+
+	srv := httptest.NewServer(New(Deps{Providers: ps}).Handler())
+	t.Cleanup(srv.Close)
+	post := func(path string) (int, []byte) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, b
+	}
+
+	code, body := post("/api/providers/up/keys/two/enable")
+	if code != http.StatusOK {
+		t.Fatalf("enable = %d %s", code, body)
+	}
+	var got struct {
+		Keys []struct {
+			Name           string  `json:"name"`
+			State          string  `json:"state"`
+			DisabledReason *string `json:"disabled_reason"`
+		} `json:"keys"`
+	}
+	decode(t, body, &got)
+	for _, k := range got.Keys {
+		if k.Name == "two" && (k.State != "active" || k.DisabledReason != nil) {
+			t.Errorf("enabled key = %+v, want active with no disabled_reason", k)
+		}
+	}
+	if !slices.Equal(ended, []string{twoID}) {
+		t.Errorf("EndKeyCooling calls = %v, want [%s]", ended, twoID)
+	}
+	if !engKeyEnabled(twoID) {
+		t.Errorf("reconciled engine key enabled = false, want true")
+	}
+
+	if code, _ := post("/api/providers/up/keys/missing/enable"); code != http.StatusNotFound {
+		t.Errorf("unknown key = %d, want 404", code)
+	}
+	if code, _ := post("/api/providers/missing/keys/two/enable"); code != http.StatusNotFound {
+		t.Errorf("unknown provider = %d, want 404", code)
+	}
+}
+
+func TestRotateSecretInsideBatchDefersCoolingReset(t *testing.T) {
+	st, rec, _ := adapterStore(t)
+	ctx := context.Background()
+	var ended []string
+	ps := NewProviders(st, rec, nil, nil, func(c context.Context, id string) error {
+		ended = append(ended, id)
+		// Calling rec.Sync here would deadlock if invoked while Batch still holds syncMu.
+		return rec.Sync(c)
+	})
+
+	created, err := ps.Create(ctx, Provider{
+		Name: "up", Kind: "openai-compatible", BaseURL: "http://up.test/v1",
+		Keys: []ProviderKey{{Name: "main", Value: "k1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyID := created.Keys[0].ID
+
+	// A rolled-back Batch must NOT invoke EndKeyCooling.
+	if err := rec.Batch(ctx, func(bctx context.Context) error {
+		if _, err := ps.Update(bctx, Provider{
+			Name: "up", Kind: "openai-compatible", BaseURL: "http://up.test/v1",
+			Keys: []ProviderKey{{Name: "main", Value: "k2"}},
+		}); err != nil {
+			return err
+		}
+		return errors.New("abort batch")
+	}); err == nil {
+		t.Fatal("expected aborted batch to fail")
+	}
+	if len(ended) != 0 {
+		t.Fatalf("aborted batch called EndKeyCooling: %v", ended)
+	}
+
+	// A committed Batch must run EndKeyCooling after releasing syncMu (so rec.Sync succeeds without deadlock).
+	if err := rec.Batch(ctx, func(bctx context.Context) error {
+		_, err := ps.Update(bctx, Provider{
+			Name: "up", Kind: "openai-compatible", BaseURL: "http://up.test/v1",
+			Keys: []ProviderKey{{Name: "main", Value: "k2"}},
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("committed batch failed: %v", err)
+	}
+	if !slices.Equal(ended, []string{keyID}) {
+		t.Fatalf("committed batch EndKeyCooling = %v, want [%s]", ended, keyID)
 	}
 }

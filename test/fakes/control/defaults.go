@@ -36,7 +36,7 @@ const (
 )
 
 // defaultModels are the ids the default GET /v1/models lists.
-var defaultModels = []string{"m1", "emb-1", "jev", "rr", "lu", "fb", "gpt-x1"} // rr, lu, fb: one model per strategy e2e, so their load counts stay apart
+var defaultModels = []string{"m1", "emb-1", "jev", "rr", "lu", "fb", "gpt-x1", "kp", "kp1", "kp2", "rd"} // rr, lu, fb, kp*, rd: distinct models per e2e so load/state counts stay apart
 
 // Defaults returns the default answer of every route this plan serves: OpenAI
 // chat (plain and streamed), Responses, embeddings and decisions, TypeSafe System One and

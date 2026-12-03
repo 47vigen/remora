@@ -53,8 +53,21 @@ export type ProviderKind = 'builtin' | 'openai-compatible' | 'typesafe-compatibl
 
 export type ProviderStatus = 'ok' | 'degraded' | 'down' | 'unknown';
 
+export type ProviderKeyState = 'active' | 'disabled' | 'cooling' | 'off';
+
 export type ProviderKey = {
+    readonly id?: string;
     name: string;
+    /**
+     * Optional priority; higher is tried first under `priority` and `fill-first`.
+     */
+    priority?: number | null;
+    readonly state?: ProviderKeyState;
+    readonly disabled_reason?: string;
+    readonly cooling_until?: string;
+    readonly served_24h?: number;
+    readonly failures_24h?: number;
+    readonly last_used_at?: string;
 };
 
 export type Provider = {
@@ -78,6 +91,10 @@ export type Provider = {
      * Only for `surplus`; last read credit balance in USD, null before the first read.
      */
     readonly balance_usd?: number | null;
+    /**
+     * Which key a request tries first; absent on input means `random`. Always set in responses.
+     */
+    key_strategy?: RoutingStrategy;
     readonly key_count: number;
     /**
      * `down` when the last test failed or every model of the provider is cooling, `degraded` when some are
@@ -512,6 +529,12 @@ export type PriceOverrideUpdate = {
     items: Array<PriceOverride>;
 };
 
+export type LogAttempt = {
+    provider_key: string;
+    status_code?: number;
+    failure?: string;
+};
+
 export type LogEntry = {
     id: string;
     /**
@@ -530,6 +553,10 @@ export type LogEntry = {
     key_name?: string;
     alias?: string;
     provider: string;
+    /**
+     * The provider key name that served the attempt, or its id when unknown.
+     */
+    provider_key?: string;
     model: string;
     status: 'success' | 'error' | 'processing' | 'cancelled';
     /**
@@ -551,6 +578,10 @@ export type LogEntry = {
     equivalent_state: CostState | null;
     stream: boolean;
     error?: string;
+    /**
+     * Per-key attempts inside this request attempt (detail only).
+     */
+    attempts?: Array<LogAttempt>;
 };
 
 export type LogDetail = LogEntry & {
@@ -768,9 +799,13 @@ export type ConfigChanges = {
 export type ProviderKeyWritable = {
     name: string;
     /**
-     * The secret. Write-only; responses list key names only.
+     * The secret. Write-only; responses never return it.
      */
     value?: string;
+    /**
+     * Optional priority; higher is tried first under `priority` and `fill-first`.
+     */
+    priority?: number | null;
 };
 
 export type ProviderWritable = {
@@ -790,6 +825,10 @@ export type ProviderWritable = {
      * Only for `surplus`; route through zero-data-retention endpoints.
      */
     zdr?: boolean;
+    /**
+     * Which key a request tries first; absent on input means `random`. Always set in responses.
+     */
+    key_strategy?: RoutingStrategy;
     keys?: Array<ProviderKeyWritable>;
 };
 
@@ -844,6 +883,11 @@ export type StatusFilter = 'success' | 'error';
  * The provider name.
  */
 export type ProviderName = string;
+
+/**
+ * The provider key name.
+ */
+export type ProviderKeyName = string;
 
 /**
  * The alias name.
@@ -1282,6 +1326,42 @@ export type TestProviderResponses = {
 };
 
 export type TestProviderResponse = TestProviderResponses[keyof TestProviderResponses];
+
+export type EnableProviderKeyData = {
+    body?: never;
+    path: {
+        /**
+         * The provider name.
+         */
+        name: string;
+        /**
+         * The provider key name.
+         */
+        key: string;
+    };
+    query?: never;
+    url: '/api/providers/{name}/keys/{key}/enable';
+};
+
+export type EnableProviderKeyErrors = {
+    /**
+     * An error. `code` is one of `invalid_request` (400), `unauthorized` (401), `forbidden` (403), `not_found`
+     * (404), `conflict` (409), `too_many_attempts` (429), `engine_error` (502), `engine_timeout` (504).
+     *
+     */
+    default: Error;
+};
+
+export type EnableProviderKeyError = EnableProviderKeyErrors[keyof EnableProviderKeyErrors];
+
+export type EnableProviderKeyResponses = {
+    /**
+     * The provider.
+     */
+    200: Provider;
+};
+
+export type EnableProviderKeyResponse = EnableProviderKeyResponses[keyof EnableProviderKeyResponses];
 
 export type ListAccountsData = {
     body?: never;

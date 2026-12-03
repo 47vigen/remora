@@ -99,7 +99,7 @@ func TestEveryResourceOperationExists(t *testing.T) {
 		// auth
 		"login", "logout", "getSession",
 		// providers
-		"listProviders", "createProvider", "getProvider", "updateProvider", "deleteProvider", "getProviderModels", "getProviderMarket", "testProvider",
+		"listProviders", "createProvider", "getProvider", "updateProvider", "deleteProvider", "getProviderModels", "getProviderMarket", "testProvider", "enableProviderKey",
 		// accounts
 		"listAccounts", "getAccountPool", "startAccountLogin", "getAccountLogin", "completeAccountLogin", "cancelAccountLogin",
 		"updateAccount", "deleteAccount", "resetAccountCooldown", "importAccount", "getQuota", "refreshQuota", "listAccountStrategies", "setAccountStrategy",
@@ -121,8 +121,8 @@ func TestEveryResourceOperationExists(t *testing.T) {
 		// config
 		"exportConfig", "planConfig", "applyConfig",
 	}
-	if len(want) != 57 {
-		t.Fatalf("expected list has %d ids, want 57", len(want))
+	if len(want) != 58 {
+		t.Fatalf("expected list has %d ids, want 58", len(want))
 	}
 	var got []string
 	for _, item := range doc.Paths.Map() {

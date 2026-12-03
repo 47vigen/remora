@@ -1,12 +1,15 @@
 package bifrost
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -14,6 +17,8 @@ import (
 	"testing"
 	"time"
 )
+
+var updateGolden = flag.Bool("update", false, "update golden files")
 
 // recorded is one request the fake engine saw.
 type recorded struct {
@@ -399,7 +404,7 @@ func TestClient_ListsDecode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantKeys := []Key{{ID: "k1", Name: "main", Enabled: false}, {ID: "k2", Name: "spare", Enabled: true}}
+	wantKeys := []Key{{ID: "k1", Name: "main", Enabled: false, Weight: 1}, {ID: "k2", Name: "spare", Enabled: true}}
 	if !reflect.DeepEqual(keys, wantKeys) {
 		t.Errorf("keys %+v, want %+v", keys, wantKeys)
 	}
@@ -634,4 +639,75 @@ func TestProviderWireRequestPathOverrides(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRandomProviderWireUnchanged(t *testing.T) {
+	pw := providerWire(Provider{
+		Name:                "up-a",
+		BaseType:            "openai",
+		BaseURL:             "http://fakes:9090/u/a",
+		AllowPrivateNetwork: true,
+	})
+	kw, err := keyWire("up-a", Key{ID: "k1", Name: "k1", Value: "test-key", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.MarshalIndent(struct {
+		Provider providerBody `json:"provider"`
+		Key      keyBody      `json:"key"`
+	}{pw, kw}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = append(got, '\n')
+	const golden = "testdata/random_provider.golden.json"
+	if *updateGolden {
+		if err := os.MkdirAll("testdata", 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(golden, got, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("wire JSON changed:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestKeySelectionWire(t *testing.T) {
+	f, c := newFakeEngine(t, map[string]answer{
+		"GET /api/providers": {200, `{"providers":[{"name":"up-a","network_config":{"base_url":"http://fakes:9090/u/a","default_request_timeout_in_seconds":600,"key_selection":"p2c"},"custom_provider_config":{"base_provider_type":"openai"}}],"total":1}`},
+	})
+	ctx := context.Background()
+
+	if err := c.CreateProvider(ctx, Provider{
+		Name:         "up-a",
+		BaseType:     "openai",
+		BaseURL:      "http://fakes:9090/u/a",
+		KeySelection: "p2c",
+	}); err != nil {
+		t.Fatalf("CreateProvider: %v", err)
+	}
+	got := f.last(t)
+	subset(t, "", got.body, map[string]any{
+		"network_config": map[string]any{"key_selection": "p2c"},
+	})
+
+	providers, err := c.ListProviders(ctx)
+	if err != nil {
+		t.Fatalf("ListProviders: %v", err)
+	}
+	if len(providers) != 1 || providers[0].KeySelection != "p2c" {
+		t.Errorf("ListProviders KeySelection = %+v, want p2c", providers)
+	}
+
+	if err := c.CreateKey(ctx, "up-a", Key{ID: "k1", Name: "k1", Value: "test-key", Enabled: true, Weight: 5}); err != nil {
+		t.Fatalf("CreateKey: %v", err)
+	}
+	subset(t, "", f.last(t).body, map[string]any{"weight": 5.0})
 }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -9,6 +10,8 @@ import (
 	"time"
 
 	"github.com/47vigen/remora/internal/alias"
+	"github.com/47vigen/remora/internal/cooling"
+	"github.com/47vigen/remora/internal/stats"
 )
 
 // decode unmarshals body into v, failing the test on error.
@@ -515,5 +518,139 @@ func TestGetProviderModelsSurplus(t *testing.T) {
 	}
 	if env.providers.modelsCalled["sp"] > 0 {
 		t.Errorf("engine Models was called %d times for surplus provider, want 0", env.providers.modelsCalled["sp"])
+	}
+}
+
+func TestProviderKeyStrategyRoundTrip(t *testing.T) {
+	env := newTestEnv(t)
+	code, body := env.do(t, env.client, http.MethodPost, "/api/providers",
+		`{"name":"up","kind":"openai-compatible","base_url":"http://upstream.test/v1","keys":[{"name":"main","value":"k1"}]}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create = %d %s", code, body)
+	}
+	var got struct {
+		KeyStrategy string `json:"key_strategy"`
+	}
+	decode(t, body, &got)
+	if got.KeyStrategy != "random" {
+		t.Fatalf("absent key_strategy = %q, want random", got.KeyStrategy)
+	}
+
+	code, body = env.do(t, env.client, http.MethodPut, "/api/providers/up",
+		`{"name":"up","kind":"openai-compatible","base_url":"http://upstream.test/v1","key_strategy":"p2c"}`)
+	if code != http.StatusOK {
+		t.Fatalf("put p2c = %d %s", code, body)
+	}
+	decode(t, body, &got)
+	if got.KeyStrategy != "p2c" {
+		t.Fatalf("put p2c returned %q, want p2c", got.KeyStrategy)
+	}
+
+	code, body = env.do(t, env.client, http.MethodGet, "/api/providers/up", "")
+	if code != http.StatusOK {
+		t.Fatalf("get = %d %s", code, body)
+	}
+	decode(t, body, &got)
+	if got.KeyStrategy != "p2c" {
+		t.Fatalf("get = %q, want p2c", got.KeyStrategy)
+	}
+
+	code, body = env.do(t, env.client, http.MethodPut, "/api/providers/up",
+		`{"name":"up","kind":"openai-compatible","base_url":"http://upstream.test/v1"}`)
+	if code != http.StatusOK {
+		t.Fatalf("put absent = %d %s", code, body)
+	}
+	decode(t, body, &got)
+	if got.KeyStrategy != "random" {
+		t.Fatalf("put absent = %q, want random", got.KeyStrategy)
+	}
+
+	for _, bad := range []string{"bogus", "cost"} {
+		code, body = env.do(t, env.client, http.MethodPut, "/api/providers/up",
+			`{"name":"up","kind":"openai-compatible","base_url":"http://upstream.test/v1","key_strategy":"`+bad+`"}`)
+		if code != http.StatusBadRequest || errCode(t, body) != "invalid_request" ||
+			!strings.Contains(string(body), `strategy must be one of priority, fill-first, round-robin, random, p2c, least-used; got \"`+bad+`\"`) {
+			t.Errorf("put %s = %d %s, want 400 with plan-12 copy", bad, code, body)
+		}
+	}
+}
+
+func TestProviderKeyFields(t *testing.T) {
+	env := newTestEnv(t)
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	coolUntil := now.Add(5 * time.Minute)
+	lastUsed := now.Add(-2 * time.Minute)
+	env.server.now = func() time.Time { return now }
+	env.providers.m = map[string]Provider{
+		"up": {
+			Name: "up", Kind: "openai-compatible", BaseURL: "http://upstream.test/v1", KeyStrategy: alias.StrategyPriority,
+			Keys: []ProviderKey{
+				{ID: "id-active", Name: "k-active", Value: "s1", Enabled: true, Priority: new(3)},
+				{ID: "id-disabled", Name: "k-disabled", Value: "s2", Enabled: true, DisabledReason: "401 credential rejected"},
+				{ID: "id-cooling", Name: "k-cooling", Value: "s3", Enabled: true},
+				{ID: "id-off", Name: "k-off", Value: "s4", Enabled: false},
+			},
+		},
+	}
+	env.server.d.KeyCooling = func() []cooling.KeyCooling {
+		return []cooling.KeyCooling{{KeyID: "id-cooling", Until: coolUntil, Reason: "429"}}
+	}
+	env.server.d.KeyUsage = func(context.Context, time.Time) (map[string]stats.KeyUse, error) {
+		return map[string]stats.KeyUse{
+			"id-active": {Served24h: 42, LastUsed: lastUsed},
+		}, nil
+	}
+	env.server.d.KeyFailures = func(id string, _ time.Time) (int, time.Time) {
+		if id == "id-cooling" {
+			return 7, now.Add(-time.Minute)
+		}
+		return 0, time.Time{}
+	}
+
+	code, body := env.do(t, env.client, http.MethodGet, "/api/providers/up", "")
+	if code != http.StatusOK {
+		t.Fatalf("get = %d %s", code, body)
+	}
+	var got struct {
+		KeyStrategy string `json:"key_strategy"`
+		Keys        []struct {
+			ID             string     `json:"id"`
+			Name           string     `json:"name"`
+			Priority       *int       `json:"priority"`
+			State          string     `json:"state"`
+			DisabledReason *string    `json:"disabled_reason"`
+			CoolingUntil   *time.Time `json:"cooling_until"`
+			Served24h      int64      `json:"served_24h"`
+			Failures24h    int        `json:"failures_24h"`
+			LastUsedAt     *time.Time `json:"last_used_at"`
+		} `json:"keys"`
+	}
+	decode(t, body, &got)
+	if got.KeyStrategy != "priority" || len(got.Keys) != 4 {
+		t.Fatalf("got = %s", body)
+	}
+	byName := map[string]int{}
+	for i, k := range got.Keys {
+		byName[k.Name] = i
+	}
+	a := got.Keys[byName["k-active"]]
+	if a.ID != "id-active" || a.State != "active" || a.Priority == nil || *a.Priority != 3 ||
+		a.Served24h != 42 || a.Failures24h != 0 || a.LastUsedAt == nil || !a.LastUsedAt.Equal(lastUsed) ||
+		a.DisabledReason != nil || a.CoolingUntil != nil {
+		t.Errorf("active key = %+v", a)
+	}
+	d := got.Keys[byName["k-disabled"]]
+	if d.ID != "id-disabled" || d.State != "disabled" || deref(d.DisabledReason) != "401 credential rejected" ||
+		d.Priority != nil || d.LastUsedAt != nil {
+		t.Errorf("disabled key = %+v", d)
+	}
+	c := got.Keys[byName["k-cooling"]]
+	if c.ID != "id-cooling" || c.State != "cooling" || c.CoolingUntil == nil || !c.CoolingUntil.Equal(coolUntil) ||
+		c.Failures24h != 7 || c.Served24h != 0 || c.LastUsedAt == nil || !c.LastUsedAt.Equal(now.Add(-time.Minute)) {
+		t.Errorf("cooling key = %+v", c)
+	}
+	o := got.Keys[byName["k-off"]]
+	if o.ID != "id-off" || o.State != "off" || o.Served24h != 0 || o.Failures24h != 0 {
+		t.Errorf("off key = %+v", o)
 	}
 }

@@ -41,6 +41,7 @@ type FileProvider struct {
 	MinDiscount         *int            `yaml:"min_discount,omitempty"`
 	ZDR                 bool            `yaml:"zdr,omitempty"`
 	Billing             string          `yaml:"billing,omitempty"` // metered | free | surplus; omitted = default
+	KeyStrategy         string          `yaml:"key_strategy,omitempty"`
 	Keys                []FileSecretKey `yaml:"keys"`
 }
 
@@ -60,8 +61,9 @@ type FilePriceAs struct {
 
 // FileSecretKey is one provider key. Value must be "env:NAME": a secret never sits in the file.
 type FileSecretKey struct {
-	Name  string `yaml:"name"`
-	Value string `yaml:"value"`
+	Name     string `yaml:"name"`
+	Value    string `yaml:"value"`
+	Priority *int   `yaml:"priority,omitempty"`
 }
 
 // FileAlias is an alias and its ordered members (aliases or "<provider>/<model>").
@@ -171,6 +173,9 @@ func (f File) Validate() error {
 		if p.ZDR && p.Kind != "surplus" {
 			fail("%s.zdr: zdr is only for surplus providers", at)
 		}
+		if p.KeyStrategy != "" && !alias.Strategy(p.KeyStrategy).Valid() {
+			fail("%s.key_strategy: %q is not one of priority, fill-first, round-robin, random, p2c, least-used", at, p.KeyStrategy)
+		}
 		if p.Billing != "" {
 			if p.Billing == "surplus" {
 				if p.Kind != "surplus" {
@@ -195,6 +200,9 @@ func (f File) Validate() error {
 			keys[k.Name] = true
 			if _, err := SecretRef(k.Value); err != nil {
 				fail("%s.value: %w", kat, err)
+			}
+			if k.Priority != nil && *k.Priority < 0 {
+				fail("%s.priority: must not be negative", kat)
 			}
 		}
 	}

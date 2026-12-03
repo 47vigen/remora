@@ -205,6 +205,46 @@ func TestGetLogBodies(t *testing.T) {
 	}
 }
 
+func TestLogDecodesAttemptTrail(t *testing.T) {
+	_, c := newFakeEngine(t, map[string]answer{
+		"GET /api/logs/r1": {http.StatusOK, `{"id":"r1","timestamp":"2026-10-14T09:30:01Z","provider":"or","model":"m",` +
+			`"status":"success","number_of_retries":1,"selected_key_id":"k2",` +
+			`"attempt_trail":[` +
+			`{"attempt":0,"key_id":"k1","key_name":"one","failure_class":"credential","status_code":401,"retry_after_ms":6000,"triggered_rotation":true},` +
+			`{"attempt":1,"key_id":"k2","key_name":"two"}]}`},
+		"GET /api/logs": {http.StatusOK, `{"logs":[{"id":"r1","timestamp":"2026-10-14T09:30:01Z","provider":"or","model":"m",` +
+			`"status":"success","number_of_retries":2,"selected_key_id":"k2"}],"pagination":{"total_count":1}}`},
+	})
+	ctx := context.Background()
+
+	l, err := c.GetLog(ctx, "r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.NumberOfRetries != 1 {
+		t.Fatalf("NumberOfRetries = %d, want 1", l.NumberOfRetries)
+	}
+	if len(l.AttemptTrail) != 2 {
+		t.Fatalf("len(AttemptTrail) = %d, want 2: %+v", len(l.AttemptTrail), l.AttemptTrail)
+	}
+	first := l.AttemptTrail[0]
+	if first.KeyID != "k1" || first.FailureClass != "credential" || first.StatusCode == nil || *first.StatusCode != 401 || first.RetryAfterMS != 6000 {
+		t.Fatalf("AttemptTrail[0] = %+v", first)
+	}
+	second := l.AttemptTrail[1]
+	if second.KeyID != "k2" || second.FailureClass != "" || second.StatusCode != nil || second.RetryAfterMS != 0 {
+		t.Fatalf("AttemptTrail[1] = %+v", second)
+	}
+
+	page, err := c.SearchLogs(ctx, LogFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Logs) != 1 || page.Logs[0].NumberOfRetries != 2 || len(page.Logs[0].AttemptTrail) != 0 {
+		t.Fatalf("SearchLogs = %+v", page.Logs)
+	}
+}
+
 func TestLogStatsDecode(t *testing.T) {
 	t0 := time.Date(2026, 10, 14, 0, 0, 0, 0, time.UTC)
 	var got url.Values

@@ -104,6 +104,9 @@ func (s *Service) Export(ctx context.Context) (File, error) {
 			MinDiscount: minDiscount, ZDR: p.ZDR,
 			Keys: []FileSecretKey{},
 		}
+		if st := p.KeyStrategy; st != "" && st != alias.StrategyRandom {
+			fp.KeyStrategy = string(st)
+		}
 		defMode := defaultBillingMode(p.Name, kinds)
 		if b, ok := billingByProvider[p.Name]; ok {
 			switch {
@@ -118,7 +121,11 @@ func (s *Service) Export(ctx context.Context) (File, error) {
 			}
 		}
 		for _, k := range p.Keys {
-			fp.Keys = append(fp.Keys, FileSecretKey{Name: k.Name, Value: "env:" + EnvName(p.Name, k.Name)})
+			fp.Keys = append(fp.Keys, FileSecretKey{
+				Name:     k.Name,
+				Value:    "env:" + EnvName(p.Name, k.Name),
+				Priority: cloneInt(k.Priority),
+			})
 		}
 		f.Providers = append(f.Providers, fp)
 	}

@@ -218,7 +218,7 @@ func TestNoUnimplementedLeft(t *testing.T) {
 
 func callRoute(t *testing.T, env *testEnv, method, path string) int {
 	t.Helper()
-	for _, p := range []string{"{name}", "{id}", "{state}"} {
+	for _, p := range []string{"{name}", "{id}", "{state}", "{key}"} {
 		path = strings.ReplaceAll(path, p, "x")
 	}
 	body := ""

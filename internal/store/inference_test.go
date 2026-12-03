@@ -240,8 +240,10 @@ func TestProvidersAndKeys(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(ps, []Provider{upA}) {
-			t.Errorf("Providers = %+v, want [%+v]", ps, upA)
+		wantUpA := upA
+		wantUpA.KeyStrategy = alias.StrategyRandom
+		if !reflect.DeepEqual(ps, []Provider{wantUpA}) {
+			t.Errorf("Providers = %+v, want [%+v]", ps, wantUpA)
 		}
 		keys, err := tx.ProviderKeys(ctx)
 		if err != nil {
@@ -278,7 +280,9 @@ func TestProvidersAndKeys(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if len(ps) != 2 || ps[0] != router {
+		wantRouter := router
+		wantRouter.KeyStrategy = alias.StrategyRandom
+		if len(ps) != 2 || ps[0] != wantRouter {
 			t.Errorf("Providers = %+v, want openrouter first with Type openrouter", ps)
 		}
 		return nil

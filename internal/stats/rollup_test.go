@@ -575,6 +575,31 @@ func TestSettleActualCostBeforeIngest(t *testing.T) {
 	}
 }
 
+func TestKeyUsage(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t, filepath.Join(t.TempDir(), "stats.db"))
+	now := epoch.Add(5 * 24 * time.Hour)
+	tRecent := now.Add(-2 * time.Hour)
+	tOld := now.Add(-3 * 24 * time.Hour)
+	must(t, s.Ingest(ctx, []Row{
+		{Log: bifrost.Log{ID: "r1", Timestamp: tRecent, Provider: "up", Model: "m1", SelectedKeyID: "k1", Status: "success"}},
+		{Log: bifrost.Log{ID: "r2", Timestamp: tOld, Provider: "up", Model: "m1", SelectedKeyID: "k1", Status: "success"}},
+		{Log: bifrost.Log{ID: "r3", Timestamp: tOld, Provider: "up", Model: "m1", SelectedKeyID: "k-old", Status: "success"}},
+		{Log: bifrost.Log{ID: "r4", Timestamp: now.Add(-time.Hour), Provider: "up", Model: "m1", SelectedKeyID: "", Status: "success"}},
+	}))
+	got, err := s.KeyUsage(ctx, now)
+	must(t, err)
+	if _, hasEmpty := got[""]; hasEmpty {
+		t.Errorf("empty key_id included: %+v", got)
+	}
+	if u := got["k1"]; u.Served24h != 1 || !u.LastUsed.Equal(tRecent.Truncate(time.Minute)) {
+		t.Errorf("k1 = %+v, want Served24h=1 LastUsed=%v", u, tRecent.Truncate(time.Minute))
+	}
+	if u := got["k-old"]; u.Served24h != 0 || !u.LastUsed.Equal(tOld.Truncate(time.Minute)) {
+		t.Errorf("k-old = %+v, want Served24h=0 LastUsed=%v", u, tOld.Truncate(time.Minute))
+	}
+}
+
 func BenchmarkRollupQuery7d(b *testing.B) {
 	s := openTestStore(b, filepath.Join(b.TempDir(), "stats.db"))
 	const days, minutesPerDay, rowsPerMinute = 7, 24 * 60, 35
