@@ -108,6 +108,30 @@ func TestGetLogFailure(t *testing.T) {
 	}
 }
 
+func TestFailureCode(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  json.RawMessage
+		want string
+	}{
+		{name: "present", raw: json.RawMessage(`{"status_code":503,"error":{"code":"no_healthy_sellers","message":"none"}}`), want: "no_healthy_sellers"},
+		{name: "404 discount", raw: json.RawMessage(`{"status_code":404,"error":{"code":"minimum_discount_not_met"}}`), want: "minimum_discount_not_met"},
+		{name: "absent code", raw: json.RawMessage(`{"status_code":503,"error":{"message":"unavailable"}}`), want: ""},
+		{name: "null code", raw: json.RawMessage(`{"status_code":503,"error":{"code":null}}`), want: ""},
+		{name: "no error object", raw: json.RawMessage(`{"status_code":402}`), want: ""},
+		{name: "empty details", raw: nil, want: ""},
+		{name: "invalid json", raw: json.RawMessage(`{bad`), want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := Log{ErrorDetails: tc.raw}
+			if got := l.FailureCode(); got != tc.want {
+				t.Fatalf("FailureCode() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSearchLogsQueryAllFilters(t *testing.T) {
 	t0 := time.Date(2026, 10, 14, 9, 30, 0, 123456789, time.UTC)
 	t1 := t0.Add(time.Hour)

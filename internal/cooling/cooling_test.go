@@ -405,3 +405,265 @@ func TestRetryAfterCapped(t *testing.T) {
 		t.Fatalf("snapshot %v, want a 24h cooldown", got)
 	}
 }
+
+type memStorage struct {
+	mu   sync.Mutex
+	rows []Cooling
+}
+
+func (m *memStorage) LoadCooling(_ context.Context, now time.Time) ([]Cooling, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Cooling
+	for _, r := range m.rows {
+		if r.Backoff > 0 || r.Until.After(now) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func (m *memStorage) SaveCooling(_ context.Context, rows []Cooling) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rows = append([]Cooling(nil), rows...)
+	return nil
+}
+
+func TestObserveSurplus503CoolsAtOnce(t *testing.T) {
+	ctx := t.Context()
+	spA := alias.Target{Provider: "sp", Model: "a"}
+	spB := alias.Target{Provider: "sp", Model: "b"}
+
+	for _, tc := range []struct {
+		name       string
+		status     int
+		errCode    string
+		retryAfter time.Duration
+		wantDur    time.Duration
+	}{
+		{name: "503 no_healthy_sellers default 60s", status: 503, errCode: "no_healthy_sellers", wantDur: 60 * time.Second},
+		{name: "503 no_healthy_sellers retry 20s", status: 503, errCode: "no_healthy_sellers", retryAfter: 20 * time.Second, wantDur: 20 * time.Second},
+		{name: "503 minimum_discount_supply_cooldown", status: 503, errCode: "minimum_discount_supply_cooldown", retryAfter: 25 * time.Second, wantDur: 25 * time.Second},
+		{name: "503 no_healthy_trusted_sellers", status: 503, errCode: "no_healthy_trusted_sellers", wantDur: 60 * time.Second},
+		{name: "404 minimum_discount_not_met default 60s", status: 404, errCode: "minimum_discount_not_met", wantDur: 60 * time.Second},
+		{name: "404 minimum_discount_not_met retry 15s", status: 404, errCode: "minimum_discount_not_met", retryAfter: 15 * time.Second, wantDur: 15 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cl, k, p := newCooler(t)
+			e := Event{
+				ID: "e1", At: t0, Target: spA,
+				StatusCode: tc.status, ErrorCode: tc.errCode, RetryAfter: tc.retryAfter,
+			}
+			if err := cl.Observe(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+			got := cl.Snapshot()
+			if len(got) != 1 || got[0].Target != spA || !got[0].Until.Equal(t0.Add(tc.wantDur)) || got[0].Backoff != 0 {
+				t.Fatalf("Snapshot = %+v, want sp/a until %v with Backoff 0", got, t0.Add(tc.wantDur))
+			}
+			if cl.HasBreakers() {
+				t.Fatal("Surplus market error tripped circuit breaker; want plain timed cooldown")
+			}
+			if p.count() != 1 {
+				t.Fatalf("apply calls = %d, want 1", p.count())
+			}
+			if f := cl.Filter([]alias.Target{spA, spB}); !reflect.DeepEqual(f, []alias.Target{spB}) {
+				t.Fatalf("Filter = %v, want [sp/b]", f)
+			}
+			// Expires cleanly without needing a probe.
+			k.Set(t0.Add(tc.wantDur))
+			if err := cl.Expire(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if len(cl.Snapshot()) != 0 {
+				t.Fatalf("after expire Snapshot = %+v, want empty", cl.Snapshot())
+			}
+		})
+	}
+}
+
+func TestProviderWideCoolingFilter(t *testing.T) {
+	ctx := t.Context()
+	k := &clock{now: t0}
+	p := &applier{}
+	cl := New(Config{
+		ProviderWide: func(provider string) bool { return provider == "sp" },
+	}, p.apply, k.Now, nil)
+
+	spA := alias.Target{Provider: "sp", Model: "a"}
+	spB := alias.Target{Provider: "sp", Model: "b"}
+	xC := alias.Target{Provider: "x", Model: "c"}
+
+	if err := cl.Observe(ctx, Event{ID: "e1", At: t0, Target: spA, StatusCode: 402, ErrorCode: "insufficient_credit"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := cl.Filter([]alias.Target{spA, spB, xC}); !reflect.DeepEqual(got, []alias.Target{xC}) {
+		t.Fatalf("Filter([sp/a, sp/b, x/c]) = %v, want [x/c]", got)
+	}
+	// All-cooling chain keeps the chain (fallback rule preserved).
+	if got := cl.Filter([]alias.Target{spA, spB}); !reflect.DeepEqual(got, []alias.Target{spA, spB}) {
+		t.Fatalf("Filter([sp/a, sp/b]) = %v, want [sp/a, sp/b]", got)
+	}
+}
+
+func TestProviderWideCoolingAdmitAndSnapshot(t *testing.T) {
+	ctx := t.Context()
+	k := &clock{now: t0}
+	p := &applier{}
+	cl := New(Config{
+		ProviderWide: func(provider string) bool { return provider == "sp" },
+	}, p.apply, k.Now, nil)
+
+	spA := alias.Target{Provider: "sp", Model: "a"}
+	spB := alias.Target{Provider: "sp", Model: "b"}
+	spWild := alias.Target{Provider: "sp", Model: alias.AnyModel}
+
+	if err := cl.Observe(ctx, Event{ID: "e1", At: t0, Target: spA, StatusCode: 402}); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []Cooling{{Target: spWild, Until: t0.Add(DefaultCooldown), Reason: "402"}}
+	if got := cl.Snapshot(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Snapshot = %+v, want %+v", got, want)
+	}
+	// Credit cooldown retains fallback admission with no probe.
+	if probe, allowed := cl.Admit([]alias.Target{spA, spB}); probe != (alias.Target{}) || !allowed {
+		t.Fatalf("Admit([sp/a, sp/b]) = (%v, %v), want (zero, true)", probe, allowed)
+	}
+
+	// If sp/a also has an expired breaker while sp/* is actively cooling, Admit does not probe sp/a.
+	for i := range breakerThreshold {
+		at := t0.Add(time.Duration(i) * time.Second)
+		k.Set(at)
+		if err := cl.Observe(ctx, Event{ID: "b", At: at, Target: spA, StatusCode: 500}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k.Set(t0.Add(2 * time.Minute)) // breaker (34s) expired, sp/* (5m) still active
+	if probe, allowed := cl.Admit([]alias.Target{spA}); probe != (alias.Target{}) || allowed {
+		t.Fatalf("Admit([sp/a]) during active sp/* = (%v, %v), want (zero, false)", probe, allowed)
+	}
+
+	// Once sp/* expires, sp/a can be probed.
+	k.Set(t0.Add(DefaultCooldown))
+	if err := cl.Expire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if probe, allowed := cl.Admit([]alias.Target{spA}); probe != spA || !allowed {
+		t.Fatalf("Admit([sp/a]) after sp/* expired = (%v, %v), want (sp/a, true)", probe, allowed)
+	}
+}
+
+func TestProviderWideCoolingPersists(t *testing.T) {
+	ctx := t.Context()
+	k := &clock{now: t0}
+	st := &memStorage{}
+	cl := New(Config{
+		ProviderWide: func(provider string) bool { return provider == "sp" },
+	}, nil, k.Now, nil)
+	if err := cl.Restore(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+
+	spA := alias.Target{Provider: "sp", Model: "a"}
+	spWild := alias.Target{Provider: "sp", Model: alias.AnyModel}
+	if err := cl.Observe(ctx, Event{ID: "e1", At: t0, Target: spA, StatusCode: 402}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate restart: restore into a new Cooler from the same Storage.
+	cl2 := New(Config{
+		ProviderWide: func(provider string) bool { return provider == "sp" },
+	}, nil, k.Now, nil)
+	if err := cl2.Restore(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	want := []Cooling{{Target: spWild, Until: t0.Add(DefaultCooldown), Reason: "402"}}
+	if got := cl2.Snapshot(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("restored Snapshot = %+v, want %+v", got, want)
+	}
+	if got := cl2.Filter([]alias.Target{spA, {Provider: "x", Model: "c"}}); !reflect.DeepEqual(got, []alias.Target{{Provider: "x", Model: "c"}}) {
+		t.Fatalf("restored Filter = %v, want [x/c]", got)
+	}
+}
+
+func TestProviderWideCoolingLift(t *testing.T) {
+	ctx := t.Context()
+	k := &clock{now: t0}
+	p := &applier{}
+	st := &memStorage{}
+	cl := New(Config{
+		ProviderWide: func(provider string) bool { return provider == "sp" },
+	}, p.apply, k.Now, nil)
+	if err := cl.Restore(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+
+	spA := alias.Target{Provider: "sp", Model: "a"}
+	spB := alias.Target{Provider: "sp", Model: "b"}
+	xC := alias.Target{Provider: "x", Model: "c"}
+	spWild := alias.Target{Provider: "sp", Model: alias.AnyModel}
+
+	if err := cl.Observe(ctx, Event{ID: "e1", At: t0, Target: spA, StatusCode: 402}); err != nil {
+		t.Fatal(err)
+	}
+	if p.count() != 1 {
+		t.Fatalf("apply after 402 = %d, want 1", p.count())
+	}
+
+	// Stale balance read from before the 402 must not lift it.
+	if err := cl.Lift(ctx, spWild, t0.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if len(cl.Snapshot()) != 1 || p.count() != 1 {
+		t.Fatalf("stale Lift modified state: snap=%+v apply=%d", cl.Snapshot(), p.count())
+	}
+
+	// Fresh balance read after the 402 lifts sp/* and calls apply once.
+	if err := cl.Lift(ctx, spWild, t0.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if len(cl.Snapshot()) != 0 {
+		t.Fatalf("after Lift Snapshot = %+v, want empty", cl.Snapshot())
+	}
+	if p.count() != 2 {
+		t.Fatalf("apply after Lift = %d, want 2", p.count())
+	}
+	if got := cl.Filter([]alias.Target{spA, spB, xC}); !reflect.DeepEqual(got, []alias.Target{spA, spB, xC}) {
+		t.Fatalf("Filter after Lift = %v, want full chain", got)
+	}
+	saved, err := st.LoadCooling(ctx, t0)
+	if err != nil || len(saved) != 0 {
+		t.Fatalf("persisted rows after Lift = (%+v, %v), want empty", saved, err)
+	}
+
+	// Repeating Lift is a no-op.
+	if err := cl.Lift(ctx, spWild, t0.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if p.count() != 2 {
+		t.Fatalf("apply after repeat Lift = %d, want 2", p.count())
+	}
+}
+
+func TestNonSurplus402Unchanged(t *testing.T) {
+	ctx := t.Context()
+	k := &clock{now: t0}
+	p := &applier{}
+	cl := New(Config{
+		ProviderWide: func(provider string) bool { return provider == "sp" },
+	}, p.apply, k.Now, nil)
+
+	if err := cl.Observe(ctx, ev(a, 402, t0)); err != nil {
+		t.Fatal(err)
+	}
+	want := []Cooling{{Target: a, Until: t0.Add(DefaultCooldown), Reason: "402"}}
+	if got := cl.Snapshot(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Snapshot = %+v, want %+v", got, want)
+	}
+	// Sibling model b on the same non-Surplus provider is not cooled.
+	if got := cl.Filter([]alias.Target{a, b}); !reflect.DeepEqual(got, []alias.Target{b}) {
+		t.Fatalf("Filter([or/a, or/b]) = %v, want [or/b]", got)
+	}
+}

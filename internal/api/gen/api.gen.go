@@ -746,7 +746,9 @@ type ConfigRequest struct {
 
 // Cooling defines model for Cooling.
 type Cooling struct {
-	Aliases  []string  `json:"aliases"`
+	Aliases []string `json:"aliases"`
+
+	// Model Model id, or "*" when every model of the provider is cooling.
 	Model    string    `json:"model"`
 	Provider string    `json:"provider"`
 	Reason   string    `json:"reason"`

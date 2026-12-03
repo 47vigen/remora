@@ -1841,6 +1841,7 @@ components:
           type: string
         model:
           type: string
+          description: Model id, or "*" when every model of the provider is cooling.
         until:
           type: string
           format: date-time

@@ -320,6 +320,9 @@ export type AliasChain = {
 
 export type Cooling = {
     provider: string;
+    /**
+     * Model id, or "*" when every model of the provider is cooling.
+     */
     model: string;
     until: string;
     reason: string;

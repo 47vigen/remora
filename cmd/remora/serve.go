@@ -175,9 +175,14 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	rec := newReconciler(cfg, st, fd, logger, sup)
 	withOAuth(rec, cfg, creds.CLIProxyAPIKey)
 	rec.Also = []func(context.Context) error{accts.Reconcile}
+	var surplusSet surplusProviders
+	if err := surplusSet.refresh(ctx, st); err != nil {
+		return fmt.Errorf("load surplus providers: %w", err)
+	}
 	cooler := cooling.New(cooling.Config{
 		Threshold: cfg.Cooling.Count429, Window: cfg.Cooling.Window429, Default: cfg.Cooling.Default,
 		SubscriptionDefault: cfg.Cooling.SubscriptionDefault,
+		ProviderWide:        surplusSet.has,
 	}, rec.Sync, nil, logger)
 	if err := cooler.Restore(ctx, st); err != nil {
 		return err
@@ -222,13 +227,19 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	if err := pricer.Refresh(ctx); err != nil {
 		return fmt.Errorf("refresh cost pricer: %w", err)
 	}
-	var surplusSet surplusProviders
-	if err := surplusSet.refresh(ctx, st); err != nil {
-		return fmt.Errorf("load surplus providers: %w", err)
-	}
-	surplusWorker := surplus.NewWorker(surplus.Config{
+	var surplusWorker *surplus.Worker
+	surplusWorker = surplus.NewWorker(surplus.Config{
 		BaseURL:  cfg.SurplusBaseURL,
 		Interval: cfg.SurplusInterval,
+		OnCredit: func(ctx context.Context, provider string) {
+			observedAt := time.Now().UTC()
+			if b, ok := surplusWorker.Balance(provider); ok && !b.CheckedAt.IsZero() {
+				observedAt = b.CheckedAt
+			}
+			if err := cooler.Lift(ctx, alias.Target{Provider: provider, Model: alias.AnyModel}, observedAt); err != nil && ctx.Err() == nil {
+				logger.Warn("cooling: lift provider-wide cooldown", "provider", provider, "err", err)
+			}
+		},
 	}, func(ctx context.Context) ([]surplus.Account, error) {
 		return surplusAccounts(ctx, st)
 	}, logger)

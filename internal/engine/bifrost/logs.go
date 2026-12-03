@@ -326,3 +326,19 @@ func (l Log) Failure() (statusCode int, retryAfter time.Duration) {
 	}
 	return *d.StatusCode, retryAfter
 }
+
+// FailureCode reads error.code from the row's error details, or returns "" when absent.
+func (l Log) FailureCode() string {
+	if len(l.ErrorDetails) == 0 {
+		return ""
+	}
+	var d struct {
+		Error *struct {
+			Code *string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(l.ErrorDetails, &d) != nil || d.Error == nil || d.Error.Code == nil {
+		return ""
+	}
+	return *d.Error.Code
+}
