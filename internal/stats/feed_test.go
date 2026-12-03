@@ -57,7 +57,7 @@ func TestFeedResumesFromCursor(t *testing.T) {
 		rows = append(rows, feedRow(fmt.Sprintf("%03d", i), at))
 	}
 	ctx := t.Context()
-	must(t, s.IngestPage(ctx, rows[4:], feedCursor, Cursor{at, "201"}))
+	must(t, s.IngestPage(ctx, unpricedRows(rows[4:]), feedCursor, Cursor{at, "201"}))
 	must(t, s.Prune(ctx, time.Now().Add(time.Hour), 7)) // resume must not rely on replay IDs
 	src := &feedLogs{rows: rows}
 	backfill(ctx, s, src, end, time.Nanosecond, slog.New(slog.DiscardHandler))

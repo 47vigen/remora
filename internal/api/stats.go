@@ -43,7 +43,7 @@ func statsBucketSize(start, end *time.Time) int64 {
 func summary(st stats.Summary) gen.StatsSummary {
 	out := gen.StatsSummary{
 		Requests: int(st.Requests), Errors: int(st.Errors), PromptTokens: int(st.PromptTokens),
-		CompletionTokens: int(st.CompletionTokens), TotalTokens: int(st.TotalTokens), CostUsd: finite(st.CostUSD),
+		CompletionTokens: int(st.CompletionTokens), TotalTokens: int(st.TotalTokens), CostUsd: finite(st.ActualUSD),
 		LatencyP50Ms: st.LatencyP50Ms, LatencyP95Ms: st.LatencyP95Ms,
 	}
 	if st.Requests > 0 {
@@ -104,7 +104,7 @@ func series(points []stats.Point) []gen.StatsPoint {
 	for i, p := range points {
 		out[i] = gen.StatsPoint{
 			Time: p.Time, Requests: int(p.Requests), Errors: int(p.Errors), PromptTokens: int(p.PromptTokens),
-			CompletionTokens: int(p.CompletionTokens), TotalTokens: int(p.TotalTokens), CostUsd: finite(p.CostUSD),
+			CompletionTokens: int(p.CompletionTokens), TotalTokens: int(p.TotalTokens), CostUsd: finite(p.ActualUSD),
 			LatencyP50Ms: p.LatencyP50Ms, LatencyP95Ms: p.LatencyP95Ms,
 		}
 	}

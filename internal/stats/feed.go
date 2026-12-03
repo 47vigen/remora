@@ -87,13 +87,13 @@ func follow(ctx context.Context, s *Store, tail *bifrost.Tail, rows <-chan bifro
 		next := Cursor{Timestamp: settled.Truncate(time.Minute).Add(-time.Nanosecond)}
 		if ready && !dropped && !settled.IsZero() && next.Timestamp.After(pos.Timestamp) {
 			if !retryFeed(ctx, log, "checkpointing request stats failed", func() error {
-				return s.IngestPage(ctx, batch, feedCursor, next)
+				return s.IngestPage(ctx, unpricedRows(batch), feedCursor, next)
 			}) {
 				return
 			}
 			pos = next
 		} else if len(batch) > 0 && !retryFeed(ctx, log, "ingesting request stats failed", func() error {
-			return s.Ingest(ctx, batch)
+			return s.Ingest(ctx, unpricedRows(batch))
 		}) {
 			return
 		}
@@ -157,7 +157,7 @@ func backfill(ctx context.Context, s *Store, src bifrost.LogSource, end time.Tim
 			if short && end.After(next.Timestamp) {
 				next = Cursor{Timestamp: end}
 			}
-			if err := s.IngestPage(ctx, batch, feedCursor, next); err != nil {
+			if err := s.IngestPage(ctx, unpricedRows(batch), feedCursor, next); err != nil {
 				return err
 			}
 			total += len(batch)
@@ -221,3 +221,11 @@ func waitFeed(ctx context.Context, delay time.Duration) bool {
 
 // attributeKeyError is the hook for attributing per-key errors once the list supplies failed key IDs.
 func attributeKeyError(_ *bifrost.Log) {}
+
+func unpricedRows(logs []bifrost.Log) []Row {
+	out := make([]Row, len(logs))
+	for i, r := range logs {
+		out[i] = Row{Log: r}
+	}
+	return out
+}

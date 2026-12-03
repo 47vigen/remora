@@ -15,6 +15,7 @@ import (
 	"github.com/47vigen/remora/internal/alias"
 	"github.com/47vigen/remora/internal/engine/bifrost"
 	"github.com/47vigen/remora/internal/stats"
+	"github.com/47vigen/remora/internal/store"
 )
 
 type statsJSON struct {
@@ -111,10 +112,12 @@ func openStats(t *testing.T) *stats.Store {
 
 func ingestStats(t *testing.T, s *stats.Store, rows ...bifrost.Log) {
 	t.Helper()
-	for i := range rows {
-		rows[i].ID = strconv.Itoa(i)
+	out := make([]stats.Row, len(rows))
+	for i, r := range rows {
+		r.ID = strconv.Itoa(i)
+		out[i] = stats.Row{Log: r, Cost: store.RequestCost{ActualUSD: r.Cost}}
 	}
-	if err := s.Ingest(t.Context(), rows); err != nil {
+	if err := s.Ingest(t.Context(), out); err != nil {
 		t.Fatal(err)
 	}
 }

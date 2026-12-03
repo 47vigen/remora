@@ -8,7 +8,14 @@ import (
 	"time"
 
 	"github.com/47vigen/remora/internal/engine/bifrost"
+	"github.com/47vigen/remora/internal/store"
 )
+
+// Row is one engine log row paired with its computed request cost.
+type Row struct {
+	bifrost.Log
+	Cost store.RequestCost
+}
 
 // Dimensions are the untranslated request-log dimensions. Unset IDs are empty.
 type Dimensions struct {
@@ -20,12 +27,15 @@ type Dimensions struct {
 const (
 	dimensionColumns = `provider, model, vk_id, rule_id, key_id, fallback`
 	readLatency      = `SELECT lat FROM minute WHERE (bucket_unix_min, ` + dimensionColumns + `) = (?, ?, ?, ?, ?, ?, ?)`
-	upsertMinute     = `INSERT INTO minute VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	upsertMinute     = `INSERT INTO minute VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (bucket_unix_min, ` + dimensionColumns + `) DO UPDATE SET
     requests = requests + excluded.requests, errors = errors + excluded.errors,
     cancelled = cancelled + excluded.cancelled, prompt_tokens = prompt_tokens + excluded.prompt_tokens,
     completion_tokens = completion_tokens + excluded.completion_tokens, total_tokens = total_tokens + excluded.total_tokens,
-    cost_usd = cost_usd + excluded.cost_usd, positive_cost_usd = positive_cost_usd + excluded.positive_cost_usd,
+    cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens, cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
+    actual_usd = actual_usd + excluded.actual_usd, equivalent_usd = equivalent_usd + excluded.equivalent_usd,
+    saving_usd = saving_usd + excluded.saving_usd, unpriced_actual = unpriced_actual + excluded.unpriced_actual,
+    unpriced_equivalent = unpriced_equivalent + excluded.unpriced_equivalent,
     lat = excluded.lat`
 )
 
@@ -36,7 +46,9 @@ type minuteKey struct {
 
 type counts struct {
 	requests, errors, cancelled, prompt, completion, tokens int64
-	cost, positiveCost                                      float64
+	cacheRead, cacheWrite                                   int64
+	actualUSD, equivalentUSD, savingUSD                     float64
+	unpricedActual, unpricedEquivalent                      int64
 }
 
 type tally struct {
@@ -44,9 +56,13 @@ type tally struct {
 	lat histogram
 }
 
+func terminal(status string) bool {
+	return status == "success" || status == "error" || status == "cancelled"
+}
+
 // Ingest records terminal attempts once within the replay window. In-flight
 // rows stay eligible when they are delivered again as terminal attempts.
-func (s *Store) Ingest(ctx context.Context, rows []bifrost.Log) error {
+func (s *Store) Ingest(ctx context.Context, rows []Row) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -55,14 +71,14 @@ func (s *Store) Ingest(ctx context.Context, rows []bifrost.Log) error {
 
 // IngestPage records a page and advances the named cursor in one transaction.
 // On restart, resume strictly after pos using timestamp and ID to break ties.
-func (s *Store) IngestPage(ctx context.Context, rows []bifrost.Log, name string, pos Cursor) error {
+func (s *Store) IngestPage(ctx context.Context, rows []Row, name string, pos Cursor) error {
 	if name == "" {
 		return errors.New("request stats cursor name is empty")
 	}
 	return s.ingest(ctx, rows, name, pos)
 }
 
-func (s *Store) ingest(ctx context.Context, rows []bifrost.Log, cursor string, pos Cursor) error {
+func (s *Store) ingest(ctx context.Context, rows []Row, cursor string, pos Cursor) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if err := ingestRows(ctx, tx, rows); err != nil {
 			return err
@@ -76,7 +92,7 @@ ON CONFLICT(name) DO UPDATE SET ts = excluded.ts, id = excluded.id`, cursor, pos
 	})
 }
 
-func ingestRows(ctx context.Context, tx *sql.Tx, rows []bifrost.Log) error {
+func ingestRows(ctx context.Context, tx *sql.Tx, rows []Row) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -88,9 +104,7 @@ func ingestRows(ctx context.Context, tx *sql.Tx, rows []bifrost.Log) error {
 	now := time.Now().Unix()
 	minutes := make(map[minuteKey]*tally)
 	for _, r := range rows {
-		switch r.Status {
-		case "success", "error", "cancelled":
-		default:
+		if !terminal(r.Status) {
 			continue
 		}
 		if r.ID == "" || r.Timestamp.IsZero() {
@@ -131,10 +145,22 @@ func ingestRows(ctx context.Context, tx *sql.Tx, rows []bifrost.Log) error {
 			a.prompt += t.PromptTokens
 			a.completion += t.CompletionTokens
 			a.tokens += t.TotalTokens
+			cr, cw := t.Cache()
+			a.cacheRead += max(0, cr)
+			a.cacheWrite += max(0, cw)
 		}
-		if c := r.Cost; c != nil && !math.IsNaN(*c) && !math.IsInf(*c, 0) {
-			a.cost += *c
-			a.positiveCost += max(0, *c)
+		if c := r.Cost.ActualUSD; c != nil && !math.IsNaN(*c) && !math.IsInf(*c, 0) {
+			a.actualUSD += *c
+		} else {
+			a.unpricedActual++
+		}
+		if c := r.Cost.EquivalentUSD; c != nil && !math.IsNaN(*c) && !math.IsInf(*c, 0) {
+			a.equivalentUSD += *c
+		} else {
+			a.unpricedEquivalent++
+		}
+		if saving := r.Cost.Saving(); !math.IsNaN(saving) && !math.IsInf(saving, 0) {
+			a.savingUSD += saving
 		}
 	}
 	return flush(ctx, tx, minutes)
@@ -164,7 +190,8 @@ func flush(ctx context.Context, tx *sql.Tx, minutes map[minuteKey]*tally) error 
 			return err
 		}
 		if _, err := upsert.ExecContext(ctx, append(key, a.requests, a.errors, a.cancelled, a.prompt, a.completion,
-			a.tokens, a.cost, a.positiveCost, a.lat.encode())...); err != nil {
+			a.tokens, a.cacheRead, a.cacheWrite, a.actualUSD, a.equivalentUSD, a.savingUSD,
+			a.unpricedActual, a.unpricedEquivalent, a.lat.encode())...); err != nil {
 			return err
 		}
 	}
