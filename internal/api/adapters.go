@@ -241,10 +241,13 @@ func (a providersAdapter) put(ctx context.Context, p Provider, create bool) (Pro
 	if err != nil {
 		return Provider{}, err
 	}
-	if a.endKeyCooling != nil {
-		for _, id := range rotatedIDs {
-			_ = a.endKeyCooling(ctx, id)
-		}
+	if a.endKeyCooling != nil && len(rotatedIDs) > 0 {
+		ids := slices.Clone(rotatedIDs)
+		reconcile.AfterCommit(ctx, func(c context.Context) {
+			for _, id := range ids {
+				_ = a.endKeyCooling(c, id)
+			}
+		})
 	}
 	return a.Get(ctx, p.Name)
 }

@@ -861,3 +861,53 @@ func TestEnableProviderKey(t *testing.T) {
 		t.Errorf("unknown provider = %d, want 404", code)
 	}
 }
+
+func TestRotateSecretInsideBatchDefersCoolingReset(t *testing.T) {
+	st, rec, _ := adapterStore(t)
+	ctx := context.Background()
+	var ended []string
+	ps := NewProviders(st, rec, nil, nil, func(c context.Context, id string) error {
+		ended = append(ended, id)
+		// Calling rec.Sync here would deadlock if invoked while Batch still holds syncMu.
+		return rec.Sync(c)
+	})
+
+	created, err := ps.Create(ctx, Provider{
+		Name: "up", Kind: "openai-compatible", BaseURL: "http://up.test/v1",
+		Keys: []ProviderKey{{Name: "main", Value: "k1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyID := created.Keys[0].ID
+
+	// A rolled-back Batch must NOT invoke EndKeyCooling.
+	if err := rec.Batch(ctx, func(bctx context.Context) error {
+		if _, err := ps.Update(bctx, Provider{
+			Name: "up", Kind: "openai-compatible", BaseURL: "http://up.test/v1",
+			Keys: []ProviderKey{{Name: "main", Value: "k2"}},
+		}); err != nil {
+			return err
+		}
+		return errors.New("abort batch")
+	}); err == nil {
+		t.Fatal("expected aborted batch to fail")
+	}
+	if len(ended) != 0 {
+		t.Fatalf("aborted batch called EndKeyCooling: %v", ended)
+	}
+
+	// A committed Batch must run EndKeyCooling after releasing syncMu (so rec.Sync succeeds without deadlock).
+	if err := rec.Batch(ctx, func(bctx context.Context) error {
+		_, err := ps.Update(bctx, Provider{
+			Name: "up", Kind: "openai-compatible", BaseURL: "http://up.test/v1",
+			Keys: []ProviderKey{{Name: "main", Value: "k2"}},
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("committed batch failed: %v", err)
+	}
+	if !slices.Equal(ended, []string{keyID}) {
+		t.Fatalf("committed batch EndKeyCooling = %v, want [%s]", ended, keyID)
+	}
+}

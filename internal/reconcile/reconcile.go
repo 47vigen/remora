@@ -248,10 +248,34 @@ func (r *Reconciler) Change(ctx context.Context, fn func(ctx context.Context, tx
 	return fmt.Errorf("reconcile: change: %w", err)
 }
 
+type afterCommitKey struct{}
+
+type afterCommitList struct {
+	fns []func(context.Context)
+}
+
+// AfterCommit runs fn immediately when ctx is not inside a Batch, or defers it until the enclosing Batch commits and
+// releases syncMu. A failed or rolled-back Batch drops deferred hooks.
+func AfterCommit(ctx context.Context, fn func(context.Context)) {
+	if list, ok := ctx.Value(afterCommitKey{}).(*afterCommitList); ok && list != nil {
+		list.fns = append(list.fns, fn)
+		return
+	}
+	fn(ctx)
+}
+
 // Batch runs fn as one Change: every Change made with the context fn receives joins its store transaction and its
 // one strict pass, so they are committed together or not at all.
 func (r *Reconciler) Batch(ctx context.Context, fn func(ctx context.Context) error) error {
-	return r.Change(ctx, func(ctx context.Context, tx *store.Tx) error { return fn(store.WithTx(ctx, tx)) })
+	var hooks afterCommitList
+	batchCtx := context.WithValue(ctx, afterCommitKey{}, &hooks)
+	if err := r.Change(batchCtx, func(ctx context.Context, tx *store.Tx) error { return fn(store.WithTx(ctx, tx)) }); err != nil {
+		return err
+	}
+	for _, hook := range hooks.fns {
+		hook(ctx)
+	}
+	return nil
 }
 
 // SyncAll runs every Also function and then one Sync pass. Every step runs; the errors are joined.
