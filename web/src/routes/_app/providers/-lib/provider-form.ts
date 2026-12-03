@@ -15,6 +15,7 @@ export const GROUP_LABELS: Record<DisplayGroup, string> = {
 export const PROVIDER_KINDS = [
   "builtin",
   "openai-compatible",
+  "surplus",
   "typesafe-compatible",
   "soniox",
 ] as const satisfies readonly Provider["kind"][];
@@ -50,6 +51,8 @@ export type ProviderDraft = {
   name: string;
   baseUrl: string;
   allowPrivateNetwork: boolean;
+  minDiscount: number | null;
+  zdr: boolean;
   keys: { name: string; value: string }[];
 };
 
@@ -75,6 +78,8 @@ export function emptyDraft(kind: Provider["kind"]): ProviderDraft {
     name: kind === "soniox" ? SPEECH_PROVIDER_NAME : "",
     baseUrl: "",
     allowPrivateNetwork: false,
+    minDiscount: null,
+    zdr: false,
     keys: [{ name: "default", value: "" }],
   };
 }
@@ -87,6 +92,8 @@ export function fromProvider(p: Provider): ProviderDraft {
     name: p.name,
     baseUrl: p.base_url ?? "",
     allowPrivateNetwork: p.allow_private_network ?? false,
+    minDiscount: p.min_discount ?? null,
+    zdr: p.zdr ?? false,
     keys: (p.keys ?? []).map((k) => ({ name: k.name, value: "" })),
   };
 }
@@ -125,6 +132,11 @@ export function validateProviderDraft(d: ProviderDraft, isEdit: boolean): DraftE
     }
   }
 
+  if (d.kind === "surplus" && d.minDiscount !== null) {
+    if (!Number.isInteger(d.minDiscount) || d.minDiscount < 0 || d.minDiscount > 100)
+      errors.minDiscount = "Use a whole number from 0 to 100, or leave it empty.";
+  }
+
   const filled = d.keys.filter((k) => k.value.trim() !== "");
   if (filled.some((k) => k.name.trim() === "")) errors.keys = "Name every key.";
   else if (takesOneKey(d.kind) && d.keys.filter((k) => k.name.trim() !== "" || k.value.trim() !== "").length > 1)
@@ -140,6 +152,10 @@ function common(d: ProviderDraft): ProviderWritable {
   if (hasBaseUrl(d.kind)) {
     body.base_url = d.baseUrl.trim();
     body.allow_private_network = d.allowPrivateNetwork;
+  }
+  if (d.kind === "surplus") {
+    if (d.minDiscount !== null) body.min_discount = d.minDiscount;
+    body.zdr = d.zdr;
   }
   return body;
 }

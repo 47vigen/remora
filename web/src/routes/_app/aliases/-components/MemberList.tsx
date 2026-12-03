@@ -2,7 +2,7 @@ import { ArrowDown, ArrowUp, Grip, Xmark } from "@gravity-ui/icons";
 import { Button, Chip, ListBox } from "@heroui/react";
 import { useDragAndDrop } from "react-aria-components";
 
-import { memberKind, thinkingOf } from "../-lib/alias-form";
+import { coolingStatus, memberKind, thinkingOf } from "../-lib/alias-form";
 import { ProviderIcon } from "../../../../components/provider-icon/ProviderIcon";
 
 const successPercent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
@@ -65,6 +65,7 @@ export function MemberList({
         const index = members.indexOf(ref);
         const { base, level } = thinkingOf(ref);
         const rate = successRates?.get(base);
+        const coolingKind = coolingStatus(ref, cooling);
         return (
           <ListBox.Item id={ref} textValue={ref} className="flex items-center gap-2.5 rounded-none px-2 py-1.5">
             <Grip aria-hidden="true" className="text-muted size-4 shrink-0 cursor-grab" />
@@ -88,9 +89,11 @@ export function MemberList({
                 </Chip.Label>
               </Chip>
             ) : null}
-            {cooling.has(ref) ? (
+            {coolingKind ? (
               <Chip size="sm" variant="soft" color="warning">
-                <Chip.Label className="text-[11px]">cooling</Chip.Label>
+                <Chip.Label className="text-[11px]">
+                  {coolingKind === "provider" ? "whole provider (no credit)" : "cooling"}
+                </Chip.Label>
               </Chip>
             ) : null}
             {successRates ? (

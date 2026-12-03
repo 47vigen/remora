@@ -10,9 +10,11 @@ import {
   Input,
   InputGroup,
   Label,
+  NumberField,
   Radio,
   RadioGroup,
   SearchField,
+  Switch,
   TextField,
 } from "@heroui/react";
 import { type ReactNode, useState } from "react";
@@ -159,6 +161,8 @@ export function ProviderForm({
                   kind,
                   type: kind === "builtin" ? draft.type : "",
                   name: kind === "soniox" ? SPEECH_PROVIDER_NAME : kind === "builtin" ? draft.type : "",
+                  minDiscount: kind === "surplus" ? draft.minDiscount : null,
+                  zdr: kind === "surplus" ? draft.zdr : false,
                   keys: takesOneKey(kind) ? draft.keys.slice(0, 1) : draft.keys,
                 });
               }}
@@ -256,6 +260,37 @@ export function ProviderForm({
                 <Description>Needed when the base URL points at this machine or the local network.</Description>
               </Checkbox.Content>
             </Checkbox>
+          </>
+        ) : null}
+
+        {draft.kind === "surplus" ? (
+          <>
+            <NumberField
+              value={draft.minDiscount ?? Number.NaN}
+              onChange={(v) => set({ minDiscount: Number.isNaN(v) ? null : v })}
+              minValue={0}
+              maxValue={100}
+              step={1}
+              isInvalid={errors.minDiscount !== undefined}
+            >
+              <Label>Minimum discount</Label>
+              <NumberField.Group>
+                <NumberField.Input className="font-mono" placeholder="No floor" />
+              </NumberField.Group>
+              <Description>
+                Requests above this price are refused instead of billed; embeddings are not floored
+              </Description>
+              <FieldError>{errors.minDiscount}</FieldError>
+            </NumberField>
+            <Switch isSelected={draft.zdr} onChange={(zdr) => set({ zdr })}>
+              <Switch.Content>
+                <Switch.Control>
+                  <Switch.Thumb />
+                </Switch.Control>
+                <Label>Zero data retention</Label>
+              </Switch.Content>
+              <Description>Route requests through zero-data-retention endpoints only.</Description>
+            </Switch>
           </>
         ) : null}
       </Block>

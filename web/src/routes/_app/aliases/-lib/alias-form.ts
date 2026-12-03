@@ -1,4 +1,4 @@
-import type { Alias, AliasKind, ChainTarget, RoutingStrategy } from "../../../../client";
+import type { Alias, AliasKind, ChainTarget, MarketModel, RoutingStrategy } from "../../../../client";
 
 /** The shared alias kinds, in the order the editor offers them. */
 export const ALIAS_KINDS = ["chat", "embeddings", "transcription", "decisions"] as const satisfies readonly AliasKind[];
@@ -34,7 +34,13 @@ export type AliasDraft = {
 };
 
 /** One step of a compiled chain as the preview shows it. */
-export type AliasTarget = { provider: string; model: string; cooling: boolean; coolingUntil?: string };
+export type AliasTarget = {
+  provider: string;
+  model: string;
+  cooling: boolean;
+  coolingUntil?: string;
+  market?: MarketModel;
+};
 
 /** Anything that names a provider and, when known, the models it serves (an API provider or an account group). */
 export type ModelSource = { name: string; models?: readonly string[] };
@@ -125,11 +131,24 @@ export function aliasFromDraft(d: AliasDraft): Alias {
 }
 
 export function toAliasTargets(targets: readonly ChainTarget[]): AliasTarget[] {
-  return targets.map((t) =>
-    t.cooling_until
-      ? { provider: t.provider, model: t.model, cooling: true, coolingUntil: t.cooling_until }
-      : { provider: t.provider, model: t.model, cooling: false },
-  );
+  return targets.map((t) => ({
+    provider: t.provider,
+    model: t.model,
+    cooling: Boolean(t.cooling_until),
+    ...(t.cooling_until ? { coolingUntil: t.cooling_until } : {}),
+    ...(t.market ? { market: t.market } : {}),
+  }));
+}
+
+/**
+ * Checks whether a member ref is cooling directly or via a provider-wide `<provider>/*` cooldown.
+ */
+export function coolingStatus(ref: string, cooling: ReadonlySet<string>): "provider" | "member" | false {
+  const { base } = thinkingOf(ref);
+  const slash = base.indexOf("/");
+  if (slash > 0 && cooling.has(`${base.slice(0, slash)}/*`)) return "provider";
+  if (cooling.has(ref) || cooling.has(base)) return "member";
+  return false;
 }
 
 /** One row of the fallback pipeline: a member, or a member of a nested alias, at its nesting depth. */
@@ -144,6 +163,7 @@ export type ChainNode = {
   serving?: boolean;
   /** An alias that is not in the loaded list, or one that contains itself. */
   problem?: "unknown" | "cycle";
+  market?: MarketModel;
 };
 
 /** Expands members depth-first through nested aliases, in the order a request walks them. */
@@ -152,6 +172,7 @@ export function chainNodes(
   aliasMembers: ReadonlyMap<string, readonly string[]>,
   coolingUntil: ReadonlyMap<string, string>,
   self: string,
+  marketByRef?: ReadonlyMap<string, MarketModel>,
 ): ChainNode[] {
   const nodes: ChainNode[] = [];
   let position = 0;
@@ -159,9 +180,11 @@ export function chainNodes(
   const walk = (refs: readonly string[], depth: number, path: ReadonlySet<string>) => {
     for (const ref of refs) {
       if (memberKind(ref) === "model") {
-        const until = coolingUntil.get(ref);
+        const slash = ref.indexOf("/");
+        const until = coolingUntil.get(ref) ?? (slash > 0 ? coolingUntil.get(`${ref.slice(0, slash)}/*`) : undefined);
         const serving = !served && until === undefined;
         served ||= serving;
+        const market = marketByRef?.get(ref);
         nodes.push({
           ref,
           depth,
@@ -169,6 +192,7 @@ export function chainNodes(
           position: ++position,
           serving,
           ...(until ? { coolingUntil: until } : {}),
+          ...(market ? { market } : {}),
         });
         continue;
       }

@@ -54,7 +54,8 @@ const providers = [
 test("one section per provider; Refresh all posts the provider and reports skipped accounts", async () => {
   const posted: unknown[] = [];
   renderRoute("/quota", async (req, url) => {
-    if (url.pathname === "/api/quota" && req.method === "GET") return Response.json({ items: providers, total: 2 });
+    if (url.pathname === "/api/quota" && req.method === "GET")
+      return Response.json({ items: providers, total: 2, balances: [] });
     if (url.pathname === "/api/quota/refresh" && req.method === "POST") {
       posted.push(await req.json());
       return Response.json({ queued: [], skipped: ["1"] }, { status: 202 });
@@ -69,7 +70,7 @@ test("one section per provider; Refresh all posts the provider and reports skipp
 
 test("quota sends the page, search and provider filter to the server", async () => {
   const { requests } = renderRoute("/quota?page=2&q=Pro&provider=antigravity", (_req, url) => {
-    if (url.pathname === "/api/quota") return Response.json({ items: [providers[0]], total: 26 });
+    if (url.pathname === "/api/quota") return Response.json({ items: [providers[0]], total: 26, balances: [] });
   });
   expect(await screen.findByText("26–26 of 26")).toBeInTheDocument();
   expect(screen.getByText("a@example.test")).toBeInTheDocument();
@@ -80,4 +81,23 @@ test("quota sends the page, search and provider filter to the server", async () 
     q: "Pro",
     provider: "antigravity",
   });
+});
+
+test("renders Surplus balances section above subscription quota", async () => {
+  renderRoute("/quota", (_req, url) => {
+    if (url.pathname === "/api/quota")
+      return Response.json({
+        items: providers,
+        total: 2,
+        balances: [
+          { provider: "sp", credit_usd: 1.5, checked_at: new Date().toISOString(), error: null },
+          { provider: "sp-err", credit_usd: 0, checked_at: new Date().toISOString(), error: "balance 401" },
+        ],
+      });
+  });
+  const balances = await screen.findByRole("region", { name: "Balances" });
+  expect(within(balances).getByText("sp")).toBeInTheDocument();
+  expect(within(balances).getByText("$1.50")).toBeInTheDocument();
+  expect(within(balances).getByText("sp-err")).toBeInTheDocument();
+  expect(within(balances).getByText("balance 401")).toBeInTheDocument();
 });

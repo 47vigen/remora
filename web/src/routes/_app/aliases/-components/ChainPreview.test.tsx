@@ -40,3 +40,39 @@ test("an empty draft explains what the preview shows", () => {
   render(<ChainPreview isLoading={false} nodes={[]} />);
   expect(screen.getByText("Name the alias and add members to see the targets it tries, in order.")).toBeInTheDocument();
 });
+
+test("shows effective input/output price and healthy sellers for a market target", () => {
+  render(
+    <ChainPreview
+      isLoading={false}
+      targets={1}
+      nodes={[
+        {
+          ref: "sp/m1",
+          depth: 0,
+          kind: "model",
+          position: 1,
+          serving: true,
+          market: {
+            model: "m1",
+            input: 0.9,
+            output: 1.8,
+            cache_read: null,
+            cache_write: null,
+            direct_input: 1,
+            direct_output: 2,
+            direct_cache_read: null,
+            direct_cache_write: null,
+            healthy_sellers: 4,
+            discount_pct: 10,
+            trend: null,
+          },
+        },
+      ]}
+    />,
+  );
+  const item = screen.getByRole("listitem");
+  expect(item).toHaveTextContent("$0.90");
+  expect(item).toHaveTextContent("$1.80");
+  expect(item).toHaveTextContent("4 sellers");
+});

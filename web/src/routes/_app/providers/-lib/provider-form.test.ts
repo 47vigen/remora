@@ -14,6 +14,8 @@ const base: ProviderDraft = {
   name: "openrouter",
   baseUrl: "",
   allowPrivateNetwork: false,
+  minDiscount: null,
+  zdr: false,
   keys: [{ name: "main", value: "k1" }],
 };
 
@@ -127,6 +129,46 @@ test("fromProvider fills the draft with key names and no values", () => {
     name: "local",
     baseUrl: "http://h",
     allowPrivateNetwork: false,
+    minDiscount: null,
+    zdr: false,
     keys: [{ name: "main", value: "" }],
   });
+});
+
+test("surplus draft sends no base_url, sends min_discount when set, and omits when empty", () => {
+  expect(displayGroup("surplus")).toBe("api_key");
+  const sp: ProviderDraft = {
+    ...base,
+    kind: "surplus",
+    type: "",
+    name: "sp",
+    baseUrl: "https://ignored.example/v1",
+    minDiscount: 30,
+    zdr: true,
+  };
+  expect(validateProviderDraft(sp, false)).toEqual({});
+  expect(validateProviderDraft({ ...sp, minDiscount: 101 }, false).minDiscount).toBeDefined();
+  expect(validateProviderDraft({ ...sp, minDiscount: -1 }, false).minDiscount).toBeDefined();
+
+  const withFloor = toCreateBody(sp);
+  expect(withFloor).not.toHaveProperty("base_url");
+  expect(withFloor).not.toHaveProperty("allow_private_network");
+  expect(withFloor).toMatchObject({ name: "sp", kind: "surplus", min_discount: 30, zdr: true });
+
+  const noFloor = toCreateBody({ ...sp, minDiscount: null, zdr: false });
+  expect(noFloor).not.toHaveProperty("base_url");
+  expect(noFloor).not.toHaveProperty("min_discount");
+  expect(noFloor).toMatchObject({ name: "sp", kind: "surplus", zdr: false });
+
+  expect(
+    fromProvider({
+      name: "sp",
+      kind: "surplus",
+      min_discount: 30,
+      zdr: true,
+      key_count: 1,
+      status: "ok",
+      keys: [{ name: "main" }],
+    }),
+  ).toMatchObject({ kind: "surplus", minDiscount: 30, zdr: true });
 });

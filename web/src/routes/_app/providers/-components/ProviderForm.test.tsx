@@ -77,3 +77,45 @@ test("a key value is hidden until revealed", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Show key 1 value" }));
   expect(value).toHaveAttribute("type", "text");
 });
+
+test("surplus hides base URL and offers minimum discount and zero data retention", async () => {
+  let latest: ProviderDraft | undefined;
+  function SurplusHarness() {
+    const [draft, setDraft] = useState(emptyDraft("builtin"));
+    return (
+      <ProviderForm
+        draft={draft}
+        errors={{}}
+        isEdit={false}
+        keyHints={[]}
+        isPending={false}
+        onChange={(next) => {
+          latest = next;
+          setDraft(next);
+        }}
+        onSubmit={() => {}}
+        onCancel={() => {}}
+      />
+    );
+  }
+  render(<SurplusHarness />);
+
+  await userEvent.click(screen.getByRole("radio", { name: "Surplus" }));
+  expect(screen.queryByRole("textbox", { name: "Base URL" })).toBeNull();
+  const discount = screen.getByRole("textbox", { name: "Minimum discount" });
+  expect(discount).toBeInTheDocument();
+  expect(
+    screen.getByText("Requests above this price are refused instead of billed; embeddings are not floored"),
+  ).toBeInTheDocument();
+  const zdr = screen.getByRole("switch", { name: "Zero data retention" });
+  expect(zdr).toBeEnabled();
+
+  await userEvent.type(discount, "30");
+  await userEvent.click(zdr);
+  expect(latest?.minDiscount).toBe(30);
+  expect(latest?.zdr).toBe(true);
+
+  await userEvent.clear(discount);
+  await userEvent.tab();
+  expect(latest?.minDiscount).toBeNull();
+});

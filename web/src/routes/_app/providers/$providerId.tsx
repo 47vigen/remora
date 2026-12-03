@@ -7,6 +7,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import {
   deleteAccountMutation,
   deleteProviderMutation,
+  getProviderMarketOptions,
   getProviderOptions,
   listAccountStrategiesOptions,
   listAccountsOptions,
@@ -25,6 +26,8 @@ import { type ListSearch, parseListSearch } from "../../../lib/list-search";
 import { getOAuthProviderLabel, getProviderLabel, isOAuthProvider } from "../../../lib/providers";
 import { invalidateOps } from "../../../lib/query";
 import { StrategyIcon, StrategyValue } from "../../../lib/routing";
+import { formatRelative } from "../../../lib/time";
+import { useNow } from "../../../lib/use-now";
 import { AccountLoginDialog } from "./-components/AccountLoginDialog";
 import { AccountsTable } from "./-components/AccountsTable";
 import { ProviderEditorDrawer } from "./-components/ProviderEditorDrawer";
@@ -335,7 +338,12 @@ function ApiKeyProvider({ providerId }: { providerId: string }) {
   const go = useNavigate();
   const qc = useQueryClient();
   const [deleting, setDeleting] = useState(false);
+  const now = useNow(60_000);
   const provider = useQuery(getProviderOptions({ path: { name: providerId } }));
+  const market = useQuery({
+    ...getProviderMarketOptions({ path: { name: providerId } }),
+    enabled: provider.data?.kind === "surplus",
+  });
   const test = useMutation({
     ...testProviderMutation(),
     onSuccess: (r) => {
@@ -437,6 +445,25 @@ function ApiKeyProvider({ providerId }: { providerId: string }) {
           <SpecSheet.Item label="Base URL" mono wide>
             <span title={p.base_url}>{p.base_url}</span>
           </SpecSheet.Item>
+        ) : null}
+        {p.kind === "surplus" ? (
+          <>
+            <SpecSheet.Item label="Balance" mono>
+              {p.balance_usd != null ? `$${p.balance_usd.toFixed(2)}` : "Unknown"}
+            </SpecSheet.Item>
+            <SpecSheet.Item label="Minimum discount">
+              {p.min_discount ? `${p.min_discount} % off or better` : "No floor"}
+            </SpecSheet.Item>
+            <SpecSheet.Item label="Zero data retention">{p.zdr ? "On" : "Off"}</SpecSheet.Item>
+            <SpecSheet.Item label="Market read" mono>
+              {market.data?.fetched_at ? formatRelative(market.data.fetched_at, new Date(now)) : "Never"}
+            </SpecSheet.Item>
+            {market.data?.error ? (
+              <SpecSheet.Item label="Last market error" wide tone="danger">
+                <span title={market.data.error}>{market.data.error}</span>
+              </SpecSheet.Item>
+            ) : null}
+          </>
         ) : null}
         <SpecSheet.Item label="Keys" mono>
           {p.key_count}

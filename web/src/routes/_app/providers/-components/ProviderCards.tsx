@@ -14,6 +14,11 @@ const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 function target(p: Provider): string {
   if (p.kind === "builtin") return p.type ? getProviderLabel(p.type) : "";
+  if (p.kind === "surplus") {
+    const balance = p.balance_usd != null ? `$${p.balance_usd.toFixed(2)}` : "Unknown";
+    const floor = p.min_discount ? `${p.min_discount} % off or better` : "No floor";
+    return `${balance} · ${floor}`;
+  }
   return p.base_url ?? "";
 }
 
