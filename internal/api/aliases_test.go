@@ -306,3 +306,45 @@ func TestFromGenAliasStrategy(t *testing.T) {
 		check(fmt.Sprintf(`{"name":"s-%s","kind":"chat","members":["or/a"],"strategy":%q}`, st, st), string(st))
 	}
 }
+
+func TestCompileAliasMarket(t *testing.T) {
+	env := newTestEnv(t)
+	env.providers.m = map[string]Provider{
+		"sp":   {Name: "sp", Kind: "surplus"},
+		"up-a": {Name: "up-a", Kind: "openai-compatible", BaseURL: "http://up-a.test/v1"},
+	}
+	in := int64(900)
+	out := int64(1800)
+	env.surplus.setMarket(map[string]surplusQuote{
+		"m": {Input: &in, Output: &out, HealthySellers: 2},
+	}, time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC), "")
+
+	code, body := env.do(t, env.client, http.MethodPost, "/api/aliases/compile", `{"name":"draft","kind":"chat","members":["sp/m","up-a/m"]}`)
+	if code != http.StatusOK {
+		t.Fatalf("compile = %d %s", code, body)
+	}
+	var resp struct {
+		Targets []struct {
+			Provider string `json:"provider"`
+			Model    string `json:"model"`
+			Market   *struct {
+				Model          string   `json:"model"`
+				Input          *float64 `json:"input"`
+				Output         *float64 `json:"output"`
+				HealthySellers int      `json:"healthy_sellers"`
+			} `json:"market"`
+		} `json:"targets"`
+	}
+	decode(t, body, &resp)
+	if len(resp.Targets) != 2 {
+		t.Fatalf("targets = %s", body)
+	}
+	if resp.Targets[0].Market == nil || resp.Targets[0].Market.Model != "m" ||
+		resp.Targets[0].Market.Input == nil || *resp.Targets[0].Market.Input != 0.0009 ||
+		resp.Targets[0].Market.HealthySellers != 2 {
+		t.Errorf("targets[0].market = %+v", resp.Targets[0].Market)
+	}
+	if resp.Targets[1].Market != nil {
+		t.Errorf("targets[1].market = %+v, want nil", resp.Targets[1].Market)
+	}
+}

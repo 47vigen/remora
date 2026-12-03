@@ -354,6 +354,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 		Costs:     api.NewCosts(st),
 		Pricer:    pricer,
 		Quota:     api.NewQuota(accts, qs),
+		Surplus:   surplusWorker,
 		Tail:      liveTail,
 		Audit:     st,
 		Auth:      authSvc,

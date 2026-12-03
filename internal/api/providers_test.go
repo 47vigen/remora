@@ -384,3 +384,136 @@ func TestFromGenProviderSurplus(t *testing.T) {
 		})
 	}
 }
+
+func TestGetProviderMarket(t *testing.T) {
+	env := newTestEnv(t)
+	env.providers.m = map[string]Provider{
+		"sp": {Name: "sp", Kind: "surplus"},
+		"up": {Name: "up", Kind: "openai-compatible", BaseURL: "http://up.test/v1"},
+	}
+
+	// Non-surplus and missing providers return 404.
+	for _, name := range []string{"up", "missing"} {
+		code, body := env.do(t, env.client, http.MethodGet, "/api/providers/"+name+"/market", "")
+		if code != http.StatusNotFound || errCode(t, body) != "not_found" {
+			t.Errorf("GET /market (%s) = %d %s, want 404 not_found", name, code, body)
+		}
+	}
+
+	// Before first successful read: 200 with empty models and null fetched_at.
+	code, body := env.do(t, env.client, http.MethodGet, "/api/providers/sp/market", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /market (initial) = %d %s", code, body)
+	}
+	var initial struct {
+		FetchedAt *time.Time `json:"fetched_at"`
+		Error     *string    `json:"error"`
+		Models    []any      `json:"models"`
+	}
+	decode(t, body, &initial)
+	if initial.FetchedAt != nil || initial.Error != nil || initial.Models == nil || len(initial.Models) != 0 {
+		t.Fatalf("initial market = %s, want fetched_at null, error null, models []", body)
+	}
+
+	// Snapshot populated: prices converted from micro-USD to USD per 1M tokens.
+	fetchedAt := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	in := int64(900)
+	out := int64(1800)
+	dirIn := int64(1000)
+	dirOut := int64(2000)
+	disc := 10.0
+	env.surplus.setMarket(map[string]surplusQuote{
+		"m1": {
+			Input:          &in,
+			Output:         &out,
+			DirectInput:    &dirIn,
+			DirectOutput:   &dirOut,
+			HealthySellers: 3,
+			DiscountPct:    &disc,
+			Trend:          &surplusTrend{CurrentPct: 10, PreviousPct: 8, Direction: "up"},
+		},
+	}, fetchedAt, "")
+
+	code, body = env.do(t, env.client, http.MethodGet, "/api/providers/sp/market", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /market = %d %s", code, body)
+	}
+	var snap struct {
+		FetchedAt *time.Time `json:"fetched_at"`
+		Error     *string    `json:"error"`
+		Models    []struct {
+			Model            string   `json:"model"`
+			Input            *float64 `json:"input"`
+			Output           *float64 `json:"output"`
+			CacheRead        *float64 `json:"cache_read"`
+			CacheWrite       *float64 `json:"cache_write"`
+			DirectInput      *float64 `json:"direct_input"`
+			DirectOutput     *float64 `json:"direct_output"`
+			DirectCacheRead  *float64 `json:"direct_cache_read"`
+			DirectCacheWrite *float64 `json:"direct_cache_write"`
+			HealthySellers   int      `json:"healthy_sellers"`
+			DiscountPct      *float64 `json:"discount_pct"`
+			Trend            *struct {
+				CurrentPct  float64 `json:"current_pct"`
+				PreviousPct float64 `json:"previous_pct"`
+				Direction   string  `json:"direction"`
+			} `json:"trend"`
+		} `json:"models"`
+	}
+	decode(t, body, &snap)
+	if snap.FetchedAt == nil || !snap.FetchedAt.Equal(fetchedAt) || snap.Error != nil || len(snap.Models) != 1 {
+		t.Fatalf("market = %s", body)
+	}
+	m := snap.Models[0]
+	if m.Model != "m1" || m.Input == nil || *m.Input != 0.0009 || m.Output == nil || *m.Output != 0.0018 ||
+		m.CacheRead != nil || m.CacheWrite != nil ||
+		m.DirectInput == nil || *m.DirectInput != 0.001 || m.DirectOutput == nil || *m.DirectOutput != 0.002 ||
+		m.DirectCacheRead != nil || m.DirectCacheWrite != nil ||
+		m.HealthySellers != 3 || m.DiscountPct == nil || *m.DiscountPct != 10 ||
+		m.Trend == nil || m.Trend.CurrentPct != 10 || m.Trend.PreviousPct != 8 || m.Trend.Direction != "up" {
+		t.Errorf("market model = %+v", m)
+	}
+
+	// Provider output carries balance_usd (null before read, number after read).
+	code, body = env.do(t, env.client, http.MethodGet, "/api/providers/sp", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /providers/sp = %d %s", code, body)
+	}
+	var raw map[string]any
+	decode(t, body, &raw)
+	if v, has := raw["balance_usd"]; has && v != nil {
+		t.Errorf("balance_usd before read = %v, want null or absent", v)
+	}
+	env.surplus.setBalance("sp", 1500000, fetchedAt, "")
+	code, body = env.do(t, env.client, http.MethodGet, "/api/providers/sp", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /providers/sp = %d %s", code, body)
+	}
+	decode(t, body, &raw)
+	if raw["balance_usd"] != 1.5 {
+		t.Errorf("balance_usd after read = %v, want 1.5", raw["balance_usd"])
+	}
+}
+
+func TestGetProviderModelsSurplus(t *testing.T) {
+	env := newTestEnv(t)
+	env.providers.m = map[string]Provider{
+		"sp": {Name: "sp", Kind: "surplus"},
+	}
+	// If the engine Models method is called for "sp", it would return "wrong/from-engine".
+	env.providers.models = map[string][]string{"sp": {"from-engine"}}
+	env.surplus.setModels([]string{"alpha", "beta"})
+
+	code, body := env.do(t, env.client, http.MethodGet, "/api/providers/sp/models", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /models = %d %s", code, body)
+	}
+	var got struct{ Models []string }
+	decode(t, body, &got)
+	if !slices.Equal(got.Models, []string{"sp/alpha", "sp/beta"}) {
+		t.Errorf("models = %v, want [sp/alpha sp/beta]", got.Models)
+	}
+	if env.providers.modelsCalled["sp"] > 0 {
+		t.Errorf("engine Models was called %d times for surplus provider, want 0", env.providers.modelsCalled["sp"])
+	}
+}

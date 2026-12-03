@@ -159,3 +159,59 @@ func TestQuotaNotImplemented(t *testing.T) {
 		}
 	}
 }
+
+func TestGetQuotaBalances(t *testing.T) {
+	env := newTestEnv(t)
+
+	// No Surplus providers: balances is [].
+	code, body := env.do(t, env.client, http.MethodGet, "/api/quota", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/quota = %d %s", code, body)
+	}
+	var resp struct {
+		Balances []struct {
+			Provider  string    `json:"provider"`
+			CreditUSD float64   `json:"credit_usd"`
+			CheckedAt time.Time `json:"checked_at"`
+			Error     *string   `json:"error"`
+		} `json:"balances"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Balances == nil || len(resp.Balances) != 0 {
+		t.Fatalf("balances with no surplus provider = %s, want []", body)
+	}
+
+	checkedAt := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	env.providers.m = map[string]Provider{
+		"sp": {Name: "sp", Kind: "surplus"},
+		"up": {Name: "up", Kind: "openai-compatible", BaseURL: "http://up.test/v1"},
+	}
+	env.surplus.setBalance("sp", 1500000, checkedAt, "")
+
+	code, body = env.do(t, env.client, http.MethodGet, "/api/quota", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/quota = %d %s", code, body)
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Balances) != 1 || resp.Balances[0].Provider != "sp" || resp.Balances[0].CreditUSD != 1.5 ||
+		!resp.Balances[0].CheckedAt.Equal(checkedAt) || resp.Balances[0].Error != nil {
+		t.Fatalf("balances = %+v, body = %s", resp.Balances, body)
+	}
+
+	// provider filter excludes non-matching Surplus providers.
+	code, body = env.do(t, env.client, http.MethodGet, "/api/quota?provider=other", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/quota?provider=other = %d %s", code, body)
+	}
+	resp.Balances = nil
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Balances == nil || len(resp.Balances) != 0 {
+		t.Errorf("filtered balances = %s, want []", body)
+	}
+}

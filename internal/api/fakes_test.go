@@ -16,15 +16,17 @@ import (
 	"github.com/47vigen/remora/internal/engine/bifrost"
 	"github.com/47vigen/remora/internal/quota"
 	"github.com/47vigen/remora/internal/store"
+	"github.com/47vigen/remora/internal/surplus"
 )
 
 // In-memory port fakes. Later tasks extend them as their handlers need.
 
 type fakeProviders struct {
-	mu     sync.Mutex
-	m      map[string]Provider
-	models map[string][]string
-	test   map[string]ProviderTest // Test's answer per provider; OK when absent
+	mu           sync.Mutex
+	m            map[string]Provider
+	models       map[string][]string
+	modelsCalled map[string]int
+	test         map[string]ProviderTest // Test's answer per provider; OK when absent
 }
 
 func (f *fakeProviders) setTest(name string, r ProviderTest) {
@@ -93,7 +95,14 @@ func (f *fakeProviders) Models(ctx context.Context, name string) ([]string, erro
 	if _, err := f.Get(ctx, name); err != nil {
 		return nil, err
 	}
-	return f.models[name], nil
+	f.mu.Lock()
+	if f.modelsCalled == nil {
+		f.modelsCalled = map[string]int{}
+	}
+	f.modelsCalled[name]++
+	out := slices.Clone(f.models[name])
+	f.mu.Unlock()
+	return out, nil
 }
 
 func (f *fakeProviders) Test(_ context.Context, name string) (ProviderTest, error) {
@@ -740,4 +749,64 @@ func (f *fakeQuota) Refresh(_ context.Context, accountID, provider string) ([]st
 	defer f.mu.Unlock()
 	f.refreshed = append(f.refreshed, [2]string{accountID, provider})
 	return f.queued, f.skipped, f.err
+}
+
+type (
+	surplusQuote = surplus.Quote
+	surplusTrend = surplus.Trend
+)
+
+type fakeSurplus struct {
+	mu       sync.Mutex
+	markets  map[string]surplus.Quote
+	at       time.Time
+	err      string
+	models   []string
+	balances map[string]surplus.Balance
+}
+
+func (f *fakeSurplus) setMarket(m map[string]surplus.Quote, at time.Time, errMsg string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.markets = m
+	f.at = at
+	f.err = errMsg
+}
+
+func (f *fakeSurplus) setModels(models []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.models = slices.Clone(models)
+}
+
+func (f *fakeSurplus) setBalance(provider string, microUSD int64, at time.Time, errMsg string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.balances == nil {
+		f.balances = map[string]surplus.Balance{}
+	}
+	f.balances[provider] = surplus.Balance{CreditMicroUSD: microUSD, CheckedAt: at, Err: errMsg}
+}
+
+func (f *fakeSurplus) MarketStatus() (map[string]surplus.Quote, time.Time, string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make(map[string]surplus.Quote, len(f.markets))
+	for k, v := range f.markets {
+		out[k] = v
+	}
+	return out, f.at, f.err
+}
+
+func (f *fakeSurplus) Models() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.models)
+}
+
+func (f *fakeSurplus) Balance(provider string) (surplus.Balance, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.balances[provider]
+	return b, ok
 }

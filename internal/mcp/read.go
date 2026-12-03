@@ -67,8 +67,8 @@ const inspectKinds = "providers, accounts, aliases, keys, tokens, cooling, quota
 func addRead(s *sdk.Server, c *gen.ClientWithResponses) {
 	add(s, &sdk.Tool{
 		Name: "remora_inspect",
-		Description: "List or show one: providers, accounts, aliases (with the compiled chain and cooling), keys " +
-			"(with usage), tokens (listed only), cooling, quota, account_strategies, logins (by state), audit (paged management actions).",
+		Description: "List or show one: providers (with Surplus credit balance_usd), accounts, aliases (with the compiled chain, cooling and Surplus market prices), keys " +
+			"(with usage), tokens (listed only), cooling, quota (with Surplus credit balances), account_strategies, logins (by state), audit (paged management actions).",
 		Annotations: readOnly,
 	}, func(ctx context.Context, in InspectIn) (any, error) { return inspect(ctx, c, in) })
 
@@ -95,7 +95,7 @@ func addRead(s *sdk.Server, c *gen.ClientWithResponses) {
 
 	add(s, &sdk.Tool{
 		Name:        "remora_alias_compile",
-		Description: "Preview the chain an alias definition compiles to, before saving it.",
+		Description: "Preview the chain an alias definition compiles to, with cooling and Surplus market prices, before saving it.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, in gen.Alias) (any, error) {
 		return ok200(c.CompileAliasWithResponse(ctx, in))

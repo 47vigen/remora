@@ -3,13 +3,16 @@ package api
 import (
 	"context"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/47vigen/remora/internal/alias"
 	"github.com/47vigen/remora/internal/api/gen"
 	"github.com/47vigen/remora/internal/store"
+	"github.com/47vigen/remora/internal/surplus"
 )
 
 // providerNamePattern: provider names prefix "<provider>/<model>" refs, so they are lower-case slugs.
@@ -78,7 +81,7 @@ func (s *Server) health(ctx context.Context) (providerHealth, error) {
 		if h.models[t.Provider] == nil {
 			h.models[t.Provider] = map[string]bool{}
 		}
-		h.models[t.Provider][t.Model] = cool[t]
+		h.models[t.Provider][t.Model] = cool[t] || cool[alias.Target{Provider: t.Provider, Model: alias.AnyModel}]
 	}
 	return h, nil
 }
@@ -111,7 +114,7 @@ func (h providerHealth) status(name string) gen.ProviderStatus {
 }
 
 // toGenProvider maps a provider to its answer: key names only, never a value.
-func toGenProvider(p Provider, h providerHealth) gen.Provider {
+func (s *Server) toGenProvider(p Provider, h providerHealth) gen.Provider {
 	keys := make([]gen.ProviderKey, 0, len(p.Keys))
 	for _, k := range p.Keys {
 		keys = append(keys, gen.ProviderKey{Name: k.Name})
@@ -134,6 +137,12 @@ func toGenProvider(p Provider, h providerHealth) gen.Provider {
 		}
 		z := p.ZDR
 		out.Zdr = &z
+		if s.d.Surplus != nil {
+			if b, ok := s.d.Surplus.Balance(p.Name); ok && (b.Err == "" || b.CreditMicroUSD > 0) {
+				usd := float64(b.CreditMicroUSD) / 1e6
+				out.BalanceUsd = &usd
+			}
+		}
 	}
 	return out
 }
@@ -229,7 +238,7 @@ func (s *Server) ListProviders(ctx context.Context, req gen.ListProvidersRequest
 			pr.Status != nil && *pr.Status != h.status(p.Name) || !matches(pr.Q, p.Name) {
 			continue
 		}
-		out = append(out, toGenProvider(p, h))
+		out = append(out, s.toGenProvider(p, h))
 	}
 	items, total := page(out, pr.Limit, pr.Offset)
 	return gen.ListProviders200JSONResponse{Items: items, Total: total}, nil
@@ -252,7 +261,7 @@ func (s *Server) CreateProvider(ctx context.Context, req gen.CreateProviderReque
 	if err != nil {
 		return nil, err
 	}
-	return gen.CreateProvider201JSONResponse(toGenProvider(p, h)), nil
+	return gen.CreateProvider201JSONResponse(s.toGenProvider(p, h)), nil
 }
 
 // GetProvider returns a provider.
@@ -268,7 +277,7 @@ func (s *Server) GetProvider(ctx context.Context, req gen.GetProviderRequestObje
 	if err != nil {
 		return nil, err
 	}
-	return gen.GetProvider200JSONResponse(toGenProvider(p, h)), nil
+	return gen.GetProvider200JSONResponse(s.toGenProvider(p, h)), nil
 }
 
 // GetProviderModels returns known models with the provider name used by clients.
@@ -276,15 +285,93 @@ func (s *Server) GetProviderModels(ctx context.Context, req gen.GetProviderModel
 	if s.d.Providers == nil {
 		return nil, errNotImplemented
 	}
-	models, err := s.d.Providers.Models(ctx, req.Name)
+	p, err := s.d.Providers.Get(ctx, req.Name)
 	if err != nil {
 		return nil, err
+	}
+	var models []string
+	if p.Kind == string(store.KindSurplus) {
+		if s.d.Surplus == nil {
+			return nil, errNotImplemented
+		}
+		models = s.d.Surplus.Models()
+	} else {
+		models, err = s.d.Providers.Models(ctx, req.Name)
+		if err != nil {
+			return nil, err
+		}
 	}
 	refs := make([]string, 0, len(models))
 	for _, model := range models {
 		refs = append(refs, req.Name+"/"+model)
 	}
 	return gen.GetProviderModels200JSONResponse{Models: refs}, nil
+}
+
+// GetProviderMarket returns a Surplus provider's cached market snapshot.
+func (s *Server) GetProviderMarket(ctx context.Context, req gen.GetProviderMarketRequestObject) (gen.GetProviderMarketResponseObject, error) {
+	if s.d.Providers == nil {
+		return nil, errNotImplemented
+	}
+	p, err := s.d.Providers.Get(ctx, req.Name)
+	if err != nil {
+		return nil, err
+	}
+	if p.Kind != string(store.KindSurplus) {
+		return nil, fmt.Errorf("%w: provider %s is not surplus", store.ErrNotFound, req.Name)
+	}
+	if s.d.Surplus == nil {
+		return nil, errNotImplemented
+	}
+	quotes, at, lastErr := s.d.Surplus.MarketStatus()
+	models := make([]gen.MarketModel, 0, len(quotes))
+	for _, id := range slices.Sorted(maps.Keys(quotes)) {
+		models = append(models, toMarketModel(id, quotes[id]))
+	}
+	var fetchedAt *time.Time
+	if !at.IsZero() {
+		fetchedAt = &at
+	}
+	var errPtr *string
+	if lastErr != "" {
+		errPtr = &lastErr
+	}
+	return gen.GetProviderMarket200JSONResponse{FetchedAt: fetchedAt, Error: errPtr, Models: models}, nil
+}
+
+func microToUSD(micro *int64) *float64 {
+	if micro == nil {
+		return nil
+	}
+	v := float64(*micro) / 1e6
+	return &v
+}
+
+func toMarketModel(model string, q surplus.Quote) gen.MarketModel {
+	out := gen.MarketModel{
+		Model:            model,
+		Input:            microToUSD(q.Input),
+		Output:           microToUSD(q.Output),
+		CacheRead:        microToUSD(q.CacheRead),
+		CacheWrite:       microToUSD(q.CacheWrite),
+		DirectInput:      microToUSD(q.DirectInput),
+		DirectOutput:     microToUSD(q.DirectOutput),
+		DirectCacheRead:  microToUSD(q.DirectCacheRead),
+		DirectCacheWrite: microToUSD(q.DirectCacheWrite),
+		HealthySellers:   q.HealthySellers,
+	}
+	if q.DiscountPct != nil {
+		d := *q.DiscountPct
+		out.DiscountPct = &d
+	}
+	if q.Trend != nil {
+		out.Trend = &gen.MarketTrend{
+			CurrentPct:  q.Trend.CurrentPct,
+			PreviousPct: q.Trend.PreviousPct,
+			Direction:   q.Trend.Direction,
+		}
+	}
+	return out
 }
 
 // UpdateProvider replaces a provider. Keys sent without a value keep their stored secret; no keys keep them all.
@@ -309,7 +396,7 @@ func (s *Server) UpdateProvider(ctx context.Context, req gen.UpdateProviderReque
 	if err != nil {
 		return nil, err
 	}
-	return gen.UpdateProvider200JSONResponse(toGenProvider(p, h)), nil
+	return gen.UpdateProvider200JSONResponse(s.toGenProvider(p, h)), nil
 }
 
 // DeleteProvider deletes a provider.
