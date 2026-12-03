@@ -143,6 +143,13 @@ func (s *Store) WriteWithUndo(ctx context.Context, fn func(tx *Tx) error) (*Pend
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		// Persist the undo journal in capture order so a crash before Commit/Undo replays in reverse (seq DESC).
+		if _, err := tx.tx.ExecContext(ctx, "INSERT INTO pending_undo (statement) SELECT statement FROM reconcile_undo ORDER BY rowid ASC"); err != nil {
+			return err
+		}
 		// Dropping the journal alone would leave the TEMP triggers on the pooled connection.
 		for _, table := range tables {
 			for _, op := range []string{"insert", "update", "delete"} {
@@ -166,7 +173,15 @@ func (s *Store) WriteWithUndo(ctx context.Context, fn func(tx *Tx) error) (*Pend
 
 // Commit writes the engine's output and publishes the change. On error the change stays pending.
 func (p *PendingWrite) Commit(ctx context.Context, fn func(tx *Tx) error) error {
-	if err := p.store.write(ctx, fn); err != nil {
+	if err := p.store.write(ctx, func(tx *Tx) error {
+		if fn != nil {
+			if err := fn(tx); err != nil {
+				return err
+			}
+		}
+		_, err := tx.tx.ExecContext(ctx, "DELETE FROM pending_undo")
+		return err
+	}); err != nil {
 		return err
 	}
 	p.store.finishPending(ctx)
@@ -188,7 +203,60 @@ func (p *PendingWrite) Undo(ctx context.Context) error {
 // Abandon ends a change whose compensation failed and will not be retried: the committed rows, unaccepted by the
 // engine, are published so later writes and changes are not held back; the next full sync pushes them.
 func (p *PendingWrite) Abandon(ctx context.Context) {
+	c := context.WithoutCancel(ctx)
+	_ = p.store.write(c, func(tx *Tx) error {
+		_, err := tx.tx.ExecContext(c, "DELETE FROM pending_undo")
+		return err
+	})
 	p.store.finishPending(ctx)
+}
+
+// replayPendingUndo rolls back any uncommitted reconcile change left behind by a crash between
+// WriteWithUndo and Commit/Undo, clearing pending_undo atomically in the same transaction.
+func (s *Store) replayPendingUndo(ctx context.Context) error {
+	var replayed bool
+	err := s.write(ctx, func(tx *Tx) error {
+		rows, err := tx.tx.QueryContext(ctx, "SELECT statement FROM pending_undo ORDER BY seq DESC")
+		if err != nil {
+			return fmt.Errorf("read pending_undo: %w", err)
+		}
+		var stmts []string
+		for rows.Next() {
+			var stmt string
+			if err := rows.Scan(&stmt); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan pending_undo: %w", err)
+			}
+			stmts = append(stmts, stmt)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("read pending_undo: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("close pending_undo: %w", err)
+		}
+		if len(stmts) == 0 {
+			return nil
+		}
+		for _, stmt := range stmts {
+			if _, err := tx.tx.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("replay pending_undo: %w", err)
+			}
+		}
+		if _, err := tx.tx.ExecContext(ctx, "DELETE FROM pending_undo"); err != nil {
+			return fmt.Errorf("clear pending_undo: %w", err)
+		}
+		replayed = true
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if replayed {
+		_ = s.Refresh(context.WithoutCancel(ctx))
+	}
+	return nil
 }
 
 func (tx *Tx) captureUndo(ctx context.Context, table string) error {

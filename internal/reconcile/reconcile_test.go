@@ -2041,3 +2041,100 @@ func TestSyncLogsWaitAndPass(t *testing.T) {
 		t.Errorf("second Sync forced = (%v, %v), want false", v, ok)
 	}
 }
+
+func TestReconcileCrashRecoveryReplaysPendingUndo(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "remora.db")
+	sealer, err := store.NewSealer(bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	st.SetSealer(sealer)
+	eng := reconciletest.New()
+	rec := &Reconciler{Store: st, Engine: eng}
+
+	if err := st.Write(ctx, func(tx *store.Tx) error {
+		if err := tx.PutProvider(ctx, store.Provider{
+			Name: "up-a", Kind: store.KindOpenAICompatible, BaseURL: "https://a.example/v1",
+		}); err != nil {
+			return err
+		}
+		if err := tx.PutProviderKey(ctx, store.ProviderKey{
+			ID: "k-a", Provider: "up-a", Name: "main", Secret: "sk-a", Enabled: true,
+		}); err != nil {
+			return err
+		}
+		return tx.PutAlias(ctx, alias.Alias{
+			Name: "fast", Kind: alias.KindChat, Members: []alias.Member{{Ref: "up-a/m1"}},
+		})
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if err := rec.Sync(ctx); err != nil {
+		t.Fatalf("initial Sync: %v", err)
+	}
+
+	// Simulate a crash between WriteWithUndo commit and PendingWrite.Commit: mutate store + engine, then close store.
+	actx, _ := st.WithPendingAudit(ctx, store.AuditEntry{
+		At: time.Now(), Principal: "session", OperationID: "deleteAlias", Diff: map[string]any{"name": "fast"},
+	})
+	if _, err := st.WriteWithUndo(actx, func(tx *store.Tx) error {
+		if err := tx.DeleteAlias(actx, "fast"); err != nil {
+			return err
+		}
+		if err := tx.PutProvider(actx, store.Provider{
+			Name: "up-b", Kind: store.KindOpenAICompatible, BaseURL: "https://b.example/v1",
+		}); err != nil {
+			return err
+		}
+		return tx.PutProviderKey(actx, store.ProviderKey{
+			ID: "k-b", Provider: "up-b", Name: "main", Secret: "sk-b", Enabled: true,
+		})
+	}); err != nil {
+		t.Fatalf("WriteWithUndo: %v", err)
+	}
+	// Pretend the engine already received a partial push before the process died.
+	if err := eng.CreateProvider(ctx, bifrost.Provider{Name: "up-b", BaseType: "openai", BaseURL: "https://b.example/v1"}); err != nil {
+		t.Fatalf("engine CreateProvider: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Restart: Open replays pending_undo, then initial Sync reconciles the engine back to the restored store.
+	st2, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("reopen Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st2.Close() })
+	st2.SetSealer(sealer)
+	if err := st2.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	rec2 := &Reconciler{Store: st2, Engine: eng}
+	if err := rec2.Sync(ctx); err != nil {
+		t.Fatalf("recovery Sync: %v", err)
+	}
+
+	if _, ok, err := st2.Alias(ctx, "fast"); !ok || err != nil {
+		t.Errorf("restored alias fast = (%v, %v), want (true, nil)", ok, err)
+	}
+	if entries, total, err := st2.ListAudit(ctx, "", 10, 0); err != nil || total != 0 || len(entries) != 0 {
+		t.Errorf("audit after recovery = (%d, %+v, %v), want 0", total, entries, err)
+	}
+	if got := eng.RulesNamed(RuleName("fast")); len(got) != 1 {
+		t.Errorf("engine rules for fast after recovery = %+v, want 1", got)
+	}
+	ps, err := eng.ListProviders(ctx)
+	if err != nil {
+		t.Fatalf("ListProviders: %v", err)
+	}
+	if len(ps) != 1 || ps[0].Name != "up-a" {
+		t.Errorf("engine providers after recovery = %+v, want only up-a", ps)
+	}
+}
