@@ -128,7 +128,11 @@ func TestWithOAuth(t *testing.T) {
 
 func TestNewReconciler_SpeechAdapter(t *testing.T) {
 	cfg, err := config.Load(func(k string) string {
-		return map[string]string{"REMORA_PORT_SPEECH": "19000", "REMORA_SONIOX_DEADLINE": "1h"}[k]
+		return map[string]string{
+			"REMORA_PORT_SPEECH":           "19000",
+			"REMORA_SONIOX_DEADLINE":       "1h",
+			"REMORA_TEST_SURPLUS_BASE_URL": "http://127.0.0.1:8123/s/a",
+		}[k]
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -136,6 +140,9 @@ func TestNewReconciler_SpeechAdapter(t *testing.T) {
 	r := newReconciler(cfg, nil, nil, slog.New(slog.DiscardHandler))
 	if r.SonioxURL != "http://127.0.0.1:19000" || r.SonioxDeadline != time.Hour {
 		t.Errorf("SonioxURL = %q, SonioxDeadline = %v", r.SonioxURL, r.SonioxDeadline)
+	}
+	if r.SurplusBaseURL != "http://127.0.0.1:8123/s/a" {
+		t.Errorf("SurplusBaseURL = %q, want %q", r.SurplusBaseURL, "http://127.0.0.1:8123/s/a")
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/47vigen/remora/internal/alias"
 	"github.com/47vigen/remora/internal/engine/bifrost"
 	"github.com/47vigen/remora/internal/store"
+	"github.com/47vigen/remora/internal/surplus"
 )
 
 // Names that link engine objects to remora's store rows.
@@ -266,10 +267,50 @@ func (r *Reconciler) engineProvider(p store.Provider, reserved, internal map[str
 		}
 	case store.KindSoniox:
 		return r.engineSonioxProvider(p)
+	case store.KindSurplus:
+		return r.engineSurplusProvider(p)
 	default:
 		return bifrost.Provider{}, invalid("provider %q: kind %q is not supported", p.Name, p.Kind)
 	}
 	return bp, nil
+}
+
+// engineSurplusProvider validates a store provider of kind "surplus" and maps it to a custom OpenAI-compatible
+// front-door provider. ZDR and discount floors compose as /zdr/min{N} on the base URL; embeddings and list-models
+// bypass the floor via absolute request_path_overrides.
+func (r *Reconciler) engineSurplusProvider(p store.Provider) (bifrost.Provider, error) {
+	switch {
+	case p.Type != "":
+		return bifrost.Provider{}, invalid("provider %q of kind %s takes no type", p.Name, p.Kind)
+	case p.BaseURL != "":
+		return bifrost.Provider{}, invalid("provider %q of kind %s takes no base URL", p.Name, p.Kind)
+	case bifrost.IsStandardProvider(p.Name):
+		return bifrost.Provider{}, invalid("provider %q of kind %s must not take a builtin provider's name", p.Name, p.Kind)
+	case p.MinDiscount != nil && (*p.MinDiscount < 0 || *p.MinDiscount > 100):
+		return bifrost.Provider{}, invalid("provider %q: min_discount %d must be between 0 and 100", p.Name, *p.MinDiscount)
+	}
+	root := strings.TrimRight(r.SurplusBaseURL, "/")
+	if root == "" {
+		root = surplus.DefaultBaseURL
+	}
+	zdrPrefix := ""
+	if p.ZDR {
+		zdrPrefix = "/zdr"
+	}
+	minPrefix := ""
+	if p.MinDiscount != nil && *p.MinDiscount > 0 {
+		minPrefix = fmt.Sprintf("/min%d", *p.MinDiscount)
+	}
+	return bifrost.Provider{
+		Name:                p.Name,
+		BaseType:            "openai",
+		BaseURL:             root + zdrPrefix + minPrefix,
+		AllowPrivateNetwork: root != surplus.DefaultBaseURL,
+		RequestPathOverrides: map[string]string{
+			"embedding":   root + zdrPrefix + "/v1/embeddings",
+			"list_models": root + zdrPrefix + "/v1/models",
+		},
+	}, nil
 }
 
 // engineBaseURL maps a provider's base URL to the front door's: the front door appends /v1/<endpoint> itself, while

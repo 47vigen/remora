@@ -437,6 +437,7 @@ func newReconciler(cfg config.Config, st *store.Store, engine reconcile.Engine, 
 		Log:            logger,
 		SonioxURL:      "http://" + cfg.SonioxAddr,
 		SonioxDeadline: cfg.SonioxDeadline,
+		SurplusBaseURL: cfg.SurplusBaseURL,
 	}
 	if len(status) > 0 {
 		r.RestartCount = func() int {
