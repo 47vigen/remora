@@ -44,6 +44,9 @@ func TestLoadDefaults(t *testing.T) {
 	if c.StatsBackfillPace != 500*time.Millisecond {
 		t.Errorf("StatsBackfillPace = %v, want 500ms", c.StatsBackfillPace)
 	}
+	if c.LogRetentionDays != 7 {
+		t.Errorf("LogRetentionDays = %d, want 7", c.LogRetentionDays)
+	}
 }
 
 func TestLoadDrainTimeout(t *testing.T) {
@@ -75,6 +78,7 @@ func TestLoadOverrides(t *testing.T) {
 		"REMORA_PORT_ROUTER":         "28080",
 		"REMORA_DRAIN_TIMEOUT":       "2500ms",
 		"REMORA_STATS_BACKFILL_PACE": "800ms",
+		"REMORA_LOG_RETENTION_DAYS":  "14",
 	}))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -97,6 +101,7 @@ func TestLoadOverrides(t *testing.T) {
 		SonioxSweepInterval: 10 * time.Minute,
 		QuotaInterval:       15 * time.Minute,
 		StatsBackfillPace:   800 * time.Millisecond,
+		LogRetentionDays:    14,
 		PricesURL:           DefaultPricesURL,
 		PricesInterval:      DefaultPricesInterval,
 		SurplusInterval:     DefaultSurplusInterval,
@@ -384,6 +389,25 @@ func TestLoadStreamEarlyHeaders(t *testing.T) {
 		_, err := Load(envFrom(map[string]string{EnvStreamEarlyHeaders: bad}))
 		if err == nil || !strings.Contains(err.Error(), EnvStreamEarlyHeaders) {
 			t.Errorf("%s=%q: err = %v, want error naming %s", EnvStreamEarlyHeaders, bad, err, EnvStreamEarlyHeaders)
+		}
+	}
+}
+
+func TestLoadLogRetentionDays(t *testing.T) {
+	for v, want := range map[string]int{
+		"":   7,
+		"1":  1,
+		"30": 30,
+	} {
+		c, err := Load(envFrom(map[string]string{EnvLogRetentionDays: v}))
+		if err != nil || c.LogRetentionDays != want {
+			t.Errorf("%s=%q: %d, %v; want %d", EnvLogRetentionDays, v, c.LogRetentionDays, err, want)
+		}
+	}
+	for _, bad := range []string{"0", "-1", "-7", "abc", "7.5", "7d"} {
+		_, err := Load(envFrom(map[string]string{EnvLogRetentionDays: bad}))
+		if err == nil || !strings.Contains(err.Error(), EnvLogRetentionDays) {
+			t.Errorf("%s=%q: err = %v, want error naming %s", EnvLogRetentionDays, bad, err, EnvLogRetentionDays)
 		}
 	}
 }

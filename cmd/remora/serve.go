@@ -301,9 +301,16 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	coolTail := bifrost.NewTail(fd, cfg.Cooling.Poll, []string{"error", "processing"}, logger)
 	statsTail := bifrost.NewTail(fd, cfg.Cooling.Poll, nil, logger)
 	liveTail := bifrost.NewTail(fd, cfg.Cooling.Poll, nil, logger).Live()
-	if rollup != nil {
-		loops.Go(stats.StartFeed(rctx, rollup, fd, statsTail, cfg.StatsBackfillPace, supervise.RawLogRetentionDays, costSink{pricer: pricer, store: st}, logger))
+	retentionDays := cfg.LogRetentionDays
+	if retentionDays < 1 {
+		retentionDays = config.DefaultLogRetentionDays
 	}
+	if rollup != nil {
+		loops.Go(stats.StartFeed(rctx, rollup, fd, statsTail, cfg.StatsBackfillPace, retentionDays, costSink{pricer: pricer, store: st}, logger))
+	}
+	loops.Go(func() {
+		supervise.RunLogVacuum(rctx, filepath.Join(cfg.DataDir, "bifrost", "logs.db"), time.Hour, logger)
+	})
 	loops.Go(func() { runCooling(rctx, cooler, coolTail, statsTail, fd, logger) })
 	loops.Go(func() { coolTail.Run(rctx) })
 	loops.Go(func() { statsTail.Run(rctx) })

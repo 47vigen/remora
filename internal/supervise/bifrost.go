@@ -32,12 +32,12 @@ type bifrostWriter struct {
 	BatchInterval string `json:"batch_interval"`
 }
 
-// RawLogRetentionDays is the retention configured for the request log.
-const RawLogRetentionDays = 7
+// RawLogRetentionDays is the default retention configured for the request log.
+const RawLogRetentionDays = config.DefaultLogRetentionDays
 
 // bifrostClient holds only the keys remora sets; the engine fills every omitted key with its default. The request log
-// keeps 7 days instead of 365, and request and response bodies only when the operator asks (REMORA_LOG_CONTENT).
-// Error details, which cooling reads, stay either way.
+// keeps REMORA_LOG_RETENTION_DAYS (default 7) instead of 365, and request and response bodies only when the operator
+// asks (REMORA_LOG_CONTENT). Error details, which cooling reads, stay either way.
 type bifrostClient struct {
 	LogRetentionDays      int  `json:"log_retention_days"`
 	DisableContentLogging bool `json:"disable_content_logging"`
@@ -70,6 +70,10 @@ func BifrostEngine(cfg config.Config, c Credentials) (Engine, error) {
 	appDir := filepath.Join(cfg.DataDir, "bifrost")
 	logsStore := sqliteStore(filepath.Join(appDir, "logs.db"))
 	logsStore.Writer = &bifrostWriter{BatchInterval: "1s"}
+	retentionDays := cfg.LogRetentionDays
+	if retentionDays < 1 {
+		retentionDays = RawLogRetentionDays
+	}
 	doc := bifrostConfig{
 		EncryptionKey: c.BifrostEncryptionKey,
 		ConfigStore:   sqliteStore(filepath.Join(appDir, "config.db")),
@@ -79,7 +83,7 @@ func BifrostEngine(cfg config.Config, c Credentials) (Engine, error) {
 			AdminPassword: c.BifrostAdminPassword,
 			IsEnabled:     true,
 		}},
-		Client:  bifrostClient{LogRetentionDays: RawLogRetentionDays, DisableContentLogging: !cfg.LogContent},
+		Client:  bifrostClient{LogRetentionDays: retentionDays, DisableContentLogging: !cfg.LogContent},
 		Plugins: []bifrostPlugin{{Name: "telemetry", Enabled: false}},
 	}
 	data, err := json.MarshalIndent(doc, "", "  ")

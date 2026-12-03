@@ -104,7 +104,8 @@ store and is managed in the UI, through the management API, or with `remora.yaml
 | `REMORA_PRICES_INTERVAL` | `24h` | How often the model price catalogue is refreshed. At least `1h`. |
 | `REMORA_SURPLUS_INTERVAL` | `5m` | How often Surplus market prices and balances are refreshed. At least `5m`. |
 | `REMORA_TEST_SURPLUS_BASE_URL` | unset | Test-only override for the Surplus API base URL. |
-| `REMORA_LOG_CONTENT` | `false` | Keep request and response bodies in the request log. Off by default: the log keeps 7 days of metadata and errors only. |
+| `REMORA_LOG_CONTENT` | `false` | Keep request and response bodies in the request log. Off by default: the log keeps metadata and errors only. |
+| `REMORA_LOG_RETENTION_DAYS` | `7` | Days to keep raw request logs (at least `1`). Stats rollups keep at least `8` days (`max(8, retention + 1)`). |
 | `REMORA_PPROF_ADDR` | unset | A loopback `host:port`, such as `127.0.0.1:6060`, that serves Go profiling (`net/http/pprof`) on its own listener. Off when unset; any other host is refused. |
 
 Behind a reverse proxy, add the proxy hops you control (such as a Docker bridge or LAN CIDR when the proxy reaches the container over the network) to `REMORA_TRUSTED_PROXIES` so client IPs and rate limiting stay accurate, append the actual peer address to `X-Forwarded-For` at each hop, and set `X-Forwarded-Proto` at the TLS terminator. Behind Cloudflare or another proxy with a 100 s read timeout, streaming requests stay open past 100 s through `REMORA_STREAM_EARLY_HEADERS`, while non-streaming answers that take longer than 100 s need a direct or non-Cloudflare base URL.

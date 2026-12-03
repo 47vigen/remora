@@ -37,6 +37,7 @@ const (
 	EnvCoolingSubscriptionDefault = "REMORA_COOLING_SUBSCRIPTION_DEFAULT"
 	EnvPprofAddr                  = "REMORA_PPROF_ADDR"
 	EnvLogContent                 = "REMORA_LOG_CONTENT"
+	EnvLogRetentionDays           = "REMORA_LOG_RETENTION_DAYS"
 	EnvQuotaInterval              = "REMORA_QUOTA_INTERVAL"
 	EnvQuotaBaseURL               = "REMORA_TEST_QUOTA_BASE_URL"
 	EnvStatsBackfillPace          = "REMORA_STATS_BACKFILL_PACE"
@@ -82,6 +83,7 @@ const (
 
 	DefaultChainHeaderTimeout = 300 * time.Second
 	DefaultStreamEarlyHeaders = 60 * time.Second
+	DefaultLogRetentionDays   = 7
 )
 
 // Ports are the loopback ports of the internal processes. The Go fields name
@@ -125,6 +127,7 @@ type Config struct {
 
 	PprofAddr         string        // REMORA_PPROF_ADDR, "" = off: a loopback host:port that serves net/http/pprof
 	LogContent        bool          // REMORA_LOG_CONTENT, default false: keep request and response bodies in the request log
+	LogRetentionDays  int           // REMORA_LOG_RETENTION_DAYS, default 7, at least 1: days to keep request logs
 	StatsBackfillPace time.Duration // REMORA_STATS_BACKFILL_PACE, default 500ms between historical pages
 
 	QuotaInterval      time.Duration // REMORA_QUOTA_INTERVAL, default 15m, at least 5m, 0 = background checks off
@@ -226,6 +229,9 @@ func LoadLookup(lookupEnv func(string) (string, bool)) (Config, error) {
 		if c.LogContent, err = strconv.ParseBool(v); err != nil {
 			return Config{}, fmt.Errorf("config: %s=%q: want true or false", EnvLogContent, v)
 		}
+	}
+	if c.LogRetentionDays, err = positiveInt(getenv, EnvLogRetentionDays, DefaultLogRetentionDays); err != nil {
+		return Config{}, err
 	}
 	if c.Cooling.Poll, err = positiveDuration(getenv, EnvCoolingPoll, DefaultCoolingPoll); err != nil {
 		return Config{}, err
