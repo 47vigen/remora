@@ -53,6 +53,8 @@ type Config struct {
 	SubscriptionDefault time.Duration
 	// ProviderWide reports whether a 402 on provider cools every model of that provider (Target{provider, "*"}).
 	ProviderWide func(provider string) bool
+	// Keys enables per-key failure handling from attempt trails. Nil keeps member-only cooling.
+	Keys KeyBook
 }
 
 // Event is one failed upstream attempt. Target is in user names (provider and model as the user wrote them).
@@ -89,15 +91,18 @@ type Cooler struct {
 	now   func() time.Time
 	log   *slog.Logger
 
-	mu       sync.Mutex
-	cooling  map[alias.Target]Cooling
-	started  map[alias.Target]time.Time   // when each active cooldown was started/extended
-	hits     map[alias.Target][]time.Time // recent 429s by Event.At, sorted
-	failures map[alias.Target][]time.Time // recent 5xx by Event.At, sorted
-	probing  map[alias.Target]bool
-	breakers int
-	dirty    bool // the set changed and apply has not yet succeeded since
-	gen      uint64
+	mu          sync.Mutex
+	cooling     map[alias.Target]Cooling
+	started     map[alias.Target]time.Time   // when each active cooldown was started/extended
+	hits        map[alias.Target][]time.Time // recent 429s by Event.At, sorted
+	failures    map[alias.Target][]time.Time // recent 5xx by Event.At, sorted
+	probing     map[alias.Target]bool
+	keyCooling  map[string]KeyCooling
+	keyHits     map[string][]time.Time // recent per-key 429s by row timestamp, sorted
+	keyFailures map[string]*keyFailureRing
+	breakers    int
+	dirty       bool // the set changed and apply has not yet succeeded since
+	gen         uint64
 
 	flushMu    sync.Mutex
 	storage    Storage
@@ -129,7 +134,10 @@ func New(cfg Config, apply func(context.Context) error, now func() time.Time, lo
 		cfg: cfg, apply: apply, now: now, log: log,
 		cooling: map[alias.Target]Cooling{}, started: map[alias.Target]time.Time{},
 		hits: map[alias.Target][]time.Time{}, failures: map[alias.Target][]time.Time{},
-		probing: map[alias.Target]bool{},
+		probing:     map[alias.Target]bool{},
+		keyCooling:  map[string]KeyCooling{},
+		keyHits:     map[string][]time.Time{},
+		keyFailures: map[string]*keyFailureRing{},
 	}
 }
 
@@ -261,8 +269,8 @@ func (c *Cooler) completeProbe(ctx context.Context, t alias.Target, code int, re
 	return c.flush(ctx)
 }
 
-// Expire restores members cooling on credit or rate limits and retries pending changes. An expired breaker still
-// needs a successful probe.
+// Expire restores members and provider keys cooling on credit or rate limits and retries pending changes. An expired
+// breaker still needs a successful probe.
 func (c *Cooler) Expire(ctx context.Context) error {
 	now := c.now()
 	c.mu.Lock()
@@ -271,6 +279,7 @@ func (c *Cooler) Expire(ctx context.Context) error {
 			c.removeLocked(ctx, t, s)
 		}
 	}
+	c.expireKeysLocked(ctx, now)
 	c.mu.Unlock()
 	return c.flush(ctx)
 }
@@ -331,8 +340,8 @@ func (c *Cooler) Snapshot() []Cooling {
 }
 
 // countHit checks the window ending at the latest event, even when attempts complete out of order.
-func countHit(counts map[alias.Target][]time.Time, t alias.Target, at time.Time, threshold int, window time.Duration) bool {
-	hits := counts[t]
+func countHit[K comparable](counts map[K][]time.Time, key K, at time.Time, threshold int, window time.Duration) bool {
+	hits := counts[key]
 	i, _ := slices.BinarySearchFunc(hits, at, func(x, y time.Time) int { return x.Compare(y) })
 	hits = slices.Insert(hits, i, at)
 	// Keep only what a window ending at the newest hit can still reach.
@@ -340,7 +349,7 @@ func countHit(counts map[alias.Target][]time.Time, t alias.Target, at time.Time,
 	for len(hits) > 0 && hits[0].Before(floor) {
 		hits = hits[1:]
 	}
-	counts[t] = hits
+	counts[key] = hits
 	return len(hits) >= threshold
 }
 

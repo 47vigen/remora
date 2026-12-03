@@ -219,6 +219,31 @@ func TestCoolingIgnoresSuccessRows(t *testing.T) {
 	}
 }
 
+func TestSuccessWithoutRetriesNotFetched(t *testing.T) {
+	k := &clock{now: t0}
+	p := &applier{}
+	kb := newFakeKeyBook(map[string][]string{"or": {"k1", "k2"}})
+	cl := New(Config{Keys: kb}, p.apply, k.Now, nil)
+
+	at := t0.Add(time.Second)
+	rows := make(chan bifrost.Log, 2)
+	rows <- bifrost.Log{ID: "ok0", Status: "success", Timestamp: at, Provider: "or", Model: "a", NumberOfRetries: 0}
+	rows <- bifrost.Log{ID: "proc0", Status: "processing", Timestamp: at, Provider: "or", Model: "a", NumberOfRetries: 0}
+	close(rows)
+
+	var fetched []string
+	err := cl.Run(t.Context(), rows, func(_ context.Context, id string) (bifrost.Log, error) {
+		fetched = append(fetched, id)
+		return bifrost.Log{}, nil
+	}, time.Hour)
+	if !errors.Is(err, ErrFeedClosed) {
+		t.Fatalf("Run = %v, want ErrFeedClosed", err)
+	}
+	if len(fetched) != 0 {
+		t.Fatalf("detail func called for %v, want no calls", fetched)
+	}
+}
+
 func TestRunEndsWhenFeedCloses(t *testing.T) {
 	cl, _, _ := newCooler(t)
 	rows := make(chan bifrost.Log)
