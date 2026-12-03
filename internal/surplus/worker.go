@@ -177,6 +177,18 @@ func (w *Worker) Balance(provider string) (Balance, bool) {
 	return b, ok
 }
 
+func (w *Worker) directPrice(model string) (in, out int64, cacheRead, cacheWrite *int64, ok bool) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if q, found := w.markets[model]; found && q.DirectInput != nil && q.DirectOutput != nil {
+		return *q.DirectInput, *q.DirectOutput, copyInt64Ptr(q.DirectCacheRead), copyInt64Ptr(q.DirectCacheWrite), true
+	}
+	if dp, found := w.modelDirect[model]; found && dp.input != nil && dp.output != nil {
+		return *dp.input, *dp.output, copyInt64Ptr(dp.cacheRead), copyInt64Ptr(dp.cacheWrite), true
+	}
+	return 0, 0, nil, nil, false
+}
+
 func (w *Worker) tick(ctx context.Context) {
 	accts, err := w.providers(ctx)
 	if err != nil {

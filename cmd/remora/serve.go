@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/47vigen/remora/internal/accounts"
@@ -221,11 +222,44 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	if err := pricer.Refresh(ctx); err != nil {
 		return fmt.Errorf("refresh cost pricer: %w", err)
 	}
+	var surplusSet surplusProviders
+	if err := surplusSet.refresh(ctx, st); err != nil {
+		return fmt.Errorf("load surplus providers: %w", err)
+	}
+	surplusWorker := surplus.NewWorker(surplus.Config{
+		BaseURL:  cfg.SurplusBaseURL,
+		Interval: cfg.SurplusInterval,
+	}, func(ctx context.Context) ([]surplus.Account, error) {
+		return surplusAccounts(ctx, st)
+	}, logger)
+	surplusCharges := surplus.NewCharges(
+		cfg.SurplusBaseURL,
+		func(ctx context.Context, keyID string) (string, error) {
+			return providerKeySecret(ctx, st, keyID)
+		},
+		func(ctx context.Context, logID string, usd float64, state string) error {
+			settled, err := st.SettleRequestCost(ctx, logID, usd, state)
+			if err != nil {
+				return err
+			}
+			if settled && rollup != nil {
+				return rollup.SettleActualCost(ctx, logID, usd)
+			}
+			return nil
+		},
+		surplusSet.has,
+		logger,
+	)
+	pricer.SetSource(cost.ModeSurplus, surplusCharges)
+	pricer.SetEquivalentSource(cost.ModeSurplus, surplus.NewEquivalent(surplusWorker))
 	picker := proxy.NewPicker(nil, nil)
 	rec.Publish = func(chains map[string]alias.Chain) {
 		picker.SetChains(chains)
 		if err := pricer.Refresh(ctx); err != nil && ctx.Err() == nil {
 			logger.Warn("refresh cost pricer failed", "err", err)
+		}
+		if err := surplusSet.refresh(ctx, st); err != nil && ctx.Err() == nil {
+			logger.Warn("refresh surplus providers failed", "err", err)
 		}
 	}
 	if err := rec.SyncAll(ctx); err != nil {
@@ -277,13 +311,8 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	})
 	accts.OnChange = qs.Wake
 	loops.Go(func() { qs.Run(rctx) })
-	surplusWorker := surplus.NewWorker(surplus.Config{
-		BaseURL:  cfg.SurplusBaseURL,
-		Interval: cfg.SurplusInterval,
-	}, func(ctx context.Context) ([]surplus.Account, error) {
-		return surplusAccounts(ctx, st)
-	}, logger)
 	loops.Go(func() { surplusWorker.Run(rctx) })
+	loops.Go(func() { surplusCharges.Run(rctx) })
 	defer func() {
 		rcancel()
 		loops.Wait()
@@ -333,6 +362,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	px.Ready = rec.Synced
 	px.Picker = picker
 	px.Cooler, px.MaxAliasDepth = cooler, rec.MaxDepth
+	px.Charges = surplusCharges
 	// The OAuth engine's members are served as "remora-oauth/<name>/<model>"; clients see "<name>/<model>".
 	px.OnResponse(proxy.ServedByHook(cliproxyapi.UserRef))
 	mux.Handle("/v1/", px)
@@ -688,4 +718,56 @@ func surplusAccounts(ctx context.Context, st *store.Store) ([]surplus.Account, e
 		return nil
 	})
 	return out, err
+}
+
+type surplusProviders struct {
+	set atomic.Pointer[map[string]struct{}]
+}
+
+func (s *surplusProviders) refresh(ctx context.Context, st *store.Store) error {
+	next := make(map[string]struct{})
+	err := st.Read(ctx, func(tx *store.Tx) error {
+		provs, err := tx.Providers(ctx)
+		if err != nil {
+			return err
+		}
+		for _, p := range provs {
+			if p.Kind == store.KindSurplus {
+				next[p.Name] = struct{}{}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	s.set.Store(&next)
+	return nil
+}
+
+func (s *surplusProviders) has(provider string) bool {
+	cur := s.set.Load()
+	if cur == nil {
+		return false
+	}
+	_, ok := (*cur)[provider]
+	return ok
+}
+
+func providerKeySecret(ctx context.Context, st *store.Store, keyID string) (string, error) {
+	var secret string
+	err := st.Read(ctx, func(tx *store.Tx) error {
+		keys, err := tx.ProviderKeys(ctx)
+		if err != nil {
+			return err
+		}
+		for _, k := range keys {
+			if k.ID == keyID {
+				secret = k.Secret
+				return nil
+			}
+		}
+		return store.ErrNotFound
+	})
+	return secret, err
 }
