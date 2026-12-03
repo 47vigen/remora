@@ -661,7 +661,7 @@ export type ConfigRequest = {
 
 export type Change = {
     op: 'create' | 'update' | 'delete';
-    kind: 'provider' | 'alias' | 'key' | 'account_strategy';
+    kind: 'provider' | 'alias' | 'key' | 'account_strategy' | 'billing' | 'price_override';
     name: string;
     /**
      * The fields an update changes; empty for create and delete.

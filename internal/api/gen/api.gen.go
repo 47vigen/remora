@@ -133,7 +133,9 @@ func (e BillingMode) Valid() bool {
 const (
 	ChangeKindAccountStrategy ChangeKind = "account_strategy"
 	ChangeKindAlias           ChangeKind = "alias"
+	ChangeKindBilling         ChangeKind = "billing"
 	ChangeKindKey             ChangeKind = "key"
+	ChangeKindPriceOverride   ChangeKind = "price_override"
 	ChangeKindProvider        ChangeKind = "provider"
 )
 
@@ -144,7 +146,11 @@ func (e ChangeKind) Valid() bool {
 		return true
 	case ChangeKindAlias:
 		return true
+	case ChangeKindBilling:
+		return true
 	case ChangeKindKey:
+		return true
+	case ChangeKindPriceOverride:
 		return true
 	case ChangeKindProvider:
 		return true
