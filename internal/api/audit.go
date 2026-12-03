@@ -45,18 +45,34 @@ func (s *Server) auditOperations(scopes operationScopes) gen.StrictMiddlewareFun
 		}
 		operation := strings.ToLower(id[:1]) + id[1:]
 		return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-			response, err := next(ctx, w, r, request)
+			var pending *store.PendingAudit
 			p, ok := auth.PrincipalFrom(ctx)
+			if ok {
+				entry := store.AuditEntry{
+					At: s.now(), Principal: p.Via, TokenID: p.TokenID, TokenName: p.TokenName,
+					OperationID: operation, Diff: auditChanges(request, nil),
+				}
+				ctx, pending = s.d.Audit.WithPendingAudit(ctx, entry)
+			}
+			response, err := next(ctx, w, r, request)
 			if ok && err == nil && response != nil {
 				w.(*auditWriter).record = func() {
-					ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+					actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 					defer cancel()
+					if pending.Recorded() {
+						if _, isApply := response.(gen.ApplyConfig200JSONResponse); isApply {
+							if err := s.d.Audit.UpdateAuditDiff(actx, pending.ID(), auditChanges(request, response)); err != nil {
+								s.log().ErrorContext(actx, "cannot update management audit entry", "operation", operation, "err", err)
+							}
+						}
+						return
+					}
 					e := store.AuditEntry{
 						At: s.now(), Principal: p.Via, TokenID: p.TokenID, TokenName: p.TokenName,
 						OperationID: operation, Diff: auditChanges(request, response),
 					}
-					if err := s.d.Audit.RecordAudit(ctx, e); err != nil {
-						s.log().ErrorContext(ctx, "cannot record management audit entry", "operation", operation, "err", err)
+					if err := s.d.Audit.RecordAudit(actx, e); err != nil {
+						s.log().ErrorContext(actx, "cannot record management audit entry", "operation", operation, "err", err)
 					}
 				}
 			}
@@ -115,16 +131,23 @@ func auditChanges(request, response any) map[string]any {
 	case gen.DeleteAliasRequestObject:
 		d["name"] = r.Name
 	case gen.CreateKeyRequestObject:
-		d["name"], d["allow"], d["value"] = r.Body.Name, r.Body.Allow, auditSet
+		if r.Body != nil {
+			d["name"], d["allow"], d["value"] = r.Body.Name, r.Body.Allow, auditSet
+		}
 	case gen.UpdateKeyRequestObject:
 		d["id"] = r.Id
-		auditOptional(d, "name", r.Body.Name)
-		auditOptional(d, "allow", r.Body.Allow)
-		auditOptional(d, "enabled", r.Body.Enabled)
+		if r.Body != nil {
+			auditOptional(d, "name", r.Body.Name)
+			auditOptional(d, "allow", r.Body.Allow)
+			auditOptional(d, "enabled", r.Body.Enabled)
+		}
 	case gen.DeleteKeyRequestObject:
 		d["id"] = r.Id
 	case gen.SetAccountStrategyRequestObject:
-		d["provider"], d["strategy"] = r.Provider, r.Body.Strategy
+		d["provider"] = r.Provider
+		if r.Body != nil {
+			d["strategy"] = r.Body.Strategy
+		}
 	case gen.SetBillingRequestObject:
 		if r.Body != nil {
 			d["items"] = r.Body.Items
@@ -134,20 +157,28 @@ func auditChanges(request, response any) map[string]any {
 			d["items"] = r.Body.Items
 		}
 	case gen.RefreshQuotaRequestObject:
-		auditOptional(d, "account_id", r.Body.AccountId)
-		auditOptional(d, "provider", r.Body.Provider)
+		if r.Body != nil {
+			auditOptional(d, "account_id", r.Body.AccountId)
+			auditOptional(d, "provider", r.Body.Provider)
+		}
 	case gen.StartAccountLoginRequestObject:
-		d["provider"] = r.Body.Provider
+		if r.Body != nil {
+			d["provider"] = r.Body.Provider
+		}
 	case gen.CancelAccountLoginRequestObject:
 		d["state"] = auditSet
 	case gen.CompleteAccountLoginRequestObject:
 		d["state"], d["redirect_url"] = auditSet, auditSet
 	case gen.ImportAccountRequestObject:
-		d["provider"], d["credential"] = r.Body.Provider, auditSet
+		if r.Body != nil {
+			d["provider"], d["credential"] = r.Body.Provider, auditSet
+		}
 	case gen.UpdateAccountRequestObject:
 		d["id"] = r.Id
-		auditOptional(d, "enabled", r.Body.Enabled)
-		auditOptional(d, "priority", r.Body.Priority)
+		if r.Body != nil {
+			auditOptional(d, "enabled", r.Body.Enabled)
+			auditOptional(d, "priority", r.Body.Priority)
+		}
 	case gen.DeleteAccountRequestObject:
 		d["id"] = r.Id
 	case gen.ResetAccountCooldownRequestObject:
@@ -155,15 +186,19 @@ func auditChanges(request, response any) map[string]any {
 	case gen.ChangePasswordRequestObject:
 		d["current"], d["new"] = auditSet, auditSet
 	case gen.CreateApiTokenRequestObject:
-		d["name"], d["value"] = r.Body.Name, auditSet
-		auditOptional(d, "scope", r.Body.Scope)
-		auditOptional(d, "expires_at", r.Body.ExpiresAt)
+		if r.Body != nil {
+			d["name"], d["value"] = r.Body.Name, auditSet
+			auditOptional(d, "scope", r.Body.Scope)
+			auditOptional(d, "expires_at", r.Body.ExpiresAt)
+		}
 	case gen.DeleteApiTokenRequestObject:
 		d["id"] = r.Id
 	case gen.ApplyConfigRequestObject:
-		d["document"], d["prune"] = auditSet, r.Body.Prune == nil || *r.Body.Prune
-		if r.Body.Secrets != nil {
-			d["secrets"] = auditSet
+		if r.Body != nil {
+			d["document"], d["prune"] = auditSet, r.Body.Prune == nil || *r.Body.Prune
+			if r.Body.Secrets != nil {
+				d["secrets"] = auditSet
+			}
 		}
 		if applied, ok := response.(gen.ApplyConfig200JSONResponse); ok {
 			sample := applied.Changes[:min(len(applied.Changes), 5)]
@@ -189,6 +224,9 @@ func auditOptional[T any](d map[string]any, field string, value *T) {
 }
 
 func auditProvider(d map[string]any, p *gen.Provider) {
+	if p == nil {
+		return
+	}
 	d["name"], d["kind"] = p.Name, p.Kind
 	auditOptional(d, "type", p.Type)
 	auditOptional(d, "allow_private_network", p.AllowPrivateNetwork)
@@ -205,6 +243,9 @@ func auditProvider(d map[string]any, p *gen.Provider) {
 }
 
 func auditAlias(d map[string]any, a *gen.Alias) {
+	if a == nil {
+		return
+	}
 	d["name"], d["kind"], d["members"], d["capabilities"] = a.Name, a.Kind, a.Members, a.Capabilities
 	auditOptional(d, "context_window", a.ContextWindow)
 	auditOptional(d, "strategy", a.Strategy)

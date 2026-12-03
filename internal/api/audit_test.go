@@ -3,11 +3,15 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/47vigen/remora/internal/auth"
 )
 
 type auditTestEntry struct {
@@ -176,5 +180,92 @@ func TestAuditRecordsManagementWrites(t *testing.T) {
 	}
 	if len(get("?operation=updateAccount&offset=1")) != 0 {
 		t.Error("operation filter must apply before pagination")
+	}
+}
+
+func TestAuditRolledBackWithChange(t *testing.T) {
+	ctx := t.Context()
+	st, rec, eng := adapterStore(t)
+	authSvc := auth.NewService(st, nil)
+	t.Cleanup(authSvc.StartTokenTouches(ctx, slog.New(slog.DiscardHandler)))
+	if _, err := auth.EnsureAdmin(ctx, st, testAdminPassword); err != nil {
+		t.Fatalf("EnsureAdmin: %v", err)
+	}
+	_, bearer, err := authSvc.CreateScopedToken(ctx, "ops", "admin", nil)
+	if err != nil {
+		t.Fatalf("CreateScopedToken: %v", err)
+	}
+	s := New(Deps{
+		Providers: NewProviders(st, rec, nil, nil, nil),
+		Aliases:   NewAliases(st, rec, nil),
+		Keys:      NewKeys(st, rec),
+		Batch:     rec.Batch,
+		Costs:     NewCosts(st),
+		Audit:     st,
+		Auth:      authSvc,
+	})
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(srv.Close)
+
+	doReq := func(method, path, body string) int {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, method, srv.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		return resp.StatusCode
+	}
+
+	const providerBody = `{"kind":"openai-compatible","name":"up","base_url":"https://up.example/v1","keys":[{"name":"primary","value":"sk-test-1"}]}`
+
+	// 1. Engine sync failure triggers WriteWithUndo + Undo: neither provider nor audit row may remain.
+	eng.FailOnce("CreateProvider")
+	if code := doReq(http.MethodPost, "/api/providers", providerBody); code < 500 {
+		t.Fatalf("POST /api/providers with failing engine: status %d, want 5xx", code)
+	}
+	if entries, total, err := st.ListAudit(ctx, "", 10, 0); err != nil || total != 0 || len(entries) != 0 {
+		t.Fatalf("audit after engine failure = (%d, %+v, %v), want 0", total, entries, err)
+	}
+
+	// 2. Empty/invalid body must not panic and must leave no audit row.
+	if code := doReq(http.MethodPost, "/api/providers", ""); code != http.StatusBadRequest {
+		t.Fatalf("POST /api/providers empty body: status %d, want 400", code)
+	}
+	if entries, total, err := st.ListAudit(ctx, "", 10, 0); err != nil || total != 0 || len(entries) != 0 {
+		t.Fatalf("audit after empty body = (%d, %+v, %v), want 0", total, entries, err)
+	}
+
+	// 3. Succeeding provider create records exactly one audit entry (in the same tx, not duplicated).
+	if code := doReq(http.MethodPost, "/api/providers", providerBody); code != http.StatusCreated {
+		t.Fatalf("POST /api/providers: status %d, want 201", code)
+	}
+	entries, total, err := st.ListAudit(ctx, "", 10, 0)
+	if err != nil || total != 1 || len(entries) != 1 {
+		t.Fatalf("audit after createProvider = (%d, %+v, %v), want 1", total, entries, err)
+	}
+	if entries[0].OperationID != "createProvider" || entries[0].Diff["name"] != "up" {
+		t.Errorf("unexpected createProvider audit entry: %+v", entries[0])
+	}
+
+	// 4. Config apply through real Batch records one audit entry with change_count preserved.
+	applyBody := configBody(t, "keys:\n  - name: client-a\n    allow: ['*']\n", nil, new(false))
+	if code := doReq(http.MethodPost, "/api/config/apply", applyBody); code != http.StatusOK {
+		t.Fatalf("POST /api/config/apply: status %d, want 200", code)
+	}
+	entries, total, err = st.ListAudit(ctx, "applyConfig", 10, 0)
+	if err != nil || total != 1 || len(entries) != 1 {
+		t.Fatalf("audit after applyConfig = (%d, %+v, %v), want 1", total, entries, err)
+	}
+	if entries[0].Diff["change_count"] != float64(1) {
+		t.Errorf("applyConfig audit diff = %+v, want change_count 1", entries[0].Diff)
 	}
 }

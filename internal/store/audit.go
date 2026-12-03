@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sync/atomic"
 	"time"
 )
 
@@ -18,16 +19,94 @@ type AuditEntry struct {
 	Diff               map[string]any
 }
 
+type pendingAuditKey struct{}
+
+// PendingAudit carries an audit entry to be recorded in the same SQLite transaction as the first
+// store write that uses its context.
+type PendingAudit struct {
+	target   *Store
+	entry    AuditEntry
+	recorded atomic.Bool
+	id       atomic.Int64
+}
+
+// WithPendingAudit attaches entry to ctx so Store.Write and Store.WriteWithUndo insert the audit row
+// inside the same transaction as the store mutation. The returned handle reports whether the entry
+// was committed.
+func WithPendingAudit(ctx context.Context, entry AuditEntry) (context.Context, *PendingAudit) {
+	p := &PendingAudit{entry: entry}
+	return context.WithValue(ctx, pendingAuditKey{}, p), p
+}
+
+// WithPendingAudit attaches entry to ctx scoped to s, so only writes against s consume it.
+func (s *Store) WithPendingAudit(ctx context.Context, entry AuditEntry) (context.Context, *PendingAudit) {
+	p := &PendingAudit{target: s, entry: entry}
+	return context.WithValue(ctx, pendingAuditKey{}, p), p
+}
+
+func (p *PendingAudit) matches(s *Store) bool {
+	return p != nil && (p.target == nil || p.target == s)
+}
+
+// PendingAuditFrom returns the pending audit carrier on ctx, if any.
+func PendingAuditFrom(ctx context.Context) (*PendingAudit, bool) {
+	p, ok := ctx.Value(pendingAuditKey{}).(*PendingAudit)
+	return p, ok && p != nil
+}
+
+// Recorded reports whether the pending audit entry has been committed in a store transaction.
+func (p *PendingAudit) Recorded() bool {
+	return p != nil && p.recorded.Load()
+}
+
+// ID returns the inserted audit row's ID once Recorded is true.
+func (p *PendingAudit) ID() int64 {
+	if p == nil {
+		return 0
+	}
+	return p.id.Load()
+}
+
+func (p *PendingAudit) markRecorded(id int64) {
+	p.id.Store(id)
+	p.recorded.Store(true)
+}
+
+func insertAudit(ctx context.Context, q dbtx, e AuditEntry) (int64, error) {
+	diff, err := json.Marshal(e.Diff)
+	if err != nil {
+		return 0, fmt.Errorf("store: encode audit diff: %w", err)
+	}
+	res, err := q.ExecContext(ctx, `INSERT INTO audit (at, principal, token_id, token_name, operation_id, diff)
+		VALUES (?, ?, ?, ?, ?, ?)`, e.At.UnixNano(), e.Principal, e.TokenID, e.TokenName, e.OperationID, string(diff))
+	if err != nil {
+		return 0, fmt.Errorf("store: record audit entry: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("store: audit entry id: %w", err)
+	}
+	return id, nil
+}
+
+func (tx *Tx) recordAudit(ctx context.Context, e AuditEntry) (int64, error) {
+	return insertAudit(ctx, tx.tx, e)
+}
+
 // RecordAudit appends an entry without changing the configuration generation.
 func (s *Store) RecordAudit(ctx context.Context, e AuditEntry) error {
-	diff, err := json.Marshal(e.Diff)
+	_, err := insertAudit(ctx, s.db, e)
+	return err
+}
+
+// UpdateAuditDiff replaces the diff JSON of an already-recorded audit entry without changing the generation.
+func (s *Store) UpdateAuditDiff(ctx context.Context, id int64, diff map[string]any) error {
+	raw, err := json.Marshal(diff)
 	if err != nil {
 		return fmt.Errorf("store: encode audit diff: %w", err)
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO audit (at, principal, token_id, token_name, operation_id, diff)
-		VALUES (?, ?, ?, ?, ?, ?)`, e.At.UnixNano(), e.Principal, e.TokenID, e.TokenName, e.OperationID, string(diff))
-	if err != nil {
-		return fmt.Errorf("store: record audit entry: %w", err)
+	if _, err := s.db.ExecContext(ctx, `UPDATE audit SET diff = ? WHERE id = ?`, string(raw), id); err != nil {
+		return fmt.Errorf("store: update audit diff: %w", err)
 	}
 	return nil
 }

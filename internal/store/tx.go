@@ -53,8 +53,29 @@ func (tx *Tx) Generation(ctx context.Context) (int64, error) {
 // Write runs fn in one BEGIN IMMEDIATE transaction and commits iff fn returns nil, then refreshes the snapshot
 // unless a reconcile write is pending. Concurrent writers serialise on the database lock; Write waits up to 30 s.
 func (s *Store) Write(ctx context.Context, fn func(tx *Tx) error) error {
-	if err := s.write(ctx, fn); err != nil {
+	pa, _ := PendingAuditFrom(ctx)
+	var (
+		auditID       int64
+		insertedAudit bool
+	)
+	if err := s.write(ctx, func(tx *Tx) error {
+		if err := fn(tx); err != nil {
+			return err
+		}
+		if pa.matches(s) && !pa.Recorded() {
+			id, err := tx.recordAudit(ctx, pa.entry)
+			if err != nil {
+				return err
+			}
+			auditID = id
+			insertedAudit = true
+		}
+		return nil
+	}); err != nil {
 		return err
+	}
+	if insertedAudit {
+		pa.markRecorded(auditID)
 	}
 	// Refresh only after returning the write's connection to the pool.
 	_ = s.Refresh(context.WithoutCancel(ctx))
@@ -79,8 +100,13 @@ func (s *Store) WriteWithUndo(ctx context.Context, fn func(tx *Tx) error) (*Pend
 			s.finishPending(ctx)
 		}
 	}()
-	var undo []string
-	tables := []string{"providers", "provider_keys", "aliases", "alias_members", "client_keys", "account_strategies", "provider_billing", "price_override", "engine_sync"}
+	pa, _ := PendingAuditFrom(ctx)
+	var (
+		undo          []string
+		auditID       int64
+		insertedAudit bool
+	)
+	tables := []string{"providers", "provider_keys", "aliases", "alias_members", "client_keys", "account_strategies", "provider_billing", "price_override", "engine_sync", "audit"}
 	err := s.write(ctx, func(tx *Tx) error {
 		// TEMP triggers see cascades too, but cannot capture writes on another connection.
 		if _, err := tx.tx.ExecContext(ctx, "CREATE TEMP TABLE reconcile_undo (statement TEXT NOT NULL)"); err != nil {
@@ -93,6 +119,14 @@ func (s *Store) WriteWithUndo(ctx context.Context, fn func(tx *Tx) error) (*Pend
 		}
 		if err := fn(tx); err != nil {
 			return err
+		}
+		if pa.matches(s) && !pa.Recorded() {
+			id, err := tx.recordAudit(ctx, pa.entry)
+			if err != nil {
+				return err
+			}
+			auditID = id
+			insertedAudit = true
 		}
 		rows, err := tx.tx.QueryContext(ctx, "SELECT statement FROM reconcile_undo ORDER BY rowid DESC")
 		if err != nil {
@@ -122,6 +156,9 @@ func (s *Store) WriteWithUndo(ctx context.Context, fn func(tx *Tx) error) (*Pend
 	})
 	if err != nil {
 		return nil, err
+	}
+	if insertedAudit {
+		pa.markRecorded(auditID)
 	}
 	committed = true
 	return &PendingWrite{store: s, undo: undo}, nil
