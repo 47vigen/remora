@@ -1,0 +1,102 @@
+{
+  "anthropic": {
+    "id": "anthropic",
+    "name": "Anthropic",
+    "models": {
+      "claude-opus-4-5-20251101": {
+        "id": "claude-opus-4-5-20251101",
+        "cost": {
+          "input": 5,
+          "output": 25,
+          "cache_read": 0.5,
+          "cache_write": 6.25
+        }
+      },
+      "claude-x": {
+        "id": "claude-x",
+        "cost": {
+          "input": 3,
+          "output": 15
+        }
+      },
+      "claude-no-cost": {
+        "id": "claude-no-cost",
+        "reasoning": true
+      }
+    }
+  },
+  "openai": {
+    "id": "openai",
+    "name": "OpenAI",
+    "models": {
+      "gpt-x1": {
+        "id": "gpt-x1",
+        "cost": {
+          "input": 2,
+          "output": 8,
+          "cache_read": 0.5,
+          "cache_write": 2.5
+        }
+      },
+      "gpt-5.4": {
+        "id": "gpt-5.4",
+        "cost": {
+          "input": 2.5,
+          "output": 10,
+          "tiers": [
+            {
+              "context": 200000,
+              "input": 5,
+              "output": 20
+            }
+          ],
+          "context_over_200k": {
+            "input": 5,
+            "output": 20
+          }
+        }
+      },
+      "claude-x": {
+        "id": "claude-x",
+        "cost": {
+          "input": 9,
+          "output": 19
+        }
+      }
+    }
+  },
+  "deepseek": {
+    "id": "deepseek",
+    "name": "DeepSeek",
+    "models": {
+      "deepseek-v4-flash": {
+        "id": "deepseek-v4-flash",
+        "cost": {
+          "input": 0.25,
+          "output": 1
+        }
+      }
+    }
+  },
+  "openrouter": {
+    "id": "openrouter",
+    "name": "OpenRouter",
+    "models": {
+      "~anthropic/claude-x-latest": {
+        "id": "~anthropic/claude-x-latest",
+        "cost": {
+          "input": 3.5,
+          "output": 16,
+          "cache_read": 0
+        }
+      },
+      "anthropic/claude-x": {
+        "id": "anthropic/claude-x",
+        "cost": {
+          "input": 3,
+          "output": 15
+        }
+      }
+    }
+  }
+}
