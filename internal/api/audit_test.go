@@ -63,6 +63,8 @@ func TestAuditRecordsManagementWrites(t *testing.T) {
 		{"planConfig", "POST", "/api/config/plan", apply, 200, nil},
 		{"applyConfig", "POST", "/api/config/apply", apply, 200, &applied},
 		{"applyConfig", "POST", "/api/config/apply", strings.TrimSuffix(apply, "}") + `,"plan_hash":"stale"}`, 412, nil},
+		{"setBilling", "PUT", "/api/billing", `{"items":[{"provider":"codex","mode":"subscription","monthly_fee_usd":20}]}`, 200, nil},
+		{"setPriceOverrides", "PUT", "/api/price-overrides", `{"items":[{"provider":"up","model":"m1","price_as":"openai/gpt-x1"}]}`, 200, nil},
 		{"deleteProvider", "DELETE", "/api/providers/up", "", 204, nil},
 		{"deleteProvider", "DELETE", "/api/providers/up", "", 404, nil},
 		{"changePassword", "PUT", "/api/settings/password", `{"current":"` + testAdminPassword + `","new":"updated-password-fixture"}`, 204, nil},

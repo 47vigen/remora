@@ -378,6 +378,56 @@ export type Unpriced = {
     equivalent: number;
 };
 
+export type BillingMode = 'metered' | 'subscription' | 'free' | 'surplus';
+
+export type BillingItem = {
+    provider: string;
+    mode: BillingMode;
+    default: boolean;
+    monthly_fee_usd: number | null;
+};
+
+export type BillingHistoryItem = {
+    /**
+     * UTC month as YYYY-MM.
+     */
+    month: string;
+    provider: string;
+    actual_cost_usd: number;
+    equivalent_cost_usd: number;
+    saving_usd: number;
+    unpriced: Unpriced;
+};
+
+export type BillingList = {
+    items: Array<BillingItem>;
+    history: Array<BillingHistoryItem>;
+};
+
+export type BillingItemInput = {
+    provider: string;
+    mode: BillingMode;
+    monthly_fee_usd?: number | null;
+};
+
+export type BillingUpdate = {
+    items: Array<BillingItemInput>;
+};
+
+export type PriceOverride = {
+    provider: string;
+    model: string;
+    price_as: string;
+};
+
+export type PriceOverrideList = {
+    items: Array<PriceOverride>;
+};
+
+export type PriceOverrideUpdate = {
+    items: Array<PriceOverride>;
+};
+
 export type LogEntry = {
     id: string;
     /**
@@ -2234,6 +2284,114 @@ export type GetStatsResponses = {
 };
 
 export type GetStatsResponse = GetStatsResponses[keyof GetStatsResponses];
+
+export type GetBillingData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/billing';
+};
+
+export type GetBillingErrors = {
+    /**
+     * An error. `code` is one of `invalid_request` (400), `unauthorized` (401), `forbidden` (403), `not_found`
+     * (404), `conflict` (409), `too_many_attempts` (429), `engine_error` (502), `engine_timeout` (504).
+     *
+     */
+    default: Error;
+};
+
+export type GetBillingError = GetBillingErrors[keyof GetBillingErrors];
+
+export type GetBillingResponses = {
+    /**
+     * Billing configuration and last 12 months of per-request cost history.
+     */
+    200: BillingList;
+};
+
+export type GetBillingResponse = GetBillingResponses[keyof GetBillingResponses];
+
+export type SetBillingData = {
+    body: BillingUpdate;
+    path?: never;
+    query?: never;
+    url: '/api/billing';
+};
+
+export type SetBillingErrors = {
+    /**
+     * An error. `code` is one of `invalid_request` (400), `unauthorized` (401), `forbidden` (403), `not_found`
+     * (404), `conflict` (409), `too_many_attempts` (429), `engine_error` (502), `engine_timeout` (504).
+     *
+     */
+    default: Error;
+};
+
+export type SetBillingError = SetBillingErrors[keyof SetBillingErrors];
+
+export type SetBillingResponses = {
+    /**
+     * Updated billing configuration and history.
+     */
+    200: BillingList;
+};
+
+export type SetBillingResponse = SetBillingResponses[keyof SetBillingResponses];
+
+export type GetPriceOverridesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/price-overrides';
+};
+
+export type GetPriceOverridesErrors = {
+    /**
+     * An error. `code` is one of `invalid_request` (400), `unauthorized` (401), `forbidden` (403), `not_found`
+     * (404), `conflict` (409), `too_many_attempts` (429), `engine_error` (502), `engine_timeout` (504).
+     *
+     */
+    default: Error;
+};
+
+export type GetPriceOverridesError = GetPriceOverridesErrors[keyof GetPriceOverridesErrors];
+
+export type GetPriceOverridesResponses = {
+    /**
+     * Stored model price overrides.
+     */
+    200: PriceOverrideList;
+};
+
+export type GetPriceOverridesResponse = GetPriceOverridesResponses[keyof GetPriceOverridesResponses];
+
+export type SetPriceOverridesData = {
+    body: PriceOverrideUpdate;
+    path?: never;
+    query?: never;
+    url: '/api/price-overrides';
+};
+
+export type SetPriceOverridesErrors = {
+    /**
+     * An error. `code` is one of `invalid_request` (400), `unauthorized` (401), `forbidden` (403), `not_found`
+     * (404), `conflict` (409), `too_many_attempts` (429), `engine_error` (502), `engine_timeout` (504).
+     *
+     */
+    default: Error;
+};
+
+export type SetPriceOverridesError = SetPriceOverridesErrors[keyof SetPriceOverridesErrors];
+
+export type SetPriceOverridesResponses = {
+    /**
+     * Updated model price overrides.
+     */
+    200: PriceOverrideList;
+};
+
+export type SetPriceOverridesResponse = SetPriceOverridesResponses[keyof SetPriceOverridesResponses];
 
 export type ChangePasswordData = {
     body: PasswordChange;

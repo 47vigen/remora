@@ -3,8 +3,8 @@
 import { type InfiniteData, infiniteQueryOptions, queryOptions, type UseMutationOptions } from '@tanstack/react-query';
 
 import { client } from '../client.gen';
-import { applyConfig, cancelAccountLogin, changePassword, compileAlias, completeAccountLogin, createAlias, createApiToken, createKey, createProvider, deleteAccount, deleteAlias, deleteApiToken, deleteKey, deleteProvider, exportConfig, getAccountLogin, getAccountPool, getAlias, getAliasChain, getHealth, getKey, getKeyUsage, getLog, getProvider, getProviderModels, getQuota, getSession, getStats, getVersion, importAccount, listAccounts, listAccountStrategies, listAliases, listApiTokens, listAudit, listCooling, listKeys, listLogs, listProviders, login, logout, type Options, planConfig, refreshQuota, resetAccountCooldown, setAccountStrategy, startAccountLogin, testProvider, updateAccount, updateAlias, updateKey, updateProvider } from '../sdk.gen';
-import type { ApplyConfigData, ApplyConfigError, ApplyConfigResponse, CancelAccountLoginData, CancelAccountLoginError, CancelAccountLoginResponse, ChangePasswordData, ChangePasswordError, ChangePasswordResponse, CompileAliasData, CompileAliasError, CompileAliasResponse, CompleteAccountLoginData, CompleteAccountLoginError, CreateAliasData, CreateAliasError, CreateAliasResponse, CreateApiTokenData, CreateApiTokenError, CreateApiTokenResponse, CreateKeyData, CreateKeyError, CreateKeyResponse, CreateProviderData, CreateProviderError, CreateProviderResponse, DeleteAccountData, DeleteAccountError, DeleteAccountResponse, DeleteAliasData, DeleteAliasError, DeleteAliasResponse, DeleteApiTokenData, DeleteApiTokenError, DeleteApiTokenResponse, DeleteKeyData, DeleteKeyError, DeleteKeyResponse, DeleteProviderData, DeleteProviderError, DeleteProviderResponse, ExportConfigData, ExportConfigError, ExportConfigResponse, GetAccountLoginData, GetAccountLoginError, GetAccountLoginResponse, GetAccountPoolData, GetAccountPoolError, GetAccountPoolResponse, GetAliasChainData, GetAliasChainError, GetAliasChainResponse, GetAliasData, GetAliasError, GetAliasResponse, GetHealthData, GetHealthError, GetHealthResponse, GetKeyData, GetKeyError, GetKeyResponse, GetKeyUsageData, GetKeyUsageError, GetKeyUsageResponse, GetLogData, GetLogError, GetLogResponse, GetProviderData, GetProviderError, GetProviderModelsData, GetProviderModelsError, GetProviderModelsResponse, GetProviderResponse, GetQuotaData, GetQuotaError, GetQuotaResponse, GetSessionData, GetSessionError, GetSessionResponse, GetStatsData, GetStatsError, GetStatsResponse, GetVersionData, GetVersionError, GetVersionResponse, ImportAccountData, ImportAccountError, ImportAccountResponse, ListAccountsData, ListAccountsError, ListAccountsResponse, ListAccountStrategiesData, ListAccountStrategiesError, ListAccountStrategiesResponse, ListAliasesData, ListAliasesError, ListAliasesResponse, ListApiTokensData, ListApiTokensError, ListApiTokensResponse, ListAuditData, ListAuditError, ListAuditResponse, ListCoolingData, ListCoolingError, ListCoolingResponse, ListKeysData, ListKeysError, ListKeysResponse, ListLogsData, ListLogsError, ListLogsResponse, ListProvidersData, ListProvidersError, ListProvidersResponse, LoginData, LoginError, LoginResponse, LogoutData, LogoutError, LogoutResponse, PlanConfigData, PlanConfigError, PlanConfigResponse, RefreshQuotaData, RefreshQuotaError, RefreshQuotaResponse, ResetAccountCooldownData, ResetAccountCooldownError, ResetAccountCooldownResponse, SetAccountStrategyData, SetAccountStrategyError, SetAccountStrategyResponse, StartAccountLoginData, StartAccountLoginError, StartAccountLoginResponse, TestProviderData, TestProviderError, TestProviderResponse, UpdateAccountData, UpdateAccountError, UpdateAccountResponse, UpdateAliasData, UpdateAliasError, UpdateAliasResponse, UpdateKeyData, UpdateKeyError, UpdateKeyResponse, UpdateProviderData, UpdateProviderError, UpdateProviderResponse } from '../types.gen';
+import { applyConfig, cancelAccountLogin, changePassword, compileAlias, completeAccountLogin, createAlias, createApiToken, createKey, createProvider, deleteAccount, deleteAlias, deleteApiToken, deleteKey, deleteProvider, exportConfig, getAccountLogin, getAccountPool, getAlias, getAliasChain, getBilling, getHealth, getKey, getKeyUsage, getLog, getPriceOverrides, getProvider, getProviderModels, getQuota, getSession, getStats, getVersion, importAccount, listAccounts, listAccountStrategies, listAliases, listApiTokens, listAudit, listCooling, listKeys, listLogs, listProviders, login, logout, type Options, planConfig, refreshQuota, resetAccountCooldown, setAccountStrategy, setBilling, setPriceOverrides, startAccountLogin, testProvider, updateAccount, updateAlias, updateKey, updateProvider } from '../sdk.gen';
+import type { ApplyConfigData, ApplyConfigError, ApplyConfigResponse, CancelAccountLoginData, CancelAccountLoginError, CancelAccountLoginResponse, ChangePasswordData, ChangePasswordError, ChangePasswordResponse, CompileAliasData, CompileAliasError, CompileAliasResponse, CompleteAccountLoginData, CompleteAccountLoginError, CreateAliasData, CreateAliasError, CreateAliasResponse, CreateApiTokenData, CreateApiTokenError, CreateApiTokenResponse, CreateKeyData, CreateKeyError, CreateKeyResponse, CreateProviderData, CreateProviderError, CreateProviderResponse, DeleteAccountData, DeleteAccountError, DeleteAccountResponse, DeleteAliasData, DeleteAliasError, DeleteAliasResponse, DeleteApiTokenData, DeleteApiTokenError, DeleteApiTokenResponse, DeleteKeyData, DeleteKeyError, DeleteKeyResponse, DeleteProviderData, DeleteProviderError, DeleteProviderResponse, ExportConfigData, ExportConfigError, ExportConfigResponse, GetAccountLoginData, GetAccountLoginError, GetAccountLoginResponse, GetAccountPoolData, GetAccountPoolError, GetAccountPoolResponse, GetAliasChainData, GetAliasChainError, GetAliasChainResponse, GetAliasData, GetAliasError, GetAliasResponse, GetBillingData, GetBillingError, GetBillingResponse, GetHealthData, GetHealthError, GetHealthResponse, GetKeyData, GetKeyError, GetKeyResponse, GetKeyUsageData, GetKeyUsageError, GetKeyUsageResponse, GetLogData, GetLogError, GetLogResponse, GetPriceOverridesData, GetPriceOverridesError, GetPriceOverridesResponse, GetProviderData, GetProviderError, GetProviderModelsData, GetProviderModelsError, GetProviderModelsResponse, GetProviderResponse, GetQuotaData, GetQuotaError, GetQuotaResponse, GetSessionData, GetSessionError, GetSessionResponse, GetStatsData, GetStatsError, GetStatsResponse, GetVersionData, GetVersionError, GetVersionResponse, ImportAccountData, ImportAccountError, ImportAccountResponse, ListAccountsData, ListAccountsError, ListAccountsResponse, ListAccountStrategiesData, ListAccountStrategiesError, ListAccountStrategiesResponse, ListAliasesData, ListAliasesError, ListAliasesResponse, ListApiTokensData, ListApiTokensError, ListApiTokensResponse, ListAuditData, ListAuditError, ListAuditResponse, ListCoolingData, ListCoolingError, ListCoolingResponse, ListKeysData, ListKeysError, ListKeysResponse, ListLogsData, ListLogsError, ListLogsResponse, ListProvidersData, ListProvidersError, ListProvidersResponse, LoginData, LoginError, LoginResponse, LogoutData, LogoutError, LogoutResponse, PlanConfigData, PlanConfigError, PlanConfigResponse, RefreshQuotaData, RefreshQuotaError, RefreshQuotaResponse, ResetAccountCooldownData, ResetAccountCooldownError, ResetAccountCooldownResponse, SetAccountStrategyData, SetAccountStrategyError, SetAccountStrategyResponse, SetBillingData, SetBillingError, SetBillingResponse, SetPriceOverridesData, SetPriceOverridesError, SetPriceOverridesResponse, StartAccountLoginData, StartAccountLoginError, StartAccountLoginResponse, TestProviderData, TestProviderError, TestProviderResponse, UpdateAccountData, UpdateAccountError, UpdateAccountResponse, UpdateAliasData, UpdateAliasError, UpdateAliasResponse, UpdateKeyData, UpdateKeyError, UpdateKeyResponse, UpdateProviderData, UpdateProviderError, UpdateProviderResponse } from '../types.gen';
 
 export type QueryKey<TOptions extends Options> = [
     Pick<TOptions, 'baseUrl' | 'body' | 'headers' | 'path' | 'query'> & {
@@ -1117,6 +1117,76 @@ export const getStatsOptions = (options?: Options<GetStatsData>) => queryOptions
     },
     queryKey: getStatsQueryKey(options)
 });
+
+export const getBillingQueryKey = (options?: Options<GetBillingData>) => createQueryKey('getBilling', options);
+
+/**
+ * List provider billing modes, subscription fees and monthly per-request cost history.
+ */
+export const getBillingOptions = (options?: Options<GetBillingData>) => queryOptions<GetBillingResponse, GetBillingError, GetBillingResponse, ReturnType<typeof getBillingQueryKey>>({
+    queryFn: async ({ queryKey, signal }) => {
+        const { data } = await getBilling({
+            ...options,
+            ...queryKey[0],
+            signal,
+            throwOnError: true
+        });
+        return data;
+    },
+    queryKey: getBillingQueryKey(options)
+});
+
+/**
+ * Replace provider billing mode and subscription fee overrides.
+ */
+export const setBillingMutation = (options?: Partial<Options<SetBillingData>>): UseMutationOptions<SetBillingResponse, SetBillingError, Options<SetBillingData>> => {
+    const mutationOptions: UseMutationOptions<SetBillingResponse, SetBillingError, Options<SetBillingData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await setBilling({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
+
+export const getPriceOverridesQueryKey = (options?: Options<GetPriceOverridesData>) => createQueryKey('getPriceOverrides', options);
+
+/**
+ * List model price overrides.
+ */
+export const getPriceOverridesOptions = (options?: Options<GetPriceOverridesData>) => queryOptions<GetPriceOverridesResponse, GetPriceOverridesError, GetPriceOverridesResponse, ReturnType<typeof getPriceOverridesQueryKey>>({
+    queryFn: async ({ queryKey, signal }) => {
+        const { data } = await getPriceOverrides({
+            ...options,
+            ...queryKey[0],
+            signal,
+            throwOnError: true
+        });
+        return data;
+    },
+    queryKey: getPriceOverridesQueryKey(options)
+});
+
+/**
+ * Replace all model price overrides.
+ */
+export const setPriceOverridesMutation = (options?: Partial<Options<SetPriceOverridesData>>): UseMutationOptions<SetPriceOverridesResponse, SetPriceOverridesError, Options<SetPriceOverridesData>> => {
+    const mutationOptions: UseMutationOptions<SetPriceOverridesResponse, SetPriceOverridesError, Options<SetPriceOverridesData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await setPriceOverrides({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
 
 /**
  * Change the admin password.

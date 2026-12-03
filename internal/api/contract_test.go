@@ -114,13 +114,15 @@ func TestEveryResourceOperationExists(t *testing.T) {
 		"listLogs", "getLog", "streamLogs",
 		// stats
 		"getStats",
+		// billing
+		"getBilling", "setBilling", "getPriceOverrides", "setPriceOverrides",
 		// settings
 		"changePassword", "listApiTokens", "createApiToken", "deleteApiToken",
 		// config
 		"exportConfig", "planConfig", "applyConfig",
 	}
-	if len(want) != 52 {
-		t.Fatalf("expected list has %d ids, want 52", len(want))
+	if len(want) != 56 {
+		t.Fatalf("expected list has %d ids, want 56", len(want))
 	}
 	var got []string
 	for _, item := range doc.Paths.Map() {

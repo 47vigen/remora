@@ -70,6 +70,7 @@ func newTestEnvTail(t *testing.T, tail *bifrost.Tail, buffer, backlog int) *test
 		System:    env.system,
 		Names:     env.names,
 		Logs:      env.logs,
+		Costs:     NewCosts(st),
 		Quota:     env.quota,
 		Tail:      tail,
 		Audit:     st,

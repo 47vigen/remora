@@ -821,3 +821,45 @@ type costsAdapter struct{ st *store.Store }
 func (a costsAdapter) RequestCosts(ctx context.Context, ids []string) (map[string]store.RequestCost, error) {
 	return a.st.RequestCosts(ctx, ids)
 }
+
+func (a costsAdapter) Billings(ctx context.Context) ([]store.Billing, error) {
+	var out []store.Billing
+	err := read(ctx, a.st, func(tx *store.Tx) error {
+		var rerr error
+		out, rerr = tx.Billings(ctx)
+		return rerr
+	})
+	return out, err
+}
+
+func (a costsAdapter) SetBillings(ctx context.Context, items []store.Billing) error {
+	if tx, ok := store.TxFrom(ctx); ok {
+		return tx.SetBillings(ctx, items)
+	}
+	return a.st.Write(ctx, func(tx *store.Tx) error {
+		return tx.SetBillings(ctx, items)
+	})
+}
+
+func (a costsAdapter) PriceOverrides(ctx context.Context) ([]store.PriceOverride, error) {
+	var out []store.PriceOverride
+	err := read(ctx, a.st, func(tx *store.Tx) error {
+		var rerr error
+		out, rerr = tx.PriceOverrides(ctx)
+		return rerr
+	})
+	return out, err
+}
+
+func (a costsAdapter) SetPriceOverrides(ctx context.Context, items []store.PriceOverride) error {
+	if tx, ok := store.TxFrom(ctx); ok {
+		return tx.SetPriceOverrides(ctx, items)
+	}
+	return a.st.Write(ctx, func(tx *store.Tx) error {
+		return tx.SetPriceOverrides(ctx, items)
+	})
+}
+
+func (a costsAdapter) DailyCosts(ctx context.Context, from, to string) ([]store.DailyCost, error) {
+	return a.st.DailyCosts(ctx, from, to)
+}

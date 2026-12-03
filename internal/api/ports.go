@@ -128,9 +128,14 @@ type StatsSource interface {
 
 var _ StatsSource = (*stats.Store)(nil)
 
-// Costs reads stored per-request cost rows.
+// Costs reads and writes cost, billing override, price override, and daily cost rows.
 type Costs interface {
 	RequestCosts(ctx context.Context, ids []string) (map[string]store.RequestCost, error)
+	Billings(ctx context.Context) ([]store.Billing, error)
+	SetBillings(ctx context.Context, items []store.Billing) error
+	PriceOverrides(ctx context.Context) ([]store.PriceOverride, error)
+	SetPriceOverrides(ctx context.Context, items []store.PriceOverride) error
+	DailyCosts(ctx context.Context, from, to string) ([]store.DailyCost, error)
 }
 
 // Pricer prices terminal log rows and reports effective billing modes.

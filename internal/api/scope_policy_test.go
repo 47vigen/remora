@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	apispec "github.com/47vigen/remora/api"
 )
 
 func TestScopeUnknownOperationRequiresAdmin(t *testing.T) {
@@ -54,5 +56,23 @@ paths:
 				t.Errorf("load spec = %v, want an x-remora-scope error", err)
 			}
 		})
+	}
+}
+
+func TestBillingOperationScopes(t *testing.T) {
+	scopes, err := loadOperationScopes([]byte(apispec.OpenAPI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]scopeLevel{
+		"getbilling":        scopeRead,
+		"getpriceoverrides": scopeRead,
+		"setbilling":        scopeAdmin,
+		"setpriceoverrides": scopeAdmin,
+	}
+	for op, w := range want {
+		if got := scopes[op]; got != w {
+			t.Errorf("scope[%s] = %v, want %v", op, got, w)
+		}
 	}
 }
