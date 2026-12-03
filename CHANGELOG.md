@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/47vigen/remora/compare/v0.11.0...v0.12.0) (2026-12-03)
+
+
+### Features
+
+* **keys:** per-provider key routing strategies, 401 disabling, and key cooling ([#119](https://github.com/47vigen/remora/issues/119)) ([0c45fe4](https://github.com/47vigen/remora/commit/0c45fe46fcadc9c4a36b264a94a3047cb4e211d8))
+
 ## [0.11.0](https://github.com/47vigen/remora/compare/v0.10.0...v0.11.0) (2026-12-03)
 
 
