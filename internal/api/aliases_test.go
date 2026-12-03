@@ -108,7 +108,7 @@ func TestAliasErrors(t *testing.T) {
 		{"empty member", `{"name":"a","kind":"chat","members":[""]}`, nil, "member"},
 		{"bad name", `{"name":" a","kind":"chat","members":["or/a"]}`, nil, "name"},
 		{"negative context window", `{"name":"a","kind":"chat","members":["or/a"],"context_window":-1}`, nil, "context_window"},
-		{"unknown strategy", `{"name":"a","kind":"chat","members":["or/a"],"strategy":"fallback"}`, nil, `strategy must be one of priority, fill-first, round-robin, random, p2c, least-used; got \"fallback\"`},
+		{"unknown strategy", `{"name":"a","kind":"chat","members":["or/a"],"strategy":"fallback"}`, nil, `strategy must be one of priority, fill-first, round-robin, random, p2c, least-used, cost; got \"fallback\"`},
 		{"thinking on an api-key member", `{"name":"a","kind":"chat","members":["up-a/m1(low)"]}`, nil, "applies only to subscription models"},
 		{"unknown thinking level", `{"name":"a","kind":"chat","members":["antigravity/gemini-3-flash(extreme)"]}`, nil, `got \"extreme\"`},
 	} {
@@ -346,5 +346,85 @@ func TestCompileAliasMarket(t *testing.T) {
 	}
 	if resp.Targets[1].Market != nil {
 		t.Errorf("targets[1].market = %+v, want nil", resp.Targets[1].Market)
+	}
+}
+
+func TestFromGenAliasCost(t *testing.T) {
+	env := newTestEnv(t)
+
+	// cost without cost_mix is accepted.
+	code, body := env.do(t, env.client, http.MethodPost, "/api/aliases",
+		`{"name":"cheap","kind":"chat","members":["or/a"],"strategy":"cost"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create cost = %d %s", code, body)
+	}
+	if !strings.Contains(string(body), `"strategy":"cost"`) || strings.Contains(string(body), `"cost_mix"`) {
+		t.Errorf("create cost body = %s", body)
+	}
+
+	// cost with cost_mix round-trips through API and store.
+	code, body = env.do(t, env.client, http.MethodPut, "/api/aliases/cheap",
+		`{"name":"cheap","kind":"chat","members":["or/a"],"strategy":"cost","cost_mix":{"in":0.7,"out":0.1,"cache":0.2}}`)
+	if code != http.StatusOK {
+		t.Fatalf("put cost with mix = %d %s", code, body)
+	}
+	var got struct {
+		Strategy string `json:"strategy"`
+		CostMix  *struct {
+			In    float64 `json:"in"`
+			Out   float64 `json:"out"`
+			Cache float64 `json:"cache"`
+		} `json:"cost_mix"`
+	}
+	decode(t, body, &got)
+	if got.Strategy != "cost" || got.CostMix == nil || got.CostMix.In != 0.7 || got.CostMix.Out != 0.1 || got.CostMix.Cache != 0.2 {
+		t.Errorf("put cost with mix = %s", body)
+	}
+	stored, _ := env.aliases.Get(t.Context(), "cheap")
+	if stored.Strategy != alias.StrategyCost || stored.CostMix == nil || *stored.CostMix != (alias.CostMix{In: 0.7, Out: 0.1, Cache: 0.2}) {
+		t.Errorf("stored = %+v", stored)
+	}
+
+	// PUT with cost_mix: null clears it.
+	code, body = env.do(t, env.client, http.MethodPut, "/api/aliases/cheap",
+		`{"name":"cheap","kind":"chat","members":["or/a"],"strategy":"cost","cost_mix":null}`)
+	if code != http.StatusOK {
+		t.Fatalf("put cost null mix = %d %s", code, body)
+	}
+	stored, _ = env.aliases.Get(t.Context(), "cheap")
+	if stored.CostMix != nil {
+		t.Errorf("stored CostMix after null = %+v, want nil", stored.CostMix)
+	}
+
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{
+			"cost_mix with random",
+			`{"name":"bad1","kind":"chat","members":["or/a"],"strategy":"random","cost_mix":{"in":0.7,"out":0.1,"cache":0.2}}`,
+			"cost_mix applies only to strategy cost",
+		},
+		{
+			"cost_mix with default priority",
+			`{"name":"bad2","kind":"chat","members":["or/a"],"cost_mix":{"in":1,"out":0,"cache":0}}`,
+			"cost_mix applies only to strategy cost",
+		},
+		{
+			"zero sum",
+			`{"name":"bad3","kind":"chat","members":["or/a"],"strategy":"cost","cost_mix":{"in":0,"out":0,"cache":0}}`,
+			"cost_mix: shares must be ≥ 0 and add up to more than 0",
+		},
+		{
+			"negative share",
+			`{"name":"bad4","kind":"chat","members":["or/a"],"strategy":"cost","cost_mix":{"in":-1,"out":1,"cache":0}}`,
+			"cost_mix: shares must be ≥ 0 and add up to more than 0",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, body := env.do(t, env.client, http.MethodPost, "/api/aliases", tc.body)
+			if code != http.StatusBadRequest || !strings.Contains(string(body), tc.want) {
+				t.Errorf("post = %d %s, want 400 containing %q", code, body, tc.want)
+			}
+		})
 	}
 }

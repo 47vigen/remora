@@ -255,6 +255,10 @@ func toAlias(fa FileAlias) alias.Alias {
 		Name: fa.Name, Kind: alias.Kind(fa.Kind), Members: make([]alias.Member, len(fa.Members)),
 		Capabilities: slices.Clone(fa.Capabilities), ContextWindow: fa.ContextWindow, Strategy: cmp.Or(alias.Strategy(fa.Strategy), alias.StrategyPriority),
 	}
+	if fa.CostMix != nil {
+		mix := *fa.CostMix
+		a.CostMix = &mix
+	}
 	for i, m := range fa.Members {
 		a.Members[i] = alias.Member{Ref: m}
 	}
@@ -327,6 +331,9 @@ func (s *Service) aliasSteps(ctx context.Context, want File) ([]step, error) {
 		}
 		if cur.Strategy != a.Strategy {
 			fields = append(fields, "strategy")
+		}
+		if !costMixEqual(cur.CostMix, a.CostMix) {
+			fields = append(fields, "cost_mix")
 		}
 		if len(fields) == 0 {
 			continue
@@ -486,6 +493,13 @@ func cloneFloat(v *float64) *float64 {
 }
 
 func floatPtrEqual(a, b *float64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func costMixEqual(a, b *alias.CostMix) bool {
 	if a == nil || b == nil {
 		return a == b
 	}

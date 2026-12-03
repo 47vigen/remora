@@ -323,6 +323,17 @@ func TestSetAccountStrategy(t *testing.T) {
 	}
 }
 
+func TestSetAccountStrategyRefusesCost(t *testing.T) {
+	env := newTestEnv(t)
+	code, body := env.do(t, env.client, http.MethodPut, "/api/accounts/strategies/codex", `{"strategy":"cost"}`)
+	if code != http.StatusBadRequest || !strings.Contains(string(body), `strategy must be one of priority, fill-first, round-robin, random, p2c, least-used; got \"cost\"`) {
+		t.Fatalf("cost strategy = %d %s, want 400", code, body)
+	}
+	if got := env.accounts.strats["codex"]; got != "" {
+		t.Errorf("stored strategy = %q, want unchanged empty", got)
+	}
+}
+
 func TestUpdateAccountPartial(t *testing.T) {
 	env := newTestEnv(t)
 	env.accounts.accounts = []Account{{ID: "7", Provider: "codex", Enabled: true, Status: "active"}}

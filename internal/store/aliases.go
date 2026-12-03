@@ -3,6 +3,8 @@ package store
 import (
 	"cmp"
 	"context"
+	"database/sql"
+	"encoding/json"
 	"fmt"
 
 	"github.com/47vigen/remora/internal/alias"
@@ -35,7 +37,7 @@ func (tx *Tx) Aliases(ctx context.Context) (map[string]alias.Alias, error) {
 }
 
 func loadAliases(ctx context.Context, q dbtx) (map[string]alias.Alias, error) {
-	rows, err := q.QueryContext(ctx, "SELECT name, kind, capabilities, context_window, strategy FROM aliases")
+	rows, err := q.QueryContext(ctx, "SELECT name, kind, capabilities, context_window, strategy, cost_mix FROM aliases")
 	if err != nil {
 		return nil, fmt.Errorf("store: aliases: %w", err)
 	}
@@ -43,14 +45,22 @@ func loadAliases(ctx context.Context, q dbtx) (map[string]alias.Alias, error) {
 	out := map[string]alias.Alias{}
 	for rows.Next() {
 		var (
-			a    alias.Alias
-			caps string
+			a       alias.Alias
+			caps    string
+			costMix sql.NullString
 		)
-		if err := rows.Scan(&a.Name, &a.Kind, &caps, &a.ContextWindow, &a.Strategy); err != nil {
+		if err := rows.Scan(&a.Name, &a.Kind, &caps, &a.ContextWindow, &a.Strategy, &costMix); err != nil {
 			return nil, fmt.Errorf("store: aliases: %w", err)
 		}
 		if a.Capabilities, err = decodeList(caps); err != nil {
 			return nil, fmt.Errorf("store: alias %q: %w", a.Name, err)
+		}
+		if costMix.Valid {
+			var mix alias.CostMix
+			if err := json.Unmarshal([]byte(costMix.String), &mix); err != nil {
+				return nil, fmt.Errorf("store: alias %q cost_mix: %w", a.Name, err)
+			}
+			a.CostMix = &mix
 		}
 		out[a.Name] = a
 	}
@@ -83,15 +93,24 @@ func (tx *Tx) PutAlias(ctx context.Context, a alias.Alias) error {
 	if err := alias.ValidName(a.Name); err != nil {
 		return fmt.Errorf("store: put alias: %w", err)
 	}
+	var costMix any
+	if a.CostMix != nil {
+		b, err := json.Marshal(a.CostMix)
+		if err != nil {
+			return fmt.Errorf("store: put alias %q cost_mix: %w", a.Name, err)
+		}
+		costMix = string(b)
+	}
 	_, err := tx.tx.ExecContext(ctx, `
-INSERT INTO aliases (name, kind, capabilities, context_window, strategy) VALUES (?, ?, ?, ?, ?)
+INSERT INTO aliases (name, kind, capabilities, context_window, strategy, cost_mix) VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT (name) DO UPDATE SET
   kind = excluded.kind,
   capabilities = excluded.capabilities,
   context_window = excluded.context_window,
   strategy = excluded.strategy,
+  cost_mix = excluded.cost_mix,
   updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
-		a.Name, string(a.Kind), encodeList(a.Capabilities), a.ContextWindow, string(cmp.Or(a.Strategy, alias.StrategyPriority)))
+		a.Name, string(a.Kind), encodeList(a.Capabilities), a.ContextWindow, string(cmp.Or(a.Strategy, alias.StrategyPriority)), costMix)
 	if err != nil {
 		return fmt.Errorf("store: put alias %q: %w", a.Name, mapErr(err))
 	}

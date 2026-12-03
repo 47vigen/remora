@@ -35,8 +35,8 @@ func TestMigrationsApplyWithGap(t *testing.T) {
 	ctx := context.Background()
 	s := openTemp(t)
 
-	if got := latestMigration(t); got != 15 {
-		t.Fatalf("latestMigration = %d, want 15", got)
+	if got := latestMigration(t); got != 16 {
+		t.Fatalf("latestMigration = %d, want 16", got)
 	}
 	checkNumberedSchema(t, s, latestMigration(t))
 
@@ -464,10 +464,10 @@ func fsUpTo(t *testing.T, maxVersion int) fstest.MapFS {
 func TestOpenAppliesMigrations(t *testing.T) {
 	ctx := t.Context()
 	s := openTemp(t)
-	if got := latestMigration(t); got != 15 {
-		t.Fatalf("latestMigration = %d, want 15", got)
+	if got := latestMigration(t); got != 16 {
+		t.Fatalf("latestMigration = %d, want 16", got)
 	}
-	checkNumberedSchema(t, s, 15)
+	checkNumberedSchema(t, s, 16)
 	var count int
 	if err := s.DB().QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatalf("schema_migrations count: %v", err)
@@ -642,5 +642,45 @@ func TestMigration0015ForeignKeysIntact(t *testing.T) {
 	}
 	if genAfter <= genBefore {
 		t.Errorf("generation triggers did not fire after 0015: %d -> %d", genBefore, genAfter)
+	}
+}
+
+func TestMigrationAddsCostMix(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "remora.db")
+
+	s15, err := openWithMigrations(ctx, path, fsUpTo(t, 15))
+	if err != nil {
+		t.Fatalf("open at 0015: %v", err)
+	}
+	if _, err := s15.DB().ExecContext(ctx,
+		`INSERT INTO aliases (name, kind, strategy) VALUES ('legacy', 'chat', 'priority')`); err != nil {
+		t.Fatalf("insert legacy alias: %v", err)
+	}
+	if err := s15.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open (0016): %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	checkNumberedSchema(t, s, 16)
+
+	var mix sql.NullString
+	if err := s.DB().QueryRowContext(ctx, `SELECT cost_mix FROM aliases WHERE name = 'legacy'`).Scan(&mix); err != nil {
+		t.Fatalf("select cost_mix: %v", err)
+	}
+	if mix.Valid {
+		t.Errorf("legacy cost_mix = %q, want NULL", mix.String)
+	}
+	if _, err := s.DB().ExecContext(ctx,
+		`INSERT INTO aliases (name, kind, strategy, cost_mix) VALUES ('ok', 'chat', 'cost', '{"in":1}')`); err != nil {
+		t.Fatalf("valid json cost_mix refused: %v", err)
+	}
+	if _, err := s.DB().ExecContext(ctx,
+		`INSERT INTO aliases (name, kind, strategy, cost_mix) VALUES ('bad', 'chat', 'cost', 'x')`); err == nil {
+		t.Fatal("invalid json cost_mix accepted")
 	}
 }

@@ -1,4 +1,4 @@
-import type { Alias, AliasKind, ChainTarget, MarketModel, RoutingStrategy } from "../../../../client";
+import type { Alias, AliasKind, AliasStrategy, ChainTarget, MarketModel, RoutingStrategy } from "../../../../client";
 
 /** The shared alias kinds, in the order the editor offers them. */
 export const ALIAS_KINDS = ["chat", "embeddings", "transcription", "decisions"] as const satisfies readonly AliasKind[];
@@ -30,7 +30,7 @@ export type AliasDraft = {
   members: string[];
   capabilities: string[];
   contextWindow: number | null;
-  strategy: RoutingStrategy;
+  strategy: AliasStrategy;
 };
 
 /** One step of a compiled chain as the preview shows it. */

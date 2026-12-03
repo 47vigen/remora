@@ -66,6 +66,39 @@ func (e AliasKind) Valid() bool {
 	}
 }
 
+// Defines values for AliasStrategy.
+const (
+	AliasStrategyCost       AliasStrategy = "cost"
+	AliasStrategyFillFirst  AliasStrategy = "fill-first"
+	AliasStrategyLeastUsed  AliasStrategy = "least-used"
+	AliasStrategyP2c        AliasStrategy = "p2c"
+	AliasStrategyPriority   AliasStrategy = "priority"
+	AliasStrategyRandom     AliasStrategy = "random"
+	AliasStrategyRoundRobin AliasStrategy = "round-robin"
+)
+
+// Valid indicates whether the value is a known member of the AliasStrategy enum.
+func (e AliasStrategy) Valid() bool {
+	switch e {
+	case AliasStrategyCost:
+		return true
+	case AliasStrategyFillFirst:
+		return true
+	case AliasStrategyLeastUsed:
+		return true
+	case AliasStrategyP2c:
+		return true
+	case AliasStrategyPriority:
+		return true
+	case AliasStrategyRandom:
+		return true
+	case AliasStrategyRoundRobin:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ApiTokenScope.
 const (
 	Admin   ApiTokenScope = "admin"
@@ -356,28 +389,28 @@ func (e QuotaSnapshotSource) Valid() bool {
 
 // Defines values for RoutingStrategy.
 const (
-	FillFirst  RoutingStrategy = "fill-first"
-	LeastUsed  RoutingStrategy = "least-used"
-	P2c        RoutingStrategy = "p2c"
-	Priority   RoutingStrategy = "priority"
-	Random     RoutingStrategy = "random"
-	RoundRobin RoutingStrategy = "round-robin"
+	RoutingStrategyFillFirst  RoutingStrategy = "fill-first"
+	RoutingStrategyLeastUsed  RoutingStrategy = "least-used"
+	RoutingStrategyP2c        RoutingStrategy = "p2c"
+	RoutingStrategyPriority   RoutingStrategy = "priority"
+	RoutingStrategyRandom     RoutingStrategy = "random"
+	RoutingStrategyRoundRobin RoutingStrategy = "round-robin"
 )
 
 // Valid indicates whether the value is a known member of the RoutingStrategy enum.
 func (e RoutingStrategy) Valid() bool {
 	switch e {
-	case FillFirst:
+	case RoutingStrategyFillFirst:
 		return true
-	case LeastUsed:
+	case RoutingStrategyLeastUsed:
 		return true
-	case P2c:
+	case RoutingStrategyP2c:
 		return true
-	case Priority:
+	case RoutingStrategyPriority:
 		return true
-	case Random:
+	case RoutingStrategyRandom:
 		return true
-	case RoundRobin:
+	case RoutingStrategyRoundRobin:
 		return true
 	default:
 		return false
@@ -562,14 +595,15 @@ type Alias struct {
 	// Capabilities Advertised supported parameters, e.g. `tools`, `structured_outputs`.
 	Capabilities  []string  `json:"capabilities"`
 	ContextWindow *int      `json:"context_window,omitempty"`
+	CostMix       *CostMix  `json:"cost_mix,omitempty"`
 	Kind          AliasKind `json:"kind"`
 
 	// Members Alias names or `<provider>/<model>` references, in fallback order. A subscription model may end in a thinking level, `(minimal)`, `(low)`, `(medium)`, `(high)`, or a token budget such as `(1024)` (`(0)` turns thinking off); it overrides the client's `reasoning_effort` for that member.
 	Members []string `json:"members"`
 	Name    string   `json:"name"`
 
-	// Strategy Which member (alias) or account (subscription provider) a request tries first; "busy" counts the requests started in the last 60 seconds, and ties go to declared order. `priority`: the first live member in order / the highest priority tier, rotating inside it. `fill-first`: the same as priority for an alias / one account at a time, priority high first, then oldest. `round-robin`: a rotation over the live members / accounts. `random`: uniform over the live members / accounts. `p2c`: two live members / accounts at random, the less busy one wins. `least-used`: the least busy live member / account. An alias without a strategy is `priority`; it is always set in an answer.
-	Strategy *RoutingStrategy `json:"strategy,omitempty"`
+	// Strategy Which member an alias tries first; "busy" counts the requests started in the last 60 seconds, and ties go to declared order. `priority`: the first live member in order. `fill-first`: the same as priority for an alias. `round-robin`: a rotation over the live members. `random`: uniform over the live members. `p2c`: two live members at random, the less busy one wins. `least-used`: the least busy live member. `cost`: the cheapest live member on the Surplus market at the alias's token mix; a conversation stays on its member unless another is at least 20 % cheaper; with no prices, the same as priority. An alias without a strategy is `priority`; it is always set in an answer.
+	Strategy *AliasStrategy `json:"strategy,omitempty"`
 }
 
 // AliasChain defines model for AliasChain.
@@ -585,6 +619,9 @@ type AliasList struct {
 	Items []Alias `json:"items"`
 	Total int     `json:"total"`
 }
+
+// AliasStrategy Which member an alias tries first; "busy" counts the requests started in the last 60 seconds, and ties go to declared order. `priority`: the first live member in order. `fill-first`: the same as priority for an alias. `round-robin`: a rotation over the live members. `random`: uniform over the live members. `p2c`: two live members at random, the less busy one wins. `least-used`: the least busy live member. `cost`: the cheapest live member on the Surplus market at the alias's token mix; a conversation stays on its member unless another is at least 20 % cheaper; with no prices, the same as priority. An alias without a strategy is `priority`; it is always set in an answer.
+type AliasStrategy string
 
 // ApiToken defines model for ApiToken.
 type ApiToken struct {
@@ -760,6 +797,13 @@ type Cooling struct {
 type CoolingList struct {
 	Items []Cooling `json:"items"`
 	Total int       `json:"total"`
+}
+
+// CostMix Token-type shares for pricing a `cost` alias; each is non-negative and their sum must be above 0.
+type CostMix struct {
+	Cache float64 `json:"cache"`
+	In    float64 `json:"in"`
+	Out   float64 `json:"out"`
 }
 
 // CostState defines model for CostState.

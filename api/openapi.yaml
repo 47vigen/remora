@@ -1909,7 +1909,43 @@ components:
           type: integer
           minimum: 0
         strategy:
-          $ref: "#/components/schemas/RoutingStrategy"
+          $ref: "#/components/schemas/AliasStrategy"
+        cost_mix:
+          x-omitempty: true
+          anyOf:
+            - $ref: "#/components/schemas/CostMix"
+            - type: "null"
+    CostMix:
+      type: object
+      description: Token-type shares for pricing a `cost` alias; each is non-negative and their sum must be above 0.
+      required: [in, out, cache]
+      properties:
+        in:
+          type: number
+          format: double
+          minimum: 0
+        out:
+          type: number
+          format: double
+          minimum: 0
+        cache:
+          type: number
+          format: double
+          minimum: 0
+    AliasStrategy:
+      type: string
+      enum: [priority, fill-first, round-robin, random, p2c, least-used, cost]
+      description: >-
+        Which member an alias tries first; "busy" counts the requests started in the last 60 seconds, and ties go to
+        declared order.
+        `priority`: the first live member in order.
+        `fill-first`: the same as priority for an alias.
+        `round-robin`: a rotation over the live members.
+        `random`: uniform over the live members.
+        `p2c`: two live members at random, the less busy one wins.
+        `least-used`: the least busy live member.
+        `cost`: the cheapest live member on the Surplus market at the alias's token mix; a conversation stays on its member unless another is at least 20 % cheaper; with no prices, the same as priority.
+        An alias without a strategy is `priority`; it is always set in an answer.
     RoutingStrategy:
       type: string
       enum: [priority, fill-first, round-robin, random, p2c, least-used]

@@ -194,7 +194,7 @@ func (c *converter) aliases() {
 		}
 		switch st := alias.Strategy(d.Strategy); {
 		case st == "" || st == alias.StrategyPriority:
-		case st.Valid():
+		case st.ValidForAlias():
 			a.Strategy = d.Strategy
 		default:
 			c.warn("alias %s: strategy %s becomes priority", combo.Name, d.Strategy)

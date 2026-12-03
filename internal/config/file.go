@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -65,12 +66,13 @@ type FileSecretKey struct {
 
 // FileAlias is an alias and its ordered members (aliases or "<provider>/<model>").
 type FileAlias struct {
-	Name          string   `yaml:"name"`
-	Kind          string   `yaml:"kind"`
-	Members       []string `yaml:"members"`
-	Capabilities  []string `yaml:"capabilities,omitempty"`
-	ContextWindow int      `yaml:"context_window,omitempty"`
-	Strategy      string   `yaml:"strategy,omitempty"` // one of alias.Strategies; omitted is priority
+	Name          string         `yaml:"name"`
+	Kind          string         `yaml:"kind"`
+	Members       []string       `yaml:"members"`
+	Capabilities  []string       `yaml:"capabilities,omitempty"`
+	ContextWindow int            `yaml:"context_window,omitempty"`
+	Strategy      string         `yaml:"strategy,omitempty"` // one of alias.AliasStrategies; omitted is priority
+	CostMix       *alias.CostMix `yaml:"cost_mix,omitempty"`
 }
 
 // FileKey is a client key. Value is "env:NAME"; when it is omitted on a new key, apply generates one and prints it
@@ -222,8 +224,16 @@ func (f File) Validate() error {
 		if a.ContextWindow < 0 {
 			fail("%s.context_window: must not be negative", at)
 		}
-		if a.Strategy != "" && !alias.Strategy(a.Strategy).Valid() {
-			fail("%s.strategy: %q is not one of priority, fill-first, round-robin, random, p2c, least-used", at, a.Strategy)
+		st := cmp.Or(alias.Strategy(a.Strategy), alias.StrategyPriority)
+		if a.Strategy != "" && !st.ValidForAlias() {
+			fail("%s.strategy: %q is not one of priority, fill-first, round-robin, random, p2c, least-used, cost", at, a.Strategy)
+		}
+		if a.CostMix != nil {
+			if st != alias.StrategyCost {
+				fail("%s.cost_mix: cost_mix applies only to strategy cost", at)
+			} else if !a.CostMix.Valid() {
+				fail("%s.cost_mix: shares must be ≥ 0 and add up to more than 0", at)
+			}
 		}
 	}
 

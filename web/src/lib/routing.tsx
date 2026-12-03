@@ -1,20 +1,29 @@
-import { ArrowsRotateRight, BarsAscendingAlignLeft, Cup, ListOl, ScalesUnbalanced, Shuffle } from "@gravity-ui/icons";
+import {
+  ArrowsRotateRight,
+  BarsAscendingAlignLeft,
+  CircleDollar,
+  Cup,
+  ListOl,
+  ScalesUnbalanced,
+  Shuffle,
+} from "@gravity-ui/icons";
 import type { ComponentType, SVGProps } from "react";
 
-import type { RoutingStrategy } from "../client/types.gen";
+import type { AliasStrategy } from "../client/types.gen";
 
 /** One glyph per routing strategy, shared by the alias and account pool pickers. */
-export const STRATEGY_ICONS: Record<RoutingStrategy, ComponentType<SVGProps<SVGSVGElement>>> = {
+export const STRATEGY_ICONS: Record<AliasStrategy, ComponentType<SVGProps<SVGSVGElement>>> = {
   priority: ListOl,
   "fill-first": Cup,
   "round-robin": ArrowsRotateRight,
   random: Shuffle,
   p2c: ScalesUnbalanced,
   "least-used": BarsAscendingAlignLeft,
+  cost: CircleDollar,
 };
 
 /** The strategy's glyph in a hairline square, sized to sit beside an option's label and description. */
-export function StrategyIcon({ id }: { id: RoutingStrategy }) {
+export function StrategyIcon({ id }: { id: AliasStrategy }) {
   const Icon = STRATEGY_ICONS[id];
   return (
     <span
@@ -27,7 +36,7 @@ export function StrategyIcon({ id }: { id: RoutingStrategy }) {
 }
 
 /** The strategy's glyph alone, for a select trigger beside the chosen strategy's name. */
-export function StrategyValue({ id, text }: { id: RoutingStrategy; text: string }) {
+export function StrategyValue({ id, text }: { id: AliasStrategy; text: string }) {
   const Icon = STRATEGY_ICONS[id];
   return (
     <span className="flex min-w-0 items-center gap-2">

@@ -875,3 +875,73 @@ func TestExportSurplus(t *testing.T) {
 		t.Errorf("exported YAML has empty base_url:\n%s", yamlText)
 	}
 }
+
+func TestPlanCostMix(t *testing.T) {
+	w := populated()
+	w.aliases["cheap"] = alias.Alias{
+		Name: "cheap", Kind: alias.KindChat, Members: members("up-a/m1"), Strategy: alias.StrategyCost,
+	}
+	doc, _ := exportDoc(t, w)
+	for i := range doc.Aliases {
+		if doc.Aliases[i].Name == "cheap" {
+			doc.Aliases[i].CostMix = &alias.CostMix{In: 1}
+		}
+	}
+	changes, err := w.service().Plan(context.Background(), doc, nil, true)
+	want := []Change{{Op: "update", Kind: "alias", Name: "cheap", Fields: []string{"cost_mix"}}}
+	if err != nil || !reflect.DeepEqual(changes, want) {
+		t.Fatalf("nil -> {in:1} plan = %+v, %v; want %+v", changes, err, want)
+	}
+	if _, err := w.service().Apply(context.Background(), doc, nil, true); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if again, err := w.service().Plan(context.Background(), doc, nil, true); err != nil || len(again) != 0 {
+		t.Errorf("equal cost_mix plan = %+v, %v; want empty", again, err)
+	}
+
+	// Clearing cost_mix in the file plans an update back to nil.
+	for i := range doc.Aliases {
+		if doc.Aliases[i].Name == "cheap" {
+			doc.Aliases[i].CostMix = nil
+		}
+	}
+	changes, err = w.service().Plan(context.Background(), doc, nil, true)
+	if err != nil || !reflect.DeepEqual(changes, want) {
+		t.Fatalf("{in:1} -> nil plan = %+v, %v; want %+v", changes, err, want)
+	}
+}
+
+func TestExportCostMix(t *testing.T) {
+	w := populated()
+	mix := alias.CostMix{In: 0.7, Out: 0.1, Cache: 0.2}
+	w.aliases["with-mix"] = alias.Alias{
+		Name: "with-mix", Kind: alias.KindChat, Members: members("up-a/m1"), Strategy: alias.StrategyCost, CostMix: &mix,
+	}
+	w.aliases["no-mix"] = alias.Alias{
+		Name: "no-mix", Kind: alias.KindChat, Members: members("up-a/m1"), Strategy: alias.StrategyCost,
+	}
+	doc, raw := exportDoc(t, w)
+	byName := map[string]FileAlias{}
+	for _, a := range doc.Aliases {
+		byName[a.Name] = a
+	}
+	if got := byName["with-mix"].CostMix; got == nil || *got != mix {
+		t.Errorf("with-mix CostMix = %+v, want %+v", got, mix)
+	}
+	if got := byName["no-mix"].CostMix; got != nil {
+		t.Errorf("no-mix CostMix = %+v, want nil", got)
+	}
+	if !strings.Contains(string(raw), "cost_mix:") {
+		t.Errorf("exported YAML omits cost_mix for with-mix:\n%s", raw)
+	}
+	// Ensure no-mix alias block doesn't contain cost_mix.
+	lines := strings.Split(string(raw), "\n")
+	for i, line := range lines {
+		if strings.Contains(line, "name: no-mix") {
+			block := strings.Join(lines[i:min(len(lines), i+6)], "\n")
+			if strings.Contains(block, "cost_mix") {
+				t.Errorf("no-mix block unexpectedly contains cost_mix:\n%s", block)
+			}
+		}
+	}
+}

@@ -357,7 +357,7 @@ func (r *Reconciler) aliasRules(d *desiredState, all map[string]alias.Alias, nam
 		}
 	}
 	st := all[name].Strategy
-	if st.Spreads() {
+	if st.MemberRules() {
 		// Two member rules with one header value would shadow each other: first occurrence wins.
 		seen := map[alias.Target]bool{}
 		targets = slices.DeleteFunc(slices.Clone(targets), func(t alias.Target) bool {
@@ -376,7 +376,7 @@ func (r *Reconciler) aliasRules(d *desiredState, all map[string]alias.Alias, nam
 		routes[i] = bifrost.Route(t)
 	}
 	def := bifrost.RoutingRule{Name: RuleName(name), CEL: RuleCEL(name), Target: routes[0], Fallbacks: routes[1:]}
-	if !st.Spreads() || len(routes) < 2 {
+	if !st.MemberRules() || len(routes) < 2 {
 		return []desiredRule{{Object: ruleObject(name), Alias: name, Rule: def}}, nil, nil
 	}
 	def.CEL = DefaultRuleCEL(name, refs)
