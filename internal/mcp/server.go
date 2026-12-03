@@ -5,8 +5,11 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/47vigen/remora/internal/api/gen"
@@ -24,7 +27,15 @@ func New(c *gen.ClientWithResponses) *sdk.Server {
 }
 
 // add registers a tool whose handler sees only its input, with the caller's Authorization (if any) in ctx.
+// For typed struct outputs, its output schema is inferred with additionalProperties allowed so additive fields
+// added in later releases never fail validation on stateless clients that cached an older tools/list response.
 func add[In, Out any](s *sdk.Server, t *sdk.Tool, h func(ctx context.Context, in In) (Out, error)) {
+	if t.OutputSchema == nil && reflect.TypeFor[Out]() != reflect.TypeFor[any]() {
+		if schema, err := jsonschema.For[Out](nil); err == nil {
+			allowAdditionalProperties(schema)
+			t.OutputSchema = schema
+		}
+	}
 	sdk.AddTool(s, t, func(ctx context.Context, req *sdk.CallToolRequest, in In) (*sdk.CallToolResult, Out, error) {
 		if req.Extra != nil {
 			if v := req.Extra.Header.Get("Authorization"); v != "" {
@@ -34,6 +45,43 @@ func add[In, Out any](s *sdk.Server, t *sdk.Tool, h func(ctx context.Context, in
 		out, err := h(ctx, in)
 		return nil, out, err
 	})
+}
+
+// allowAdditionalProperties strips boolean `additionalProperties: false` from struct schemas while keeping typed
+// map schemas (such as map[string]string) intact.
+func allowAdditionalProperties(s *jsonschema.Schema) {
+	if s == nil {
+		return
+	}
+	if s.AdditionalProperties != nil {
+		if isFalseSchema(s.AdditionalProperties) {
+			s.AdditionalProperties = nil
+		} else {
+			allowAdditionalProperties(s.AdditionalProperties)
+		}
+	}
+	for _, p := range s.Properties {
+		allowAdditionalProperties(p)
+	}
+	allowAdditionalProperties(s.Items)
+	for _, d := range s.Defs {
+		allowAdditionalProperties(d)
+	}
+	for _, sub := range s.AnyOf {
+		allowAdditionalProperties(sub)
+	}
+	for _, sub := range s.OneOf {
+		allowAdditionalProperties(sub)
+	}
+	for _, sub := range s.AllOf {
+		allowAdditionalProperties(sub)
+	}
+	allowAdditionalProperties(s.Not)
+}
+
+func isFalseSchema(s *jsonschema.Schema) bool {
+	b, err := json.Marshal(s)
+	return err == nil && string(b) == "false"
 }
 
 // check returns a generated response's success body, else an error carrying remora's message:
