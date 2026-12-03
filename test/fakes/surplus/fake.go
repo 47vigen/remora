@@ -52,8 +52,8 @@ type ScriptedError struct {
 
 // Script configures a named fake Surplus instance (/s/{name}).
 type Script struct {
-	Markets       json.RawMessage `json:"markets,omitempty"`        // whole /api/markets body; default: two models
-	Models        json.RawMessage `json:"models,omitempty"`         // whole /v1/models body; default: two models
+	Markets       json.RawMessage `json:"markets,omitempty"`        // whole /api/markets body; default: four models
+	Models        json.RawMessage `json:"models,omitempty"`         // whole /v1/models body; default: four models
 	Balance       *string         `json:"balance,omitempty"`        // credit_balance_usdc; nil = default "5000000"
 	Charge        *int64          `json:"charge,omitempty"`         // micro-USD; nil = omit header, body field and /v1/requests value
 	ChargeIn      string          `json:"charge_in,omitempty"`      // "inline" (default) | "requests" | "none"
@@ -71,6 +71,7 @@ type instance struct {
 	script       Script
 	errRemaining int
 	paths        []string
+	headers      []http.Header
 	reqLookups   []string
 	requests     map[string]recordedCall
 }
@@ -133,6 +134,21 @@ func (f *Fake) Paths(name string) []string {
 	return append([]string{}, inst.paths...)
 }
 
+// Headers returns a copy of the request headers received by instance name in order.
+func (f *Fake) Headers(name string) []http.Header {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	inst := f.instances[name]
+	if inst == nil || len(inst.headers) == 0 {
+		return []http.Header{}
+	}
+	out := make([]http.Header, len(inst.headers))
+	for i, h := range inst.headers {
+		out[i] = h.Clone()
+	}
+	return out
+}
+
 // Requests returns a copy of the /v1/requests ids looked up on instance name.
 func (f *Fake) Requests(name string) []string {
 	f.mu.Lock()
@@ -175,6 +191,7 @@ func (f *Fake) handleInstance(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	inst := f.instanceLocked(name)
 	inst.paths = append(inst.paths, relPath)
+	inst.headers = append(inst.headers, r.Header.Clone())
 	f.mu.Unlock()
 
 	if r.Method == http.MethodGet && relPath == "/api/markets" {
@@ -805,6 +822,6 @@ func newID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-const defaultMarketsJSON = `{"markets":[{"id":"m1","best_input_per_1m":2100000,"best_output_per_1m":10500000,"best_cache_read_per_1m":210000,"best_cache_write_per_1m":2625000,"direct_input_per_1m":3000000,"direct_output_per_1m":15000000,"direct_cache_read_per_1m":300000,"direct_cache_write_per_1m":3750000,"healthy_seller_count":3,"best_live_discount_pct":30,"discount_trend":{"current_discount_pct":30,"previous_discount_pct":25,"direction":"up"},"providers":[{"provider":"seller-a","trusted":true,"best_input_per_1m":2100000,"best_output_per_1m":10500000,"best_cache_read_per_1m":210000,"best_cache_write_per_1m":2625000,"healthy_seller_count":3}]},{"id":"m2","best_input_per_1m":1000000,"best_output_per_1m":5000000,"direct_input_per_1m":2000000,"direct_output_per_1m":10000000,"healthy_seller_count":2,"best_live_discount_pct":50,"discount_trend":{"current_discount_pct":50,"previous_discount_pct":50,"direction":"flat"},"providers":[{"provider":"seller-b","trusted":true,"best_input_per_1m":1000000,"best_output_per_1m":5000000,"healthy_seller_count":2}]}]}`
+const defaultMarketsJSON = `{"markets":[{"id":"m1","best_input_per_1m":2100000,"best_output_per_1m":10500000,"best_cache_read_per_1m":210000,"best_cache_write_per_1m":2625000,"direct_input_per_1m":3000000,"direct_output_per_1m":15000000,"direct_cache_read_per_1m":300000,"direct_cache_write_per_1m":3750000,"healthy_seller_count":3,"best_live_discount_pct":30,"discount_trend":{"current_discount_pct":30,"previous_discount_pct":25,"direction":"up"},"providers":[{"provider":"seller-a","trusted":true,"best_input_per_1m":2100000,"best_output_per_1m":10500000,"best_cache_read_per_1m":210000,"best_cache_write_per_1m":2625000,"healthy_seller_count":3}]},{"id":"m2","best_input_per_1m":1000000,"best_output_per_1m":5000000,"direct_input_per_1m":2000000,"direct_output_per_1m":10000000,"healthy_seller_count":2,"best_live_discount_pct":50,"discount_trend":{"current_discount_pct":50,"previous_discount_pct":50,"direction":"flat"},"providers":[{"provider":"seller-b","trusted":true,"best_input_per_1m":1000000,"best_output_per_1m":5000000,"healthy_seller_count":2}]},{"id":"model-dear","best_input_per_1m":4000000,"best_output_per_1m":16000000,"direct_input_per_1m":5000000,"direct_output_per_1m":20000000,"healthy_seller_count":2,"best_live_discount_pct":20,"discount_trend":{"current_discount_pct":20,"previous_discount_pct":20,"direction":"flat"},"providers":[{"provider":"seller-c","trusted":true,"best_input_per_1m":4000000,"best_output_per_1m":16000000,"healthy_seller_count":2}]},{"id":"model-cheap","best_input_per_1m":500000,"best_output_per_1m":2000000,"direct_input_per_1m":1000000,"direct_output_per_1m":4000000,"healthy_seller_count":4,"best_live_discount_pct":50,"discount_trend":{"current_discount_pct":50,"previous_discount_pct":45,"direction":"up"},"providers":[{"provider":"seller-d","trusted":true,"best_input_per_1m":500000,"best_output_per_1m":2000000,"healthy_seller_count":4}]}]}`
 
-const defaultModelsJSON = `{"object":"list","data":[{"id":"m1","name":"Model One","context_length":128000,"pricing":{"prompt":"0.000003","completion":"0.000015","input_cache_read":"0.0000003","input_cache_write":"0.00000375"}},{"id":"m2","name":"Model Two","context_length":128000,"pricing":{"prompt":"0.000002","completion":"0.00001"}}]}`
+const defaultModelsJSON = `{"object":"list","data":[{"id":"m1","name":"Model One","context_length":128000,"pricing":{"prompt":"0.000003","completion":"0.000015","input_cache_read":"0.0000003","input_cache_write":"0.00000375"}},{"id":"m2","name":"Model Two","context_length":128000,"pricing":{"prompt":"0.000002","completion":"0.00001"}},{"id":"model-dear","name":"Model Dear","context_length":128000,"pricing":{"prompt":"0.000005","completion":"0.00002"}},{"id":"model-cheap","name":"Model Cheap","context_length":128000,"pricing":{"prompt":"0.000001","completion":"0.000004"}}]}`

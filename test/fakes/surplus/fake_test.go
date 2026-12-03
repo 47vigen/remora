@@ -406,11 +406,47 @@ func TestSurplusFakeReset(t *testing.T) {
 	if code != http.StatusOK || !bytes.Equal(bytes.TrimSpace(raw), []byte("[]")) {
 		t.Fatalf("paths after reset = %d %s", code, raw)
 	}
+	code, _, raw = call(t, http.MethodGet, srv.URL+"/_control/surplus/a/headers", "", "")
+	if code != http.StatusOK || !bytes.Equal(bytes.TrimSpace(raw), []byte("[]")) {
+		t.Fatalf("headers after reset = %d %s", code, raw)
+	}
 	if c, _, _ := call(t, http.MethodGet, srv.URL+"/s/a/api/markets", "", ""); c != http.StatusOK {
 		t.Fatalf("markets after reset = %d, want 200", c)
 	}
 	code, _, raw = call(t, http.MethodGet, srv.URL+"/s/a/v1/payments/balance", "k1", "")
 	if code != http.StatusOK || !strings.Contains(string(raw), `"5000000"`) {
 		t.Fatalf("balance after reset = %d %s", code, raw)
+	}
+}
+
+func TestSurplusFakeHeadersRecorded(t *testing.T) {
+	_, srv := newFake(t)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/s/a/v1/chat/completions", strings.NewReader(`{"model":"model-cheap"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer k1")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Custom-Trace", "trace-1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+
+	code, _, raw := call(t, http.MethodGet, srv.URL+"/_control/surplus/a/headers", "", "")
+	if code != http.StatusOK {
+		t.Fatalf("headers status = %d %s", code, raw)
+	}
+	var hdrs []http.Header
+	if err := json.Unmarshal(raw, &hdrs); err != nil {
+		t.Fatal(err)
+	}
+	if len(hdrs) != 1 || hdrs[0].Get("X-Custom-Trace") != "trace-1" {
+		t.Fatalf("recorded headers = %+v, want X-Custom-Trace=trace-1", hdrs)
 	}
 }
