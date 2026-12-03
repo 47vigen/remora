@@ -56,6 +56,7 @@ type Worker struct {
 
 	readyOnce sync.Once
 	ready     chan struct{}
+	wake      chan struct{}
 
 	mu          sync.RWMutex
 	rawMarkets  map[string]Quote
@@ -98,6 +99,7 @@ func NewWorker(cfg Config, providers func(context.Context) ([]Account, error), l
 		log:       log,
 		now:       time.Now,
 		ready:     make(chan struct{}),
+		wake:      make(chan struct{}, 1),
 		balances:  make(map[string]Balance),
 	}
 }
@@ -114,9 +116,40 @@ func (w *Worker) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-w.wake:
 		case <-t.C:
 		}
 	}
+}
+
+// Wake schedules an immediate poll instead of waiting for the next interval tick.
+func (w *Worker) Wake() {
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
+}
+
+// RefreshBalance immediately reads /v1/payments/balance for provider when it is a configured Surplus provider,
+// updating the cached balance and firing OnCredit if credit > 0.
+func (w *Worker) RefreshBalance(ctx context.Context, provider string) bool {
+	if provider == "" {
+		return false
+	}
+	accts, err := w.providers(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			w.log.Warn("surplus: list providers", "err", err)
+		}
+		return false
+	}
+	for _, acct := range accts {
+		if acct.Provider == provider {
+			w.refreshOneBalance(ctx, acct)
+			return true
+		}
+	}
+	return false
 }
 
 // Ready returns a channel that closes once after the first successful /api/markets read.
@@ -272,31 +305,38 @@ func (w *Worker) refreshBalances(ctx context.Context, accts []Account) {
 			case <-timer.C:
 			}
 		}
-		body, err := w.fetchJSON(ctx, w.baseURL+"/v1/payments/balance", acct.Secret)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			w.recordBalanceErr(acct.Provider, redactString(err.Error(), acct.Secret))
-			w.log.Warn("surplus: fetch balance", "provider", acct.Provider, "err", redactString(err.Error(), acct.Secret))
-			continue
+		w.refreshOneBalance(ctx, acct)
+		if ctx.Err() != nil {
+			return
 		}
-		credit, err := parseBalance(body)
-		if err != nil {
-			w.recordBalanceErr(acct.Provider, err.Error())
-			w.log.Warn("surplus: parse balance", "provider", acct.Provider, "err", err)
-			continue
+	}
+}
+
+func (w *Worker) refreshOneBalance(ctx context.Context, acct Account) {
+	body, err := w.fetchJSON(ctx, w.baseURL+"/v1/payments/balance", acct.Secret)
+	if err != nil {
+		if ctx.Err() != nil {
+			return
 		}
-		now := w.now().UTC()
-		w.mu.Lock()
-		w.balances[acct.Provider] = Balance{
-			CreditMicroUSD: credit,
-			CheckedAt:      now,
-		}
-		w.mu.Unlock()
-		if credit > 0 && w.cfg.OnCredit != nil {
-			w.cfg.OnCredit(ctx, acct.Provider)
-		}
+		w.recordBalanceErr(acct.Provider, redactString(err.Error(), acct.Secret))
+		w.log.Warn("surplus: fetch balance", "provider", acct.Provider, "err", redactString(err.Error(), acct.Secret))
+		return
+	}
+	credit, err := parseBalance(body)
+	if err != nil {
+		w.recordBalanceErr(acct.Provider, err.Error())
+		w.log.Warn("surplus: parse balance", "provider", acct.Provider, "err", err)
+		return
+	}
+	now := w.now().UTC()
+	w.mu.Lock()
+	w.balances[acct.Provider] = Balance{
+		CreditMicroUSD: credit,
+		CheckedAt:      now,
+	}
+	w.mu.Unlock()
+	if credit > 0 && w.cfg.OnCredit != nil {
+		w.cfg.OnCredit(ctx, acct.Provider)
 	}
 }
 

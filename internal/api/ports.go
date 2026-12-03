@@ -153,6 +153,7 @@ type Surplus interface {
 	MarketStatus() (map[string]surplus.Quote, time.Time, string)
 	Models() []string
 	Balance(provider string) (surplus.Balance, bool)
+	RefreshBalance(ctx context.Context, provider string) bool
 }
 
 var _ Surplus = (*surplus.Worker)(nil)

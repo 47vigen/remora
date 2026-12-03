@@ -176,7 +176,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	withOAuth(rec, cfg, creds.CLIProxyAPIKey)
 	rec.Also = []func(context.Context) error{accts.Reconcile}
 	var surplusSet surplusProviders
-	if err := surplusSet.refresh(ctx, st); err != nil {
+	if _, err := surplusSet.refresh(ctx, st); err != nil {
 		return fmt.Errorf("load surplus providers: %w", err)
 	}
 	cooler := cooling.New(cooling.Config{
@@ -269,8 +269,10 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 		if err := pricer.Refresh(ctx); err != nil && ctx.Err() == nil {
 			logger.Warn("refresh cost pricer failed", "err", err)
 		}
-		if err := surplusSet.refresh(ctx, st); err != nil && ctx.Err() == nil {
+		if added, err := surplusSet.refresh(ctx, st); err != nil && ctx.Err() == nil {
 			logger.Warn("refresh surplus providers failed", "err", err)
+		} else if added {
+			surplusWorker.Wake()
 		}
 	}
 	if err := rec.SyncAll(ctx); err != nil {
@@ -736,7 +738,7 @@ type surplusProviders struct {
 	set atomic.Pointer[map[string]struct{}]
 }
 
-func (s *surplusProviders) refresh(ctx context.Context, st *store.Store) error {
+func (s *surplusProviders) refresh(ctx context.Context, st *store.Store) (bool, error) {
 	next := make(map[string]struct{})
 	err := st.Read(ctx, func(tx *store.Tx) error {
 		provs, err := tx.Providers(ctx)
@@ -751,10 +753,18 @@ func (s *surplusProviders) refresh(ctx context.Context, st *store.Store) error {
 		return nil
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
-	s.set.Store(&next)
-	return nil
+	prev := s.set.Swap(&next)
+	for name := range next {
+		if prev == nil {
+			return true, nil
+		}
+		if _, existed := (*prev)[name]; !existed {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (s *surplusProviders) has(provider string) bool {

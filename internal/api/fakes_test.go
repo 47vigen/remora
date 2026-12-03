@@ -757,12 +757,14 @@ type (
 )
 
 type fakeSurplus struct {
-	mu       sync.Mutex
-	markets  map[string]surplus.Quote
-	at       time.Time
-	err      string
-	models   []string
-	balances map[string]surplus.Balance
+	mu           sync.Mutex
+	markets      map[string]surplus.Quote
+	at           time.Time
+	err          string
+	models       []string
+	balances     map[string]surplus.Balance
+	refreshCalls []string
+	refreshOK    map[string]bool
 }
 
 func (f *fakeSurplus) setMarket(m map[string]surplus.Quote, at time.Time, errMsg string) {
@@ -809,4 +811,14 @@ func (f *fakeSurplus) Balance(provider string) (surplus.Balance, bool) {
 	defer f.mu.Unlock()
 	b, ok := f.balances[provider]
 	return b, ok
+}
+
+func (f *fakeSurplus) RefreshBalance(_ context.Context, provider string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refreshCalls = append(f.refreshCalls, provider)
+	if f.refreshOK != nil {
+		return f.refreshOK[provider]
+	}
+	return true
 }

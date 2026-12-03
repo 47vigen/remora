@@ -318,3 +318,127 @@ func TestWorkerReadyAfterFirstGood(t *testing.T) {
 		t.Fatal("Run did not exit on cancel")
 	}
 }
+
+func TestRefreshBalance(t *testing.T) {
+	var (
+		bal      atomic.Value
+		balCalls atomic.Int32
+	)
+	bal.Store("0")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/payments/balance" {
+			http.NotFound(w, r)
+			return
+		}
+		balCalls.Add(1)
+		if r.Header.Get("Authorization") != "Bearer sk-sp" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"credit_balance_usdc":"` + bal.Load().(string) + `"}`))
+	}))
+	defer srv.Close()
+
+	var credits []string
+	w := NewWorker(Config{
+		BaseURL:  srv.URL,
+		Interval: time.Hour,
+		Client:   srv.Client(),
+		OnCredit: func(_ context.Context, provider string) {
+			credits = append(credits, provider)
+		},
+	}, func(context.Context) ([]Account, error) {
+		return []Account{{Provider: "sp", KeyID: "k1", Secret: "sk-sp"}}, nil
+	}, nil)
+
+	if w.RefreshBalance(t.Context(), "other") {
+		t.Fatal("RefreshBalance(other) = true, want false")
+	}
+	if n := balCalls.Load(); n != 0 {
+		t.Fatalf("balance calls for unknown provider = %d, want 0", n)
+	}
+
+	if !w.RefreshBalance(t.Context(), "sp") {
+		t.Fatal("RefreshBalance(sp) = false, want true")
+	}
+	if len(credits) != 0 {
+		t.Fatalf("after 0 balance: OnCredit calls = %v, want none", credits)
+	}
+	b, ok := w.Balance("sp")
+	if !ok || b.CreditMicroUSD != 0 || b.Err != "" || b.CheckedAt.IsZero() {
+		t.Fatalf("Balance(sp) after 0 = (%+v, %v), want 0 no err", b, ok)
+	}
+
+	bal.Store("2500000")
+	if !w.RefreshBalance(t.Context(), "sp") {
+		t.Fatal("RefreshBalance(sp) after top-up = false, want true")
+	}
+	if !slices.Equal(credits, []string{"sp"}) {
+		t.Fatalf("OnCredit calls = %v, want [sp]", credits)
+	}
+	b, ok = w.Balance("sp")
+	if !ok || b.CreditMicroUSD != 2500000 || b.Err != "" {
+		t.Fatalf("Balance(sp) after top-up = (%+v, %v), want 2500000 no err", b, ok)
+	}
+}
+
+func TestWorkerWake(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/markets":
+			_, _ = w.Write([]byte(`{"markets":[{"id":"m1","providers":[{"provider":"s1","trusted":true,"best_input_per_1m":1000,"healthy_seller_count":1}]}]}`))
+		case "/v1/payments/balance":
+			_, _ = w.Write([]byte(`{"credit_balance_usdc":"5000000"}`))
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"m1"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var enabled atomic.Bool
+	w := NewWorker(Config{
+		BaseURL:  srv.URL,
+		Interval: time.Hour,
+		Client:   srv.Client(),
+	}, func(context.Context) ([]Account, error) {
+		if !enabled.Load() {
+			return nil, nil
+		}
+		return []Account{{Provider: "sp", KeyID: "k1", Secret: "sk-1"}}, nil
+	}, nil)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		w.Run(ctx)
+		close(done)
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+	select {
+	case <-w.Ready():
+		t.Fatal("Ready closed before provider existed")
+	default:
+	}
+
+	enabled.Store(true)
+	w.Wake()
+	select {
+	case <-w.Ready():
+	case <-time.After(2 * time.Second):
+		t.Fatal("Ready did not close after Wake()")
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not exit on cancel")
+	}
+}

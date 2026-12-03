@@ -107,6 +107,14 @@ func (s *Server) RefreshQuota(ctx context.Context, req gen.RefreshQuotaRequestOb
 	if req.Body == nil {
 		return nil, quota.ErrRefreshTarget
 	}
+	if req.Body.Provider != nil && req.Body.AccountId == nil && s.d.Surplus != nil && s.d.Providers != nil {
+		if p, err := s.d.Providers.Get(ctx, *req.Body.Provider); err == nil && p.Kind == string(store.KindSurplus) {
+			if s.d.Surplus.RefreshBalance(ctx, *req.Body.Provider) {
+				return gen.RefreshQuota202JSONResponse{Queued: []string{*req.Body.Provider}, Skipped: []string{}}, nil
+			}
+			return gen.RefreshQuota202JSONResponse{Queued: []string{}, Skipped: []string{*req.Body.Provider}}, nil
+		}
+	}
 	queued, skipped, err := s.d.Quota.Refresh(ctx, deref(req.Body.AccountId), deref(req.Body.Provider))
 	if err != nil {
 		return nil, err
