@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/47vigen/remora/compare/v0.10.0...v0.11.0) (2026-12-03)
+
+
+### Features
+
+* **costroute:** cost routing strategy with learned token mix and session stickiness ([#117](https://github.com/47vigen/remora/issues/117)) ([66e34c0](https://github.com/47vigen/remora/commit/66e34c04222c9d1aa2745792892f3af7ec0c2722))
+
 ## [0.10.0](https://github.com/47vigen/remora/compare/v0.9.0...v0.10.0) (2026-12-03)
 
 
