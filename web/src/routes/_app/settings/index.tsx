@@ -45,6 +45,7 @@ import { type ListSearch, parseListSearch } from "../../../lib/list-search";
 import { invalidateOps } from "../../../lib/query";
 import { About } from "./-components/About";
 import { AuditList } from "./-components/AuditList";
+import { BillingSettings } from "./-components/BillingSettings";
 import { ImportReview } from "./-components/ImportReview";
 import { PasswordForm } from "./-components/PasswordForm";
 import { TokensTable } from "./-components/TokensTable";
@@ -53,6 +54,7 @@ import { appliedBeforeError, formatChanges, type GeneratedKey, generatedKeys, wi
 const SECTIONS = [
   { id: "password", label: "Password" },
   { id: "tokens", label: "API tokens" },
+  { id: "billing", label: "Billing" },
   { id: "audit", label: "Audit" },
   { id: "backup", label: "Import / export" },
   { id: "about", label: "About" },
@@ -106,6 +108,13 @@ function SettingsPage() {
             description="Tokens call the management API and the MCP server at /mcp. Their scope controls what they can do."
           >
             <TokensPanel />
+          </Panel>
+          <Panel
+            id="billing"
+            title="Billing"
+            description="Provider billing modes, monthly subscription fees, model price overrides, and monthly cost history."
+          >
+            <BillingSettings />
           </Panel>
           <Panel id="audit" title="Audit" description="Successful management writes, newest first.">
             <AuditList />

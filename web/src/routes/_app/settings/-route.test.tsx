@@ -215,7 +215,41 @@ test("the page is one column of titled sections with an in-page nav", async () =
   renderRoute("/settings", () => undefined);
   const nav = await screen.findByRole("navigation", { name: "Settings sections" });
   const links = within(nav).getAllByRole("link");
-  expect(links.map((a) => a.getAttribute("href"))).toEqual(["#password", "#tokens", "#audit", "#backup", "#about"]);
-  for (const name of ["Password", "API tokens", "Audit", "Import / export", "About"])
+  expect(links.map((a) => a.getAttribute("href"))).toEqual([
+    "#password",
+    "#tokens",
+    "#billing",
+    "#audit",
+    "#backup",
+    "#about",
+  ]);
+  for (const name of ["Password", "API tokens", "Billing", "Audit", "Import / export", "About"])
     expect(screen.getByRole("region", { name })).toBeInTheDocument();
+});
+
+test("the billing section loads billing items, overrides, and history", async () => {
+  renderRoute("/settings", (_req, url) => {
+    if (url.pathname === "/api/billing") {
+      return Response.json({
+        items: [{ provider: "up-a", mode: "metered", default: true, monthly_fee_usd: null }],
+        history: [
+          {
+            month: "2026-11",
+            provider: "up-a",
+            actual_cost_usd: 1.5,
+            equivalent_cost_usd: 3,
+            saving_usd: 1.5,
+            unpriced: { actual: 0, equivalent: 0 },
+          },
+        ],
+      });
+    }
+    if (url.pathname === "/api/price-overrides") {
+      return Response.json({ items: [{ provider: "up-a", model: "m1", price_as: "openai/gpt-x1" }] });
+    }
+  });
+  const billing = within(await screen.findByRole("region", { name: "Billing" }));
+  expect(await billing.findByText("2026-11")).toBeInTheDocument();
+  expect(billing.getByText("Per-request cost; subscription fees not included")).toBeInTheDocument();
+  expect(billing.getByDisplayValue("openai/gpt-x1")).toBeInTheDocument();
 });
