@@ -159,7 +159,12 @@ test("the member row shows last-hour model success beside cooling", async () => 
   expect(await model.findByText("75% success")).toBeInTheDocument();
   expect(model.getByText("cooling")).toBeInTheDocument();
   expect(within(aliasRow!).getByText("No model stats")).toBeInTheDocument();
-  const query = new URL(requests.find((r) => new URL(r.url).pathname === "/api/stats")!.url).searchParams;
+  const query = new URL(
+    requests.find((r) => {
+      const u = new URL(r.url);
+      return u.pathname === "/api/stats" && u.searchParams.has("group_by");
+    })!.url,
+  ).searchParams;
   expect(query.get("group_by")).toBe("model");
   expect(query.get("groups_only")).toBe("true");
   const from = Date.parse(query.get("from")!);
@@ -352,4 +357,41 @@ test("cost alias compile preview renders the cost table", async () => {
   await waitFor(() => expect(within(preview).getByRole("grid", { name: "Cost ranking" })).toBeInTheDocument());
   expect(within(preview).getByText(/New sessions go to/)).toHaveTextContent("New sessions go to sp/cheap");
   expect(within(preview).getByText("Mix: in 0.75 · out 0.25 · cache 0 (default)")).toBeInTheDocument();
+});
+
+test("the alias editor shows last-hour traffic and fallback rate under the chain", async () => {
+  renderRoute("/aliases/fast", (_req, url) => {
+    if (url.pathname === "/api/aliases/fast") return Response.json(fast);
+    if (url.pathname === "/api/cooling") return Response.json(cooling);
+    if (url.pathname === "/api/aliases/compile") return Response.json({ targets: [] });
+    if (url.pathname === "/api/stats" && url.searchParams.get("alias") === "fast") {
+      return Response.json({
+        from: "",
+        to: "",
+        series: [],
+        groups: [],
+        summary: {
+          requests: 20,
+          errors: 2,
+          error_rate: 0.1,
+          prompt_tokens: 0,
+          completion_tokens: 0,
+          total_tokens: 0,
+          cost_usd: 0,
+          actual_cost_usd: 0,
+          equivalent_cost_usd: 0,
+          saving_usd: 0,
+          fees_usd: 0,
+          unpriced: { actual: 0, equivalent: 0 },
+        },
+      });
+    }
+    if (url.pathname === "/api/stats") return Response.json({ groups: [] });
+    if (["/api/providers", "/api/accounts", "/api/aliases"].includes(url.pathname))
+      return Response.json({ items: [], total: 0 });
+  });
+
+  expect(await screen.findByText("Fell back")).toBeInTheDocument();
+  expect(screen.getByText("10.0%")).toBeInTheDocument();
+  expect(screen.getByText(/first member failed/i)).toBeInTheDocument();
 });

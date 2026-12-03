@@ -235,3 +235,114 @@ test("the detail page shows key strategy in the spec sheet and re-enables a disa
   );
   expect(await within(screen.getByRole("row", { name: "two" })).findByText("Active")).toBeInTheDocument();
 });
+
+test("the providers list queries last-hour provider stats and shows traffic on configured and connected subscription cards", async () => {
+  const started = Date.now();
+  const { requests } = renderRoute("/providers", (_req, url) => {
+    if (url.pathname === "/api/providers") return Response.json({ items: [local], total: 1 });
+    if (url.pathname === "/api/accounts") {
+      const provider = url.searchParams.get("provider");
+      return Response.json({ items: [], total: provider === "codex" ? 2 : 0 });
+    }
+    if (url.pathname === "/api/stats") {
+      return Response.json({
+        from: "",
+        to: "",
+        series: [],
+        groups: [
+          {
+            name: "local",
+            summary: {
+              requests: 25,
+              errors: 1,
+              error_rate: 0.04,
+              latency_p50_ms: 80,
+              latency_p95_ms: 210,
+              prompt_tokens: 0,
+              completion_tokens: 0,
+              total_tokens: 0,
+              cost_usd: 0,
+              actual_cost_usd: 0,
+              equivalent_cost_usd: 0,
+              saving_usd: 0,
+              fees_usd: 0,
+              unpriced: { actual: 0, equivalent: 0 },
+            },
+          },
+          {
+            name: "codex",
+            summary: {
+              requests: 10,
+              errors: 0,
+              error_rate: 0,
+              latency_p50_ms: 100,
+              latency_p95_ms: 500,
+              prompt_tokens: 0,
+              completion_tokens: 0,
+              total_tokens: 0,
+              cost_usd: 0,
+              actual_cost_usd: 0,
+              equivalent_cost_usd: 0,
+              saving_usd: 0,
+              fees_usd: 0,
+              unpriced: { actual: 0, equivalent: 0 },
+            },
+          },
+        ],
+      });
+    }
+  });
+
+  const localCard = await screen.findByRole("article", { name: "local" });
+  expect(await within(localCard).findByText("25 req")).toBeInTheDocument();
+  expect(within(localCard).getByText("4.0% err")).toBeInTheDocument();
+  expect(within(localCard).getByText("p95 210ms")).toBeInTheDocument();
+
+  const codexCard = screen.getByRole("article", { name: "Codex" });
+  expect(within(codexCard).getByText("10 req")).toBeInTheDocument();
+  expect(within(codexCard).getByText("0.0% err")).toBeInTheDocument();
+  expect(within(codexCard).getByText("p95 500ms")).toBeInTheDocument();
+
+  const statsReqs = requests.map((r) => new URL(r.url)).filter((u) => u.pathname === "/api/stats");
+  expect(statsReqs).toHaveLength(1);
+  expect(statsReqs[0]!.searchParams.get("group_by")).toBe("provider");
+  expect(statsReqs[0]!.searchParams.get("groups_only")).toBe("true");
+  const from = Date.parse(statsReqs[0]!.searchParams.get("from")!);
+  expect(from).toBeGreaterThanOrEqual(started - 3_600_000);
+  expect(from).toBeLessThanOrEqual(Date.now() - 3_600_000);
+});
+
+test("the detail page shows provider models under traffic", async () => {
+  renderRoute("/providers/local", (_req, url) => {
+    if (url.pathname === "/api/providers/local") return Response.json(local);
+    if (url.pathname === "/api/providers/local/models")
+      return Response.json({ models: ["local/llama-3", "local/qwen-2.5"] });
+    if (url.pathname === "/api/stats")
+      return Response.json({
+        from: "",
+        to: "",
+        series: [],
+        groups: [],
+        summary: {
+          requests: 0,
+          errors: 0,
+          error_rate: 0,
+          latency_p50_ms: null,
+          latency_p95_ms: null,
+          prompt_tokens: 0,
+          completion_tokens: 0,
+          total_tokens: 0,
+          cost_usd: 0,
+          actual_cost_usd: 0,
+          equivalent_cost_usd: 0,
+          saving_usd: 0,
+          fees_usd: 0,
+          unpriced: { actual: 0, equivalent: 0 },
+        },
+      });
+  });
+
+  expect(await screen.findByText("local/llama-3")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Copy local/llama-3" })).toBeInTheDocument();
+  expect(screen.getByText("local/qwen-2.5")).toBeInTheDocument();
+});

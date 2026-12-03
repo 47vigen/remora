@@ -1,12 +1,13 @@
 import { Plus } from "@gravity-ui/icons";
 import { Alert, Button, toast } from "@heroui/react";
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, stripSearchParams, useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import {
   deleteProviderMutation,
   getProviderOptions,
+  getStatsOptions,
   listAccountsOptions,
   listProvidersOptions,
   testProviderMutation,
@@ -19,6 +20,7 @@ import { STATUS_LABELS } from "../../../components/status-chip/StatusChip";
 import { errorMessage } from "../../../lib/api";
 import { type ListSearch, PAGE_SIZES, parseEnum, parseListSearch } from "../../../lib/list-search";
 import { invalidateOps } from "../../../lib/query";
+import { useNow } from "../../../lib/use-now";
 import { ProviderCards } from "./-components/ProviderCards";
 import { ProviderEditorDrawer } from "./-components/ProviderEditorDrawer";
 import { DISPLAY_GROUPS, type DisplayGroup, GROUP_LABELS, PROVIDER_STATUSES } from "./-lib/provider-form";
@@ -62,6 +64,18 @@ function ProvidersPage() {
   });
   const rows = subscriptions.map((provider, i) => ({ provider, accounts: accounts[i]?.data?.total ?? 0 }));
   const items = search.group === "subscription" ? [] : (providers.data?.items ?? []);
+  const now = useNow(60_000);
+  const stats = useQuery({
+    ...getStatsOptions({
+      query: {
+        group_by: "provider",
+        groups_only: true,
+        from: new Date(+now - 3_600_000).toISOString(),
+      },
+    }),
+    placeholderData: keepPreviousData,
+  });
+  const traffic = useMemo(() => new Map(stats.data?.groups.map((g) => [g.name, g.summary])), [stats.data]);
 
   const setSearch = (patch: Partial<ProvidersSearch>) =>
     void navigate({ search: (prev) => ({ ...prev, page: 1, ...patch }) });
@@ -144,6 +158,7 @@ function ProvidersPage() {
           <ProviderCards
             items={items}
             subscriptions={rows}
+            traffic={traffic}
             testing={testing}
             onTest={(p) => test.mutate({ path: { name: p.name } })}
             onEdit={(p) => void navigate({ search: (prev) => ({ ...prev, edit: p.name }) })}

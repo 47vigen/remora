@@ -14,12 +14,14 @@ function Root({ children }: { children: ReactNode }) {
 function Item({
   label,
   children,
+  hint,
   mono,
   wide,
   tone,
 }: {
   label: string;
   children: ReactNode;
+  hint?: string;
   mono?: boolean;
   wide?: boolean;
   tone?: "danger";
@@ -30,6 +32,7 @@ function Item({
       <dd className={cn("truncate text-sm", mono && "font-mono text-[13px]", tone === "danger" && "text-danger")}>
         {children}
       </dd>
+      {hint ? <dd className="text-muted text-xs">{hint}</dd> : null}
     </div>
   );
 }

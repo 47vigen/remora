@@ -34,6 +34,7 @@ import { AccountsTable } from "./-components/AccountsTable";
 import { ProviderEditorDrawer } from "./-components/ProviderEditorDrawer";
 import { ProviderKeysTable } from "./-components/ProviderKeysTable";
 import { ProviderMark } from "./-components/ProviderMark";
+import { ProviderModels } from "./-components/ProviderModels";
 import { ProviderTraffic } from "./-components/ProviderTraffic";
 import { SpecSheet } from "./-components/SpecSheet";
 import { useAccountLogin } from "./-hooks/useAccountLogin";
@@ -490,6 +491,8 @@ function ApiKeyProvider({ providerId }: { providerId: string }) {
       </SpecSheet>
 
       <ProviderTraffic name={p.name} />
+
+      <ProviderModels name={p.name} />
 
       <section className="bg-surface border-border flex flex-col gap-3 rounded-sm border p-4">
         <SectionLabel

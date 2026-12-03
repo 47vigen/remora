@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import type { Provider } from "../../../../client/types.gen";
+import type { Provider, StatsSummary } from "../../../../client/types.gen";
 import { ProviderCards } from "./ProviderCards";
 
 const items: Provider[] = [
@@ -17,13 +17,15 @@ const subscriptions = [
   { provider: "kimi", accounts: 0 },
 ];
 
-function setup(testing?: string) {
+function setup(testing?: string, traffic?: Map<string, StatsSummary>) {
   const handlers = {
     onTest: vi.fn<(p: Provider) => void>(),
     onEdit: vi.fn<(p: Provider) => void>(),
     onDelete: vi.fn<(p: Provider) => void>(),
   };
-  render(<ProviderCards items={items} subscriptions={subscriptions} testing={testing} {...handlers} />);
+  render(
+    <ProviderCards items={items} subscriptions={subscriptions} traffic={traffic} testing={testing} {...handlers} />,
+  );
   return handlers;
 }
 
@@ -77,4 +79,46 @@ test("surplus cards show balance and discount floor", () => {
   setup();
   expect(within(card("sp")).getByText("$1.50 · 30 % off or better")).toBeInTheDocument();
   expect(within(card("sp-new")).getByText("Unknown · No floor")).toBeInTheDocument();
+});
+
+const makeSummary = (overrides: Partial<StatsSummary>): StatsSummary => ({
+  requests: 0,
+  errors: 0,
+  error_rate: 0,
+  latency_p50_ms: null,
+  latency_p95_ms: null,
+  prompt_tokens: 0,
+  completion_tokens: 0,
+  total_tokens: 0,
+  cost_usd: 0,
+  actual_cost_usd: 0,
+  equivalent_cost_usd: 0,
+  saving_usd: 0,
+  fees_usd: 0,
+  unpriced: { actual: 0, equivalent: 0 },
+  ...overrides,
+});
+
+test("shows last-hour requests, error rate, and p95 on configured and connected subscription cards when present", () => {
+  const traffic = new Map<string, StatsSummary>([
+    ["openrouter", makeSummary({ requests: 1200, errors: 60, error_rate: 0.05, latency_p95_ms: 480 })],
+    ["codex", makeSummary({ requests: 42, errors: 0, error_rate: 0, latency_p95_ms: 1500 })],
+    ["local", makeSummary({ requests: 0, errors: 0, error_rate: 0, latency_p95_ms: null })],
+  ]);
+  setup(undefined, traffic);
+
+  const orCard = card("openrouter");
+  expect(within(orCard).getByText("1.2K req")).toBeInTheDocument();
+  expect(within(orCard).getByText("5.0% err")).toBeInTheDocument();
+  expect(within(orCard).getByText("p95 480ms")).toBeInTheDocument();
+
+  const codexCard = card("Codex");
+  expect(within(codexCard).getByText("42 req")).toBeInTheDocument();
+  expect(within(codexCard).getByText("0.0% err")).toBeInTheDocument();
+  expect(within(codexCard).getByText("p95 1.50s")).toBeInTheDocument();
+
+  // No group (soniox) and zero-request group (local) show no traffic row.
+  expect(within(card("soniox")).queryByText(/\breq\b/)).toBeNull();
+  expect(within(card("local")).queryByText(/\breq\b/)).toBeNull();
+  expect(within(card("Kimi")).queryByText(/\breq\b/)).toBeNull();
 });
