@@ -35,15 +35,15 @@ func TestMigrationsApplyWithGap(t *testing.T) {
 	ctx := context.Background()
 	s := openTemp(t)
 
-	if got := latestMigration(t); got != 17 {
-		t.Fatalf("latestMigration = %d, want 17", got)
+	if got := latestMigration(t); got != 18 {
+		t.Fatalf("latestMigration = %d, want 18", got)
 	}
 	checkNumberedSchema(t, s, latestMigration(t))
 
 	for _, table := range []string{
 		"settings", "engine_state", "providers", "provider_keys", "client_keys", "aliases", "alias_members", "engine_sync",
 		"accounts", "sessions", "api_tokens", "account_strategies",
-		"provider_billing", "price_catalog", "price_override", "request_cost", "cost_daily",
+		"provider_billing", "price_catalog", "price_override", "request_cost", "cost_daily", "pending_undo",
 	} {
 		var n int
 		err := s.DB().QueryRowContext(ctx,
@@ -464,10 +464,10 @@ func fsUpTo(t *testing.T, maxVersion int) fstest.MapFS {
 func TestOpenAppliesMigrations(t *testing.T) {
 	ctx := t.Context()
 	s := openTemp(t)
-	if got := latestMigration(t); got != 17 {
-		t.Fatalf("latestMigration = %d, want 17", got)
+	if got := latestMigration(t); got != 18 {
+		t.Fatalf("latestMigration = %d, want 18", got)
 	}
-	checkNumberedSchema(t, s, 17)
+	checkNumberedSchema(t, s, 18)
 	var count int
 	if err := s.DB().QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatalf("schema_migrations count: %v", err)

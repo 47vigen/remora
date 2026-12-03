@@ -1933,3 +1933,208 @@ func TestSync_StrategyChangeUpdatesProvider(t *testing.T) {
 		t.Errorf("UpdateKey Weight = %v, want 6", k.Weight)
 	}
 }
+
+type debugLogRecord struct {
+	level slog.Level
+	msg   string
+	attrs map[string]slog.Value
+}
+
+type debugLogCapture struct {
+	mu      sync.Mutex
+	records []debugLogRecord
+}
+
+func (c *debugLogCapture) Enabled(context.Context, slog.Level) bool { return true }
+
+func (c *debugLogCapture) Handle(_ context.Context, r slog.Record) error {
+	attrs := make(map[string]slog.Value, r.NumAttrs())
+	r.Attrs(func(a slog.Attr) bool {
+		attrs[a.Key] = a.Value
+		return true
+	})
+	c.mu.Lock()
+	c.records = append(c.records, debugLogRecord{level: r.Level, msg: r.Message, attrs: attrs})
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *debugLogCapture) WithAttrs([]slog.Attr) slog.Handler { return c }
+func (c *debugLogCapture) WithGroup(string) slog.Handler      { return c }
+
+func (c *debugLogCapture) passLogs() []debugLogRecord {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []debugLogRecord
+	for _, r := range c.records {
+		if r.msg == "reconcile pass" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (c *debugLogCapture) clear() {
+	c.mu.Lock()
+	c.records = nil
+	c.mu.Unlock()
+}
+
+func TestSyncLogsWaitAndPass(t *testing.T) {
+	h := newHarness(t)
+	h.base(t)
+	capture := &debugLogCapture{}
+	h.rec.Log = slog.New(capture)
+
+	// First Sync forces a full pass.
+	h.sync(t)
+	first := capture.passLogs()
+	if len(first) != 1 {
+		t.Fatalf("first Sync pass log count = %d, want 1", len(first))
+	}
+	if first[0].level != slog.LevelDebug {
+		t.Errorf("level = %v, want DEBUG", first[0].level)
+	}
+	if v, ok := first[0].attrs["forced"]; !ok || !v.Bool() {
+		t.Errorf("first Sync forced = (%v, %v), want true", v, ok)
+	}
+
+	// Second Sync blocks on syncMu held by another goroutine for >=50ms.
+	capture.clear()
+	locked := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.rec.syncMu.Lock()
+		defer h.rec.syncMu.Unlock()
+		close(locked)
+		time.Sleep(60 * time.Millisecond)
+	}()
+	<-locked
+	h.sync(t)
+	<-done
+
+	logs := capture.passLogs()
+	if len(logs) != 1 {
+		t.Fatalf("second Sync pass log count = %d, want 1", len(logs))
+	}
+	rec := logs[0]
+	if rec.level != slog.LevelDebug {
+		t.Errorf("level = %v, want DEBUG", rec.level)
+	}
+	waitVal, ok := rec.attrs["wait_ms"]
+	if !ok {
+		t.Fatalf("missing wait_ms attr in %+v", rec.attrs)
+	}
+	if waitVal.Int64() < 50 {
+		t.Errorf("wait_ms = %d, want >= 50", waitVal.Int64())
+	}
+	for _, k := range []string{"push_ms", "commit_ms"} {
+		val, ok := rec.attrs[k]
+		if !ok {
+			t.Errorf("missing %s attr in %+v", k, rec.attrs)
+		} else if val.Int64() < 0 {
+			t.Errorf("%s = %d, want >= 0", k, val.Int64())
+		}
+	}
+	if v, ok := rec.attrs["forced"]; !ok || v.Bool() {
+		t.Errorf("second Sync forced = (%v, %v), want false", v, ok)
+	}
+}
+
+func TestReconcileCrashRecoveryReplaysPendingUndo(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "remora.db")
+	sealer, err := store.NewSealer(bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	st.SetSealer(sealer)
+	eng := reconciletest.New()
+	rec := &Reconciler{Store: st, Engine: eng}
+
+	if err := st.Write(ctx, func(tx *store.Tx) error {
+		if err := tx.PutProvider(ctx, store.Provider{
+			Name: "up-a", Kind: store.KindOpenAICompatible, BaseURL: "https://a.example/v1",
+		}); err != nil {
+			return err
+		}
+		if err := tx.PutProviderKey(ctx, store.ProviderKey{
+			ID: "k-a", Provider: "up-a", Name: "main", Secret: "sk-a", Enabled: true,
+		}); err != nil {
+			return err
+		}
+		return tx.PutAlias(ctx, alias.Alias{
+			Name: "fast", Kind: alias.KindChat, Members: []alias.Member{{Ref: "up-a/m1"}},
+		})
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if err := rec.Sync(ctx); err != nil {
+		t.Fatalf("initial Sync: %v", err)
+	}
+
+	// Simulate a crash between WriteWithUndo commit and PendingWrite.Commit: mutate store + engine, then close store.
+	actx, _ := st.WithPendingAudit(ctx, store.AuditEntry{
+		At: time.Now(), Principal: "session", OperationID: "deleteAlias", Diff: map[string]any{"name": "fast"},
+	})
+	if _, err := st.WriteWithUndo(actx, func(tx *store.Tx) error {
+		if err := tx.DeleteAlias(actx, "fast"); err != nil {
+			return err
+		}
+		if err := tx.PutProvider(actx, store.Provider{
+			Name: "up-b", Kind: store.KindOpenAICompatible, BaseURL: "https://b.example/v1",
+		}); err != nil {
+			return err
+		}
+		return tx.PutProviderKey(actx, store.ProviderKey{
+			ID: "k-b", Provider: "up-b", Name: "main", Secret: "sk-b", Enabled: true,
+		})
+	}); err != nil {
+		t.Fatalf("WriteWithUndo: %v", err)
+	}
+	// Pretend the engine already received a partial push before the process died.
+	if err := eng.CreateProvider(ctx, bifrost.Provider{Name: "up-b", BaseType: "openai", BaseURL: "https://b.example/v1"}); err != nil {
+		t.Fatalf("engine CreateProvider: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Restart: Open replays pending_undo, then initial Sync reconciles the engine back to the restored store.
+	st2, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("reopen Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st2.Close() })
+	st2.SetSealer(sealer)
+	if err := st2.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	rec2 := &Reconciler{Store: st2, Engine: eng}
+	if err := rec2.Sync(ctx); err != nil {
+		t.Fatalf("recovery Sync: %v", err)
+	}
+
+	if _, ok, err := st2.Alias(ctx, "fast"); !ok || err != nil {
+		t.Errorf("restored alias fast = (%v, %v), want (true, nil)", ok, err)
+	}
+	if entries, total, err := st2.ListAudit(ctx, "", 10, 0); err != nil || total != 0 || len(entries) != 0 {
+		t.Errorf("audit after recovery = (%d, %+v, %v), want 0", total, entries, err)
+	}
+	if got := eng.RulesNamed(RuleName("fast")); len(got) != 1 {
+		t.Errorf("engine rules for fast after recovery = %+v, want 1", got)
+	}
+	ps, err := eng.ListProviders(ctx)
+	if err != nil {
+		t.Fatalf("ListProviders: %v", err)
+	}
+	if len(ps) != 1 || ps[0].Name != "up-a" {
+		t.Errorf("engine providers after recovery = %+v, want only up-a", ps)
+	}
+}

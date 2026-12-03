@@ -271,3 +271,33 @@ func TestRedactSecretsAfterSnapshotRebuild(t *testing.T) {
 		t.Fatal("snapshot did not replace the matcher after rotation")
 	}
 }
+
+func TestRedactSecretsOr(t *testing.T) {
+	const (
+		secret = "upstream-key-123"
+		msg    = "upstream failed with " + secret
+	)
+	s := openSealed(t)
+
+	// Before any snapshot is loaded, RedactSecretsOr must return text unchanged.
+	if got := s.RedactSecretsOr(msg); got != msg {
+		t.Fatalf("before snapshot: RedactSecretsOr(%q) = %q, want %q", msg, got, msg)
+	}
+	if got := s.RedactSecrets(msg); got != "[redacted]" {
+		t.Fatalf("before snapshot: RedactSecrets(%q) = %q, want [redacted]", msg, got)
+	}
+
+	write(t, s, func(ctx context.Context, tx *Tx) error {
+		if err := tx.PutProvider(ctx, Provider{Name: "test", Kind: KindOpenAICompatible}); err != nil {
+			return err
+		}
+		return tx.PutProviderKey(ctx, ProviderKey{ID: "test-key", Provider: "test", Name: "test", Secret: secret})
+	})
+
+	if got := s.RedactSecretsOr(msg); got != "upstream failed with [redacted]" {
+		t.Fatalf("after snapshot: RedactSecretsOr(%q) = %q, want redacted", msg, got)
+	}
+	if got := s.RedactSecretsOr("plain error"); got != "plain error" {
+		t.Fatalf("after snapshot clean text: got %q, want %q", got, "plain error")
+	}
+}

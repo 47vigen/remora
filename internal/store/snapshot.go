@@ -159,6 +159,15 @@ func (s *Store) RedactSecrets(text string) string {
 	return "[redacted]"
 }
 
+// RedactSecretsOr masks recoverable stored credentials using the loaded snapshot,
+// or returns text unchanged when no snapshot is loaded.
+func (s *Store) RedactSecretsOr(text string) string {
+	if snap := s.snap.Load(); snap != nil {
+		return snap.secrets.Replace(text)
+	}
+	return text
+}
+
 func (s *Store) loadLogSecrets(ctx context.Context, sl *Sealer, secrets []string) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `
  SELECT NULL, id, secret FROM provider_keys

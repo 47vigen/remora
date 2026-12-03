@@ -263,3 +263,29 @@ func TestExtractModelPresized(t *testing.T) {
 		t.Fatalf("declared too large: %v", err)
 	}
 }
+
+func TestBodySpansStream(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"true", `{"model":"m","stream":true}`, true},
+		{"false", `{"model":"m","stream":false}`, false},
+		{"absent", `{"model":"m"}`, false},
+		{"string true", `{"model":"m","stream":"true"}`, false},
+		{"nested only", `{"model":"m","metadata":{"stream":true}}`, false},
+		{"last value wins false", `{"model":"m","stream":true,"stream":false}`, false},
+		{"last value wins true", `{"model":"m","stream":false,"stream":true}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, sp, err := scanBody([]byte(tc.body))
+			if err != nil {
+				t.Fatalf("scanBody: %v", err)
+			}
+			if sp.stream != tc.want {
+				t.Errorf("sp.stream = %v, want %v", sp.stream, tc.want)
+			}
+		})
+	}
+}

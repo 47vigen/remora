@@ -33,9 +33,18 @@ type Store struct {
 	pending bool                     // guarded by snapMu; a reconcile write has not resolved
 }
 
-// Open opens (or creates) the database at path and applies the embedded migrations that are missing.
+// Open opens (or creates) the database at path, applies the embedded migrations that are missing, and replays any
+// persisted undo journal left behind by a crash before a pending reconcile write resolved.
 func Open(ctx context.Context, path string) (*Store, error) {
-	return openWithMigrations(ctx, path, migrationFS)
+	s, err := openWithMigrations(ctx, path, migrationFS)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.replayPendingUndo(ctx); err != nil {
+		_ = s.Close()
+		return nil, fmt.Errorf("store: open %s: %w", path, err)
+	}
+	return s, nil
 }
 
 func openWithMigrations(ctx context.Context, path string, files fs.FS) (*Store, error) {

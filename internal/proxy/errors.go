@@ -47,6 +47,7 @@ var (
 	errKeyNotReady     = apiError{status: http.StatusServiceUnavailable, typ: typeAPI, code: "key_not_ready", message: "This API key is not active yet; try again shortly.", retryAfterSec: 5}
 	errNotReady        = apiError{status: http.StatusServiceUnavailable, typ: typeAPI, code: "not_ready", message: "remora is starting; try again shortly.", retryAfterSec: 5}
 	errUpstream        = apiError{status: http.StatusBadGateway, typ: typeAPI, code: "upstream_unavailable", message: "The inference service is unavailable."}
+	errUpstreamTimeout = apiError{status: http.StatusGatewayTimeout, typ: typeAPI, code: "upstream_timeout", message: "The upstream request timed out."}
 	errInternal        = apiError{status: http.StatusInternalServerError, typ: typeAPI, code: "internal_error", message: "Internal error."}
 )
 
@@ -111,6 +112,23 @@ func (e apiError) write(w http.ResponseWriter, s shape) {
 	}
 	w.WriteHeader(e.status)
 	_, _ = w.Write(b) //nolint:gosec // a JSON body remora encodes, served as application/json
+}
+
+// sseEvent formats e as an SSE error event in shape s.
+func (e apiError) sseEvent(s shape) []byte {
+	return formatSSEError(e.body(s), s)
+}
+
+// formatSSEError wraps a single-line JSON error payload in the SSE framing expected by shape s.
+func formatSSEError(payload []byte, s shape) []byte {
+	var buf bytes.Buffer
+	if s == shapeAnthropic {
+		buf.WriteString("event: error\n")
+	}
+	buf.WriteString("data: ")
+	buf.Write(payload)
+	buf.WriteString("\n\n")
+	return buf.Bytes()
 }
 
 // openAIError is the OpenAI error envelope. type, code and param are raw JSON so a missing value is null.

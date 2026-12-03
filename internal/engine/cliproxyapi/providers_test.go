@@ -61,6 +61,8 @@ func TestProviderTable(t *testing.T) {
 func TestUserRef(t *testing.T) {
 	tests := []struct{ provider, model, want string }{
 		{bifrost.OAuthProvider, "codex/gpt-x", "codex/gpt-x"},
+		{bifrost.OAuthProvider, "~acme/decider-latest", "oauth/~acme/decider-latest"},
+		{bifrost.OAuthProvider, "plain", "oauth/plain"},
 		{"openrouter", "a/b", "openrouter/a/b"},
 		{"up-a", "m", "up-a/m"},
 	}

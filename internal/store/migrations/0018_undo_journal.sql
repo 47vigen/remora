@@ -1,0 +1,4 @@
+CREATE TABLE pending_undo (
+  seq       INTEGER PRIMARY KEY AUTOINCREMENT,
+  statement TEXT NOT NULL
+) STRICT;

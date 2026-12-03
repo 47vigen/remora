@@ -19,10 +19,9 @@ services:
       REMORA_SONIOX_POLL_INTERVAL: 500ms
       REMORA_SONIOX_SWEEP_INTERVAL: 2s
       E2E_KEY_COOL: rk-e2e-cool-key
-      # Cooling: read the front door's log every second; a failure without a retry hint cools for 8s, longer than a
-      # slow CI runner takes to apply the cooled chain to the engine (seconds on arm64), so a test can observe the
-      # cooldown; 429s never cool here (the threshold is unit-tested), so the fallback tests' scripted 429s leave
-      # their members in their chains.
+      # Cooling: read the front door's log every second; an 8s default keeps the other cooling tests calm while
+      # TestCoolingTakesEffectQuickly gates the end-to-end latency budget; 429s never cool here (the threshold is
+      # unit-tested), so the fallback tests' scripted 429s leave their members in their chains.
       REMORA_COOLING_POLL: 1s
       REMORA_COOLING_DEFAULT: 8s
       REMORA_COOLING_429_COUNT: "1000"
@@ -33,6 +32,8 @@ services:
       REMORA_PRICES_URL: http://fakes:9090/u/prices/api.json
       # Surplus provider talks to the fake Surplus API; interval stays at the 5m default.
       REMORA_TEST_SURPLUS_BASE_URL: http://fakes:9090/s/a
+      # TestProxyChain/trusted connects over the compose bridge network and sends a 10.0.0.2 hop in X-Forwarded-For.
+      REMORA_TRUSTED_PROXIES: 127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7
     # Whatever the engine does on its own with a fixture token (a model probe, a token refresh) is refused locally
     # and never reaches a provider.
     extra_hosts:

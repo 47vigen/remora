@@ -43,6 +43,7 @@ import { parseListSearch } from "../../../lib/list-search";
 import { invalidateOps } from "../../../lib/query";
 import { StrategyIcon, StrategyValue } from "../../../lib/routing";
 import { useNow } from "../../../lib/use-now";
+import { AliasTraffic } from "./-components/AliasTraffic";
 import { ChainPreview } from "./-components/ChainPreview";
 import { MemberList } from "./-components/MemberList";
 import { useChainPreview } from "./-hooks/useChainPreview";
@@ -536,6 +537,7 @@ function AliasEditor({ initial, original }: { initial: AliasDraft; original: str
             error={preview.error}
             isLoading={preview.isLoading}
           />
+          {original !== undefined ? <AliasTraffic name={original} /> : null}
           {original !== undefined && aliasSummary ? (
             <section className="bg-surface border-border flex flex-col gap-3 rounded-sm border p-4">
               <SectionLabel

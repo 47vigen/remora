@@ -154,6 +154,9 @@ func TestSonioxProviderReconciled(t *testing.T) {
 	if len(keys) != 1 || keys[0].ID != "soniox-key" || !keys[0].Enabled {
 		t.Errorf("keys %+v, want the store key soniox-key", keys)
 	}
+	if !reflect.DeepEqual(keys[0].Models, []string{"regex:stt-.+"}) {
+		t.Errorf("soniox key models = %q, want [regex:stt-.+]", keys[0].Models)
+	}
 
 	// A second pass changes nothing.
 	h.eng.Mutations()

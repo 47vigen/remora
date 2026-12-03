@@ -183,6 +183,10 @@ func (r *Reconciler) desired(ctx context.Context, tx *store.Tx, strict bool) (*d
 			continue
 		}
 		weights := KeyWeights(p.KeyStrategy, pKeys)
+		var keyModels []string
+		if p.Kind == store.KindSoniox {
+			keyModels = slices.Clone(sonioxKeyModels)
+		}
 		for _, k := range pKeys {
 			live := k.Enabled && k.DisabledReason == "" && (r.KeyLive == nil || r.KeyLive(k.ID))
 			// The key id is both the engine key's id and its name: the engine wants both unique across providers.
@@ -190,6 +194,7 @@ func (r *Reconciler) desired(ctx context.Context, tx *store.Tx, strict bool) (*d
 				ID:      k.ID,
 				Name:    k.ID,
 				Value:   k.Secret,
+				Models:  slices.Clone(keyModels),
 				Weight:  weights[k.ID],
 				Enabled: live,
 			})

@@ -63,6 +63,7 @@ func TestEventFrom(t *testing.T) {
 		{name: "no details", in: bifrost.Log{ID: "r6", Provider: "openrouter", Model: "a", Status: "error"}},
 		{name: "no provider", in: bifrost.Log{ID: "r7", Model: "a", Status: "error", ErrorDetails: failure(402, 0)}},
 		{name: "OAuth model without prefix", in: bifrost.Log{ID: "r8", Provider: "remora-oauth", Model: "gpt-x", Status: "error", ErrorDetails: failure(402, 0)}},
+		{name: "OAuth model with non-subscription slash prefix", in: bifrost.Log{ID: "r9", Provider: "remora-oauth", Model: "~acme/decider-latest", Status: "error", ErrorDetails: failure(500, 0)}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -270,5 +271,45 @@ func TestRetryAfterHeader(t *testing.T) {
 		if got := RetryAfter(tc.header, t0); got != tc.want {
 			t.Errorf("RetryAfter(%q) = %v, want %v", tc.header, got, tc.want)
 		}
+	}
+}
+
+func TestHandleStampsSeen(t *testing.T) {
+	seenAt := t0.Add(2500 * time.Millisecond)
+	k := &clock{now: seenAt}
+	cl := New(Config{}, nil, k.Now, nil)
+
+	latencyMS := 200.0
+	row := bifrost.Log{
+		ID: "r1", Timestamp: t0.Add(time.Second), Latency: &latencyMS,
+		Provider: "or", Model: "a", Status: "error",
+	}
+	detail := func(_ context.Context, id string) (bifrost.Log, error) {
+		if id != "r1" {
+			t.Fatalf("detail id = %q, want r1", id)
+		}
+		k.Set(seenAt.Add(45 * time.Millisecond))
+		return bifrost.Log{ID: "r1", ErrorDetails: failure(http.StatusPaymentRequired, 0)}, nil
+	}
+
+	var got Event
+	var calls int
+	cl.handleWith(t.Context(), row, detail, t0, func(_ context.Context, e Event) error {
+		got = e
+		calls++
+		return nil
+	})
+	if calls != 1 {
+		t.Fatalf("observe calls = %d, want 1", calls)
+	}
+	if !got.Seen.Equal(seenAt) {
+		t.Errorf("Event.Seen = %v, want %v", got.Seen, seenAt)
+	}
+	wantEnded := t0.Add(1200 * time.Millisecond)
+	if !got.EndedAt.Equal(wantEnded) {
+		t.Errorf("Event.EndedAt = %v, want %v", got.EndedAt, wantEnded)
+	}
+	if got.DetailDur != 45*time.Millisecond {
+		t.Errorf("Event.DetailDur = %v, want 45ms", got.DetailDur)
 	}
 }

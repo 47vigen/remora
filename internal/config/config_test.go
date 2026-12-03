@@ -44,6 +44,9 @@ func TestLoadDefaults(t *testing.T) {
 	if c.StatsBackfillPace != 500*time.Millisecond {
 		t.Errorf("StatsBackfillPace = %v, want 500ms", c.StatsBackfillPace)
 	}
+	if c.LogRetentionDays != 7 {
+		t.Errorf("LogRetentionDays = %d, want 7", c.LogRetentionDays)
+	}
 }
 
 func TestLoadDrainTimeout(t *testing.T) {
@@ -75,6 +78,7 @@ func TestLoadOverrides(t *testing.T) {
 		"REMORA_PORT_ROUTER":         "28080",
 		"REMORA_DRAIN_TIMEOUT":       "2500ms",
 		"REMORA_STATS_BACKFILL_PACE": "800ms",
+		"REMORA_LOG_RETENTION_DAYS":  "14",
 	}))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -97,9 +101,12 @@ func TestLoadOverrides(t *testing.T) {
 		SonioxSweepInterval: 10 * time.Minute,
 		QuotaInterval:       15 * time.Minute,
 		StatsBackfillPace:   800 * time.Millisecond,
+		LogRetentionDays:    14,
 		PricesURL:           DefaultPricesURL,
 		PricesInterval:      DefaultPricesInterval,
 		SurplusInterval:     DefaultSurplusInterval,
+		ChainHeaderTimeout:  DefaultChainHeaderTimeout,
+		StreamEarlyHeaders:  DefaultStreamEarlyHeaders,
 	}
 	if c != want {
 		t.Errorf("Load = %+v, want %+v", c, want)
@@ -343,5 +350,64 @@ func TestConfigSurplusInterval(t *testing.T) {
 
 	if _, err := Load(envFrom(map[string]string{"REMORA_TEST_SURPLUS_BASE_URL": "ftp://x.test"})); err == nil || !strings.Contains(err.Error(), "REMORA_TEST_SURPLUS_BASE_URL") {
 		t.Errorf("ftp surplus base URL: err = %v", err)
+	}
+}
+
+func TestLoadChainHeaderTimeout(t *testing.T) {
+	for v, want := range map[string]time.Duration{
+		"":    300 * time.Second,
+		"0":   0,
+		"0s":  0,
+		"45s": 45 * time.Second,
+	} {
+		c, err := Load(envFrom(map[string]string{EnvChainHeaderTimeout: v}))
+		if err != nil || c.ChainHeaderTimeout != want {
+			t.Errorf("%s=%q: %v, %v; want %v", EnvChainHeaderTimeout, v, c.ChainHeaderTimeout, err, want)
+		}
+	}
+	for _, bad := range []string{"-1s", "soon"} {
+		_, err := Load(envFrom(map[string]string{EnvChainHeaderTimeout: bad}))
+		if err == nil || !strings.Contains(err.Error(), EnvChainHeaderTimeout) {
+			t.Errorf("%s=%q: err = %v, want error naming %s", EnvChainHeaderTimeout, bad, err, EnvChainHeaderTimeout)
+		}
+	}
+}
+
+func TestLoadStreamEarlyHeaders(t *testing.T) {
+	for v, want := range map[string]time.Duration{
+		"":    60 * time.Second,
+		"0":   0,
+		"0s":  0,
+		"30s": 30 * time.Second,
+	} {
+		c, err := Load(envFrom(map[string]string{EnvStreamEarlyHeaders: v}))
+		if err != nil || c.StreamEarlyHeaders != want {
+			t.Errorf("%s=%q: %v, %v; want %v", EnvStreamEarlyHeaders, v, c.StreamEarlyHeaders, err, want)
+		}
+	}
+	for _, bad := range []string{"-1s", "soon"} {
+		_, err := Load(envFrom(map[string]string{EnvStreamEarlyHeaders: bad}))
+		if err == nil || !strings.Contains(err.Error(), EnvStreamEarlyHeaders) {
+			t.Errorf("%s=%q: err = %v, want error naming %s", EnvStreamEarlyHeaders, bad, err, EnvStreamEarlyHeaders)
+		}
+	}
+}
+
+func TestLoadLogRetentionDays(t *testing.T) {
+	for v, want := range map[string]int{
+		"":   7,
+		"1":  1,
+		"30": 30,
+	} {
+		c, err := Load(envFrom(map[string]string{EnvLogRetentionDays: v}))
+		if err != nil || c.LogRetentionDays != want {
+			t.Errorf("%s=%q: %d, %v; want %d", EnvLogRetentionDays, v, c.LogRetentionDays, err, want)
+		}
+	}
+	for _, bad := range []string{"0", "-1", "-7", "abc", "7.5", "7d"} {
+		_, err := Load(envFrom(map[string]string{EnvLogRetentionDays: bad}))
+		if err == nil || !strings.Contains(err.Error(), EnvLogRetentionDays) {
+			t.Errorf("%s=%q: err = %v, want error naming %s", EnvLogRetentionDays, bad, err, EnvLogRetentionDays)
+		}
 	}
 }

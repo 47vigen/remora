@@ -404,7 +404,7 @@ func TestClient_ListsDecode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantKeys := []Key{{ID: "k1", Name: "main", Enabled: false, Weight: 1}, {ID: "k2", Name: "spare", Enabled: true}}
+	wantKeys := []Key{{ID: "k1", Name: "main", Models: []string{"*"}, Enabled: false, Weight: 1}, {ID: "k2", Name: "spare", Enabled: true}}
 	if !reflect.DeepEqual(keys, wantKeys) {
 		t.Errorf("keys %+v, want %+v", keys, wantKeys)
 	}
@@ -709,5 +709,10 @@ func TestKeySelectionWire(t *testing.T) {
 	if err := c.CreateKey(ctx, "up-a", Key{ID: "k1", Name: "k1", Value: "test-key", Enabled: true, Weight: 5}); err != nil {
 		t.Fatalf("CreateKey: %v", err)
 	}
-	subset(t, "", f.last(t).body, map[string]any{"weight": 5.0})
+	subset(t, "", f.last(t).body, map[string]any{"weight": 5.0, "models": []any{"*"}})
+
+	if err := c.UpdateKey(ctx, "up-a", Key{ID: "k1", Name: "k1", Value: "test-key", Models: []string{"regex:stt-.+"}, Enabled: true}); err != nil {
+		t.Fatalf("UpdateKey: %v", err)
+	}
+	subset(t, "", f.last(t).body, map[string]any{"models": []any{"regex:stt-.+"}})
 }

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,16 @@ const upstreamIdleConns = 1024
 // Leave the front door time to emit its error after the default 600s API-key provider deadline.
 const upstreamHeaderTimeout = 610 * time.Second
 
+// defaultChainHeaderTimeout caps waiting for response headers on multi-member chains and subscription targets.
+const defaultChainHeaderTimeout = 300 * time.Second
+
+// defaultStreamEarlyHeaders is how long a streaming request waits for upstream headers before remora sends early
+// 200 text/event-stream headers and keep-alive comments so reverse proxies do not time out.
+const defaultStreamEarlyHeaders = 60 * time.Second
+
+// defaultStreamKeepAliveInterval is how often keep-alive comments are sent while waiting after early headers.
+const defaultStreamKeepAliveInterval = 15 * time.Second
+
 // ResponseHook sees every proxied response in ModifyResponse, after remora's own x-remora-* headers are set and
 // before the first byte is written, so it may rewrite those headers. r is the client's request; reqBody is the
 // exact body ExtractModel held (nil on the WebSocket route). Plan 03 uses it for served-by names of internal
@@ -50,6 +61,9 @@ type Proxy struct {
 	transport *http.Transport
 	rp        *httputil.ReverseProxy
 	uncapped  *httputil.ReverseProxy
+	chainMu   sync.Mutex
+	chainRP   *httputil.ReverseProxy
+	chainCap  time.Duration
 
 	hooksMu sync.RWMutex
 	hooks   []ResponseHook
@@ -60,20 +74,34 @@ type Proxy struct {
 	// Picker, when set, picks the first member of a spreading alias's request (X-Remora-First).
 	Picker *Picker
 	// Cooler, when set, admits half-open probes. MaxAliasDepth matches the reconciler.
-	// shortcut: Half-open probes are HTTP only; WebSocket sessions use the precompiled chain. Add per-frame admission if they need to probe.
 	Cooler        *cooling.Cooler
 	MaxAliasDepth int
+	// ChainHeaderTimeout caps waiting for response headers on non-transcription multi-member chains and
+	// subscription targets. Zero or negative disables the cap.
+	ChainHeaderTimeout time.Duration
+	// StreamEarlyHeaders is how long a streaming request waits for upstream headers before sending early
+	// 200 text/event-stream headers and SSE keep-alive comments. Zero or negative disables early headers.
+	StreamEarlyHeaders      time.Duration
+	streamKeepAliveInterval time.Duration // defaults to defaultStreamKeepAliveInterval when <= 0
+	// LookupAttempt, when set, resolves which chain member the front door was attempting for reqID when a
+	// multi-member chain hits ChainHeaderTimeout.
+	LookupAttempt func(ctx context.Context, reqID string) (alias.Target, bool)
 	// Charges, when set, receives Surplus charge metadata and body-completion events for served responses.
 	Charges ChargeSink
+	// Redact, when set, masks stored secrets in client-facing error bodies and SSE error events.
+	Redact func(string) string
 }
 
 // New returns a Proxy in front of the front door at upstream (its inference routes), reading keys and aliases from
 // st. Mount it at /v1/. The /v1 server must not set a WriteTimeout: streams and transcriptions run long.
 func New(upstream *url.URL, st *store.Store, log *slog.Logger) *Proxy {
 	p := &Proxy{
-		upstream: upstream,
-		store:    st,
-		log:      log,
+		upstream:                upstream,
+		store:                   st,
+		log:                     log,
+		ChainHeaderTimeout:      defaultChainHeaderTimeout,
+		StreamEarlyHeaders:      defaultStreamEarlyHeaders,
+		streamKeepAliveInterval: defaultStreamKeepAliveInterval,
 		transport: &http.Transport{
 			Proxy:                 nil, // loopback only; never an environment proxy
 			DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -102,6 +130,27 @@ func New(upstream *url.URL, st *store.Store, log *slog.Logger) *Proxy {
 	return p
 }
 
+// chainProxy returns a dedicated ReverseProxy whose transport enforces ChainHeaderTimeout, falling back to
+// uncapped when the cap is disabled.
+func (p *Proxy) chainProxy() *httputil.ReverseProxy {
+	d := p.ChainHeaderTimeout
+	if d <= 0 {
+		return p.uncapped
+	}
+	p.chainMu.Lock()
+	defer p.chainMu.Unlock()
+	if p.chainRP != nil && p.chainCap == d {
+		return p.chainRP
+	}
+	tr := p.transport.Clone()
+	tr.ResponseHeaderTimeout = d
+	rp := *p.rp
+	rp.Transport = tr
+	p.chainRP = &rp
+	p.chainCap = d
+	return p.chainRP
+}
+
 // OnResponse adds a hook that runs on every proxied response, in the order added.
 func (p *Proxy) OnResponse(h ResponseHook) {
 	p.hooksMu.Lock()
@@ -121,14 +170,15 @@ type route struct {
 	kind      routeKind
 	upstream  string     // front-door path, for routeForward
 	aliasKind alias.Kind // the only alias kind this endpoint serves, for routeForward
+	streaming bool       // JSON streaming endpoint eligible for early SSE headers when stream: true
 }
 
 // routes maps "METHOD /path" to its route. GET /v1/responses with a WebSocket upgrade is served by
 // serveResponsesWS.
 var routes = map[string]route{
-	"POST /v1/chat/completions":     {kind: routeForward, upstream: "/v1/chat/completions", aliasKind: alias.KindChat},
-	"POST /v1/responses":            {kind: routeForward, upstream: "/v1/responses", aliasKind: alias.KindChat},
-	"POST /v1/messages":             {kind: routeForward, upstream: "/anthropic/v1/messages", aliasKind: alias.KindChat},
+	"POST /v1/chat/completions":     {kind: routeForward, upstream: "/v1/chat/completions", aliasKind: alias.KindChat, streaming: true},
+	"POST /v1/responses":            {kind: routeForward, upstream: "/v1/responses", aliasKind: alias.KindChat, streaming: true},
+	"POST /v1/messages":             {kind: routeForward, upstream: "/anthropic/v1/messages", aliasKind: alias.KindChat, streaming: true},
 	"POST /v1/embeddings":           {kind: routeForward, upstream: "/v1/embeddings", aliasKind: alias.KindEmbeddings},
 	"POST /v1/audio/transcriptions": {kind: routeForward, upstream: "/v1/audio/transcriptions", aliasKind: alias.KindTranscription},
 	"POST /v1/decisions":            {kind: routeForward, upstream: "/v1/decisions", aliasKind: alias.KindDecisions},
@@ -164,11 +214,15 @@ type reqInfo struct {
 	spans       bodySpans // where the parts of body the proxy reads sit; zero for multipart
 
 	headerTimeout    cooling.Event // set only for a capped request with one attributable target
+	chainCap         bool          // routed through chainRP with ChainHeaderTimeout
+	chain            []alias.Target
 	probe            alias.Target
 	probeStatus      int
 	probeRetry       time.Duration
 	probeHasResponse bool
 	probeStreamError int
+
+	early *earlySSEWriter
 }
 
 type reqInfoKey struct{}
@@ -357,9 +411,38 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, rt route, sh sha
 	out.Body = &dropReader{b: body}
 	out.ContentLength = int64(len(body))
 	out.TransferEncoding = nil
-	// Sequential fallbacks need the front door's per-attempt deadlines, not one shared cap.
-	if transcription || len(chain) != 1 || cliproxyapi.IsSubscription(chain[0].Provider) {
+	if rt.streaming && sp.stream && p.StreamEarlyHeaders > 0 {
+		var aliasHeader string
+		if info.isAlias {
+			aliasHeader = scrubString(info.model)
+		}
+		early := newEarlySSEWriter(ctx, w, aliasHeader, p.StreamEarlyHeaders, p.streamKeepAliveInterval)
+		defer early.handoff()
+		info.early = early
+		w = early
+	}
+	// Transcriptions stay uncapped: speech jobs run up to 30m.
+	if transcription {
 		p.uncapped.ServeHTTP(w, out)
+		return
+	}
+	// Multi-member chains and subscription targets use ChainHeaderTimeout (or uncapped when <= 0).
+	if len(chain) != 1 || cliproxyapi.IsSubscription(chain[0].Provider) {
+		if p.ChainHeaderTimeout <= 0 {
+			p.uncapped.ServeHTTP(w, out)
+			return
+		}
+		info.chainCap = true
+		info.chain = chain
+		if p.Cooler != nil && len(chain) == 1 {
+			info.headerTimeout = cooling.Event{
+				At:           time.Now(),
+				Target:       chain[0],
+				StatusCode:   http.StatusGatewayTimeout,
+				Subscription: cliproxyapi.IsSubscription(chain[0].Provider),
+			}
+		}
+		p.chainProxy().ServeHTTP(w, out)
 		return
 	}
 	if p.Cooler != nil {
@@ -472,6 +555,10 @@ func setUpstreamHeaders(h http.Header, vk string) {
 // scrubbed, SSE error events rewritten as they pass. The body itself is never buffered on success.
 func (p *Proxy) modifyResponse(resp *http.Response) (err error) {
 	info := infoFrom(resp.Request.Context())
+	var earlyCommitted bool
+	if info.early != nil {
+		earlyCommitted = info.early.handoff()
+	}
 	var probe *probeBody
 	if info.probe != (alias.Target{}) && resp.StatusCode != http.StatusSwitchingProtocols {
 		info.probeHasResponse = true
@@ -487,8 +574,13 @@ func (p *Proxy) modifyResponse(resp *http.Response) (err error) {
 	}
 	setRemoraHeaders(resp.Header, info)
 	switch {
+	case earlyCommitted && (resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices):
+		if rerr := rewriteEarlySSEErrorBody(resp, info.shape, p.Redact); rerr != nil {
+			return rerr
+		}
 	case isEventStream(resp.Header):
 		stream := newSSEScrubber(resp.Body, info.shape)
+		stream.redact = p.Redact
 		if probe != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			stream.probeError = &info.probeStreamError
 		}
@@ -496,7 +588,7 @@ func (p *Proxy) modifyResponse(resp *http.Response) (err error) {
 		resp.Header.Del("Content-Length")
 		resp.ContentLength = -1
 	case resp.StatusCode >= http.StatusBadRequest:
-		if rerr := rewriteErrorBody(resp, info.shape); rerr != nil {
+		if rerr := rewriteErrorBody(resp, info.shape, p.Redact); rerr != nil {
 			return rerr
 		}
 	case isJSON(resp.Header):
@@ -561,17 +653,42 @@ func (b *probeBody) Read(p []byte) (int, error) {
 // the engine's address, is logged and never sent.
 func (p *Proxy) errorHandler(w http.ResponseWriter, r *http.Request, err error) {
 	sh := shapeOpenAI
+	// net/http does not export its response-header timeout sentinel. Other timeouts aren't this cap.
+	isHeaderTimeout := errors.Is(err, context.DeadlineExceeded) &&
+		err.Error() == "net/http: timeout awaiting response headers"
+	var chainTimedOut bool
+	var earlyCommitted bool
 	if info := infoFrom(r.Context()); info != nil {
+		if info.early != nil {
+			earlyCommitted = info.early.handoff()
+		}
 		sh = info.shape
 		ctx := r.Context()
 		if ctx.Err() == nil {
-			// net/http does not export its response-header timeout sentinel. Other timeouts aren't this cap.
-			if e := info.headerTimeout; e.StatusCode != 0 && errors.Is(err, context.DeadlineExceeded) &&
-				err.Error() == "net/http: timeout awaiting response headers" {
+			chainTimedOut = info.chainCap && isHeaderTimeout
+			if e := info.headerTimeout; e.StatusCode != 0 && isHeaderTimeout {
 				if info.probe != (alias.Target{}) {
 					info.probeStatus = e.StatusCode
-				} else if err := p.Cooler.Observe(ctx, e); err != nil && ctx.Err() == nil {
-					p.log.WarnContext(ctx, "proxy: observe header timeout", "err", err)
+				} else if oerr := p.Cooler.Observe(ctx, e); oerr != nil && ctx.Err() == nil {
+					p.log.WarnContext(ctx, "proxy: observe header timeout", "err", oerr)
+				}
+			} else if chainTimedOut && len(info.chain) > 1 && p.Cooler != nil {
+				if p.LookupAttempt != nil && info.reqID != "" {
+					if target, ok := p.LookupAttempt(ctx, info.reqID); ok && slices.Contains(info.chain, target) {
+						e := cooling.Event{
+							At:           time.Now(),
+							Target:       target,
+							StatusCode:   http.StatusGatewayTimeout,
+							Subscription: cliproxyapi.IsSubscription(target.Provider),
+						}
+						if oerr := p.Cooler.Observe(ctx, e); oerr != nil && ctx.Err() == nil {
+							p.log.WarnContext(ctx, "proxy: observe chain header timeout", "err", oerr)
+						}
+					} else {
+						p.log.WarnContext(ctx, "proxy: chain header timeout target unknown; skipping cooling", "req_id", info.reqID)
+					}
+				} else {
+					p.log.WarnContext(ctx, "proxy: chain header timeout target unknown; skipping cooling", "req_id", info.reqID)
 				}
 			} else if info.probe != (alias.Target{}) {
 				var timeout net.Error
@@ -587,5 +704,16 @@ func (p *Proxy) errorHandler(w http.ResponseWriter, r *http.Request, err error) 
 	} else {
 		p.log.WarnContext(r.Context(), "proxy: upstream request failed", slog.Any("err", err))
 	}
-	errUpstream.write(w, sh)
+	apiErr := errUpstream
+	if chainTimedOut {
+		apiErr = errUpstreamTimeout
+	}
+	if earlyCommitted {
+		if r.Context().Err() == nil {
+			_, _ = w.Write(apiErr.sseEvent(sh)) //nolint:gosec // remora-encoded JSON SSE error event
+			_ = http.NewResponseController(w).Flush()
+		}
+		return
+	}
+	apiErr.write(w, sh)
 }

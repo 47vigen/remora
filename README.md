@@ -77,7 +77,7 @@ store and is managed in the UI, through the management API, or with `remora.yaml
 | Variable | Default | What it does |
 |---|---|---|
 | `REMORA_LISTEN` | `:8080`, in the image `127.0.0.1:8081` | The address of remora's listener: `/v1`, `/api`, `/mcp` and `/healthz`. In the image, nginx owns port 8080, serves the UI and proxies those paths here. |
-| `REMORA_TRUSTED_PROXIES` | `127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7` | IP addresses or CIDR ranges the image's nginx trusts for forwarded client IP and scheme, separated by commas or spaces; set to an empty string to trust none. |
+| `REMORA_TRUSTED_PROXIES` | `127.0.0.0/8,::1` | IP addresses or CIDR ranges the image's nginx trusts for forwarded client IP and scheme, separated by commas or spaces; set to an empty string to trust none. When an external reverse proxy reaches the container over a Docker bridge or LAN, add that proxy's CIDR here so client IPs and rate limiting stay accurate. |
 | `REMORA_DRAIN_TIMEOUT` | `5s` | Maximum time for in-flight requests to finish after shutdown starts. A positive duration such as `30s` or `5m`. New `/v1` requests receive `503` with `Retry-After` during the drain. |
 | `REMORA_DATA` | `/data` | The data directory. Mount a volume here. |
 | `REMORA_ADMIN_PASSWORD` | unset | The admin password, used only while no admin exists. After the first boot the stored password wins; change it in Settings. When unset at first boot, a password is generated and written to the log once. |
@@ -97,15 +97,18 @@ store and is managed in the UI, through the management API, or with `remora.yaml
 | `REMORA_COOLING_POLL` | `1s` | How often the shared cooling and stats feed reads the request log. |
 | `REMORA_STATS_BACKFILL_PACE` | `500ms` | Positive delay between historical request-log pages while catching up the stats database. |
 | `REMORA_COOLING_SUBSCRIPTION_DEFAULT` | `30s` | How long a subscription account member cools when the upstream gave no retry hint. A retry hint always wins. |
+| `REMORA_CHAIN_HEADER_TIMEOUT` | `300s` | Maximum time to wait for response headers on a multi-member fallback chain or a subscription member (`0` disables the cap). Transcriptions stay uncapped. |
+| `REMORA_STREAM_EARLY_HEADERS` | `60s` | For streaming requests (`stream: true`), send `200 text/event-stream` headers and `: keep-alive` comments after this wait so a reverse proxy keeps the connection open while upstream thinks (`0` disables). |
 | `REMORA_QUOTA_INTERVAL` | `15m` | How often each subscription account's quota is checked. At least `5m`; `0` turns background checks off, and the Refresh buttons still work. |
 | `REMORA_PRICES_URL` | `https://models.dev/api.json` | The model price catalogue URL. Set to an empty string to turn catalogue fetches off and keep any stored copy only. |
 | `REMORA_PRICES_INTERVAL` | `24h` | How often the model price catalogue is refreshed. At least `1h`. |
 | `REMORA_SURPLUS_INTERVAL` | `5m` | How often Surplus market prices and balances are refreshed. At least `5m`. |
 | `REMORA_TEST_SURPLUS_BASE_URL` | unset | Test-only override for the Surplus API base URL. |
-| `REMORA_LOG_CONTENT` | `false` | Keep request and response bodies in the request log. Off by default: the log keeps 7 days of metadata and errors only. |
+| `REMORA_LOG_CONTENT` | `false` | Keep request and response bodies in the request log. Off by default: the log keeps metadata and errors only. |
+| `REMORA_LOG_RETENTION_DAYS` | `7` | Days to keep raw request logs (at least `1`). Stats rollups keep at least `8` days (`max(8, retention + 1)`). |
 | `REMORA_PPROF_ADDR` | unset | A loopback `host:port`, such as `127.0.0.1:6060`, that serves Go profiling (`net/http/pprof`) on its own listener. Off when unset; any other host is refused. |
 
-Behind a reverse proxy, restrict `REMORA_TRUSTED_PROXIES` to proxy hops you control, append the actual peer address to `X-Forwarded-For` at each hop, and set `X-Forwarded-Proto` at the TLS terminator.
+Behind a reverse proxy, add the proxy hops you control (such as a Docker bridge or LAN CIDR when the proxy reaches the container over the network) to `REMORA_TRUSTED_PROXIES` so client IPs and rate limiting stay accurate, append the actual peer address to `X-Forwarded-For` at each hop, and set `X-Forwarded-Proto` at the TLS terminator. Behind Cloudflare or another proxy with a 100 s read timeout, streaming requests stay open past 100 s through `REMORA_STREAM_EARLY_HEADERS`, while non-streaming answers that take longer than 100 s need a direct or non-Cloudflare base URL.
 
 When changing `REMORA_DRAIN_TIMEOUT`, set Compose `stop_grace_period` (or `docker stop -t` in seconds) to at least
 the drain timeout plus 5 seconds. remora allows 3 extra seconds for its own shutdown; the remaining time lets nginx

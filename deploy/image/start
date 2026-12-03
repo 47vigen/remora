@@ -16,7 +16,7 @@ if [ "$port" = 8080 ]; then
 	exit 2
 fi
 mkdir -p /tmp/nginx || exit 2
-trusted="${REMORA_TRUSTED_PROXIES-127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}"
+trusted="${REMORA_TRUSTED_PROXIES-127.0.0.0/8,::1}"
 if [[ ! $trusted =~ ^[[:blank:],0-9a-fA-F:./]*$ ]]; then
 	echo "start: REMORA_TRUSTED_PROXIES must list IP addresses or CIDR ranges" >&2
 	exit 2

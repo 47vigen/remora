@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -15,8 +16,19 @@ import (
 // never starts with a provider name, so the order against alias rules does not matter.
 const oauthRulePriorityBase = 100
 
-// oauthKeyID is the id (and name) of the OAuth engine's one key in the front door.
-const oauthKeyID = "remora-oauth-key"
+// OAuthKeyID is the id (and name) of the OAuth engine's one key in the front door.
+const OAuthKeyID = "remora-oauth-key"
+
+// oauthKeyModels restricts the OAuth engine's key to subscription-prefixed models so the front door's catalog
+// resolver never treats remora-oauth as a wildcard candidate or inferred fallback for bare models.
+func oauthKeyModels() []string {
+	provs := cliproxyapi.Providers()
+	out := make([]string, 0, len(provs))
+	for _, p := range provs {
+		out = append(out, "regex:"+regexp.QuoteMeta(p.Name)+"/.+")
+	}
+	return out
+}
 
 // oauthAllowed are the request types the front door may send to the OAuth engine. /v1/messages needs none of its
 // own: the front door turns it into a Responses request. list_models is left out on purpose: with it, the front door
@@ -36,7 +48,7 @@ func OAuthProvider(clientKey, engineURL string) InternalProvider {
 			// A subscription model can think for many minutes before its first token; 600 s cut those requests off.
 			RequestTimeout: 30 * time.Minute,
 		},
-		Keys: []bifrost.Key{{ID: oauthKeyID, Name: oauthKeyID, Value: clientKey, Enabled: true}},
+		Keys: []bifrost.Key{{ID: OAuthKeyID, Name: OAuthKeyID, Value: clientKey, Models: oauthKeyModels(), Enabled: true}},
 	}
 }
 
@@ -79,14 +91,17 @@ func ToEngineTarget(t alias.Target) alias.Target {
 	return t
 }
 
-// FromEngineTarget is ToEngineTarget's inverse: remora-oauth "<name>/<model>" maps to {name, model}, remora-soniox
-// maps to soniox, and any other provider keeps its name.
+// FromEngineTarget is ToEngineTarget's inverse: remora-oauth "<name>/<model>" maps to {name, model} only when <name>
+// is a real subscription provider (otherwise {oauth, engineModel}), remora-soniox maps to soniox, and any other
+// provider keeps its name.
 func FromEngineTarget(engineProvider, engineModel string) alias.Target {
 	if engineProvider != bifrost.OAuthProvider {
 		return alias.Target{Provider: bifrost.PublicProvider(engineProvider), Model: engineModel}
 	}
 	if name, model, ok := strings.Cut(engineModel, "/"); ok && name != "" && model != "" {
-		return alias.Target{Provider: name, Model: model}
+		if _, sub := cliproxyapi.ProviderByName(name); sub {
+			return alias.Target{Provider: name, Model: model}
+		}
 	}
 	return alias.Target{Provider: "oauth", Model: engineModel}
 }

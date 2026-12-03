@@ -124,9 +124,11 @@ func (r *Reconciler) log() *slog.Logger {
 // Sync reconciles from a store snapshot. An alias that does not compile is logged and its rule removed; any other
 // invalid configuration fails the pass with ErrInvalid before the engine is called.
 func (r *Reconciler) Sync(ctx context.Context) error {
+	waitStart := time.Now()
 	r.syncMu.Lock()
+	wait := time.Since(waitStart)
 	defer r.syncMu.Unlock()
-	return r.sync(ctx)
+	return r.sync(ctx, wait)
 }
 
 // Synced reports whether the front door holds the store's state: false until a Sync completes, and again after a
@@ -136,8 +138,13 @@ func (r *Reconciler) Synced() bool {
 	return r.synced.Load() && (len(r.Also) == 0 || r.alsoSynced.Load())
 }
 
+type passTiming struct {
+	push   time.Duration
+	commit time.Duration
+}
+
 // sync runs with syncMu held. A failed full push leaves its trigger pending for the next sync.
-func (r *Reconciler) sync(ctx context.Context) error {
+func (r *Reconciler) sync(ctx context.Context, wait time.Duration) error {
 	every := r.ForceEvery
 	if every <= 0 {
 		every = time.Hour
@@ -148,7 +155,14 @@ func (r *Reconciler) sync(ctx context.Context) error {
 		restarts = r.RestartCount()
 	}
 	forceAll := r.lastForce.IsZero() || restarts != r.lastRestarts || now.Sub(r.lastForce) >= every
-	if err := r.runPasses(ctx, r.Store.Write, nil, false, forceAll); err != nil {
+	timing, err := r.runPasses(ctx, r.Store.Write, nil, false, forceAll)
+	r.log().DebugContext(ctx, "reconcile pass",
+		"wait_ms", wait.Milliseconds(),
+		"push_ms", timing.push.Milliseconds(),
+		"commit_ms", timing.commit.Milliseconds(),
+		"forced", forceAll,
+	)
+	if err != nil {
 		return fmt.Errorf("reconcile: sync: %w", err)
 	}
 	if forceAll {
@@ -161,7 +175,7 @@ func (r *Reconciler) sync(ctx context.Context) error {
 var errStalePass = errors.New("reconcile: store changed during the pass")
 
 // runPasses retries a stale snapshot twice. Unacknowledged mutations must be forced even when the old MAC matches.
-func (r *Reconciler) runPasses(ctx context.Context, commit func(context.Context, func(*store.Tx) error) error, p *pass, strict, forceAll bool) (err error) {
+func (r *Reconciler) runPasses(ctx context.Context, commit func(context.Context, func(*store.Tx) error) error, p *pass, strict, forceAll bool) (timing passTiming, err error) {
 	defer func() {
 		if err != nil && len(r.pending) != 0 {
 			r.synced.Store(false)
@@ -171,12 +185,14 @@ func (r *Reconciler) runPasses(ctx context.Context, commit func(context.Context,
 		if p == nil {
 			p = &pass{r: r}
 			if err := r.Store.Read(ctx, func(tx *store.Tx) error { return p.read(ctx, tx, strict) }); err != nil {
-				return err
+				return timing, err
 			}
 		}
 		p.force, p.forceAll = r.pending, forceAll
 		p.touched = map[string]bool{}
+		pushStart := time.Now()
 		err := p.push(ctx)
+		timing.push += time.Since(pushStart)
 		if len(p.touched) != 0 {
 			if r.pending == nil {
 				r.pending = p.touched
@@ -185,9 +201,11 @@ func (r *Reconciler) runPasses(ctx context.Context, commit func(context.Context,
 			}
 		}
 		if err != nil {
-			return err
+			return timing, err
 		}
+		commitStart := time.Now()
 		err = commit(ctx, func(tx *store.Tx) error { return p.commit(ctx, tx) })
+		timing.commit += time.Since(commitStart)
 		if errors.Is(err, errStalePass) {
 			p = nil
 			continue
@@ -207,9 +225,9 @@ func (r *Reconciler) runPasses(ctx context.Context, commit func(context.Context,
 				r.RuleAliases(p.ruleAliases)
 			}
 		}
-		return err
+		return timing, err
 	}
-	return errStalePass
+	return timing, errStalePass
 }
 
 // Change commits fn and validates its desired state before calling the engine. On failure it compensates the store
@@ -229,7 +247,7 @@ func (r *Reconciler) Change(ctx context.Context, fn func(ctx context.Context, tx
 		return p.read(ctx, tx, true)
 	})
 	if err == nil {
-		err = r.runPasses(ctx, change.Commit, p, true, false)
+		_, err = r.runPasses(ctx, change.Commit, p, true, false)
 		if err == nil {
 			return nil
 		}
@@ -240,7 +258,7 @@ func (r *Reconciler) Change(ctx context.Context, fn func(ctx context.Context, tx
 			return fmt.Errorf("reconcile: change: %w", errors.Join(err, fmt.Errorf("compensate store change: %w", undoErr)))
 		}
 		if len(r.pending) != 0 {
-			if recoveryErr := r.sync(recovery); recoveryErr != nil {
+			if recoveryErr := r.sync(recovery, 0); recoveryErr != nil {
 				r.log().Error("reconcile: recovery after a failed change", "err", recoveryErr)
 			}
 		}
@@ -280,7 +298,9 @@ func (r *Reconciler) Batch(ctx context.Context, fn func(ctx context.Context) err
 
 // SyncAll runs every Also function and then one Sync pass. Every step runs; the errors are joined.
 func (r *Reconciler) SyncAll(ctx context.Context) error {
+	waitStart := time.Now()
 	r.syncMu.Lock()
+	wait := time.Since(waitStart)
 	defer r.syncMu.Unlock()
 
 	var errs []error
@@ -292,7 +312,7 @@ func (r *Reconciler) SyncAll(ctx context.Context) error {
 	if len(errs) == 0 {
 		r.alsoSynced.Store(true)
 	}
-	if err := r.sync(ctx); err != nil {
+	if err := r.sync(ctx, wait); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
