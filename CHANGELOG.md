@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/47vigen/remora/compare/v0.9.0...v0.10.0) (2026-12-03)
+
+
+### Features
+
+* **surplus:** native Surplus provider, market worker, real charges, and cooling ([#115](https://github.com/47vigen/remora/issues/115)) ([9e57973](https://github.com/47vigen/remora/commit/9e5797337b4585725dd36a8fd0eb694266cac3c2))
+
 ## [0.9.0](https://github.com/47vigen/remora/compare/v0.8.0...v0.9.0) (2026-12-03)
 
 
