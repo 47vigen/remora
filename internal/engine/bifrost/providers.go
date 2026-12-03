@@ -33,9 +33,10 @@ type Provider struct {
 }
 
 // Key is one upstream key of a provider. Value is write-only: lists leave it empty, and the engine refuses an update
-// without it.
+// without it. Empty Models is sent as ["*"].
 type Key struct {
 	ID, Name, Value string
+	Models          []string
 	Enabled         bool
 	Weight          float64 // 0 is sent as 1
 }
@@ -209,10 +210,11 @@ type keyBody struct {
 }
 
 type keyAnswer struct {
-	ID      string  `json:"id"`
-	Name    string  `json:"name"`
-	Weight  float64 `json:"weight"`
-	Enabled *bool   `json:"enabled"`
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Models  []string `json:"models"`
+	Weight  float64  `json:"weight"`
+	Enabled *bool    `json:"enabled"`
 }
 
 // errEngineReference rejects key values the engine would read as a reference instead of a literal: a value
@@ -230,7 +232,11 @@ func keyWire(provider string, k Key) (keyBody, error) {
 	if w == 0 {
 		w = 1
 	}
-	return keyBody{ID: k.ID, Name: k.Name, Value: k.Value, Models: []string{"*"}, Weight: w, Enabled: k.Enabled}, nil
+	models := k.Models
+	if len(models) == 0 {
+		models = []string{"*"}
+	}
+	return keyBody{ID: k.ID, Name: k.Name, Value: k.Value, Models: models, Weight: w, Enabled: k.Enabled}, nil
 }
 
 // ListKeys returns a provider's keys without their values.
@@ -246,7 +252,7 @@ func (c *Client) ListKeys(ctx context.Context, provider string) ([]Key, error) {
 	}
 	keys := make([]Key, 0, len(out.Keys))
 	for _, a := range out.Keys {
-		keys = append(keys, Key{ID: a.ID, Name: a.Name, Enabled: a.Enabled == nil || *a.Enabled, Weight: a.Weight})
+		keys = append(keys, Key{ID: a.ID, Name: a.Name, Models: a.Models, Enabled: a.Enabled == nil || *a.Enabled, Weight: a.Weight})
 	}
 	return keys, nil
 }

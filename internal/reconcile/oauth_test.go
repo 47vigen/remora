@@ -28,8 +28,14 @@ func TestOAuthProviderSpec(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("allowed = %q, want %q", got, want)
 	}
-	if len(ip.Keys) != 1 || ip.Keys[0].Value != oauthTestKey || !ip.Keys[0].Enabled || ip.Keys[0].ID == "" {
+	if len(ip.Keys) != 1 || ip.Keys[0].Value != oauthTestKey || !ip.Keys[0].Enabled || ip.Keys[0].ID != OAuthKeyID {
 		t.Errorf("keys = %+v", ip.Keys)
+	}
+	if len(ip.Keys[0].Models) != len(cliproxyapi.Providers()) || slices.Contains(ip.Keys[0].Models, "*") {
+		t.Errorf("oauth key models = %q, want one regex per subscription provider without wildcard", ip.Keys[0].Models)
+	}
+	if !slices.Contains(ip.Keys[0].Models, "regex:codex/.+") {
+		t.Errorf("oauth key models = %q, want regex:codex/.+", ip.Keys[0].Models)
 	}
 }
 
@@ -88,8 +94,12 @@ func TestFromEngineTargetInvertsToEngineTarget(t *testing.T) {
 			t.Errorf("FromEngineTarget(%q, %q) = %+v, want %+v", eng.Provider, eng.Model, got, want)
 		}
 	}
-	if got, want := FromEngineTarget("remora-oauth", "m"), (alias.Target{Provider: "oauth", Model: "m"}); got != want {
-		t.Errorf("FromEngineTarget(remora-oauth, m) = %+v, want %+v", got, want)
+	nonSub := []string{"m", "~acme/decider-latest", "unknown/model", "/leading-slash", "codex/"}
+	for _, model := range nonSub {
+		want := alias.Target{Provider: "oauth", Model: model}
+		if got := FromEngineTarget("remora-oauth", model); got != want {
+			t.Errorf("FromEngineTarget(remora-oauth, %q) = %+v, want %+v", model, got, want)
+		}
 	}
 }
 
@@ -117,7 +127,7 @@ func TestReconcileRegistersOAuth(t *testing.T) {
 	if up, ok := h.eng.Provider("up-a"); !ok || up.RequestTimeout != 0 {
 		t.Errorf("up-a = %+v, %v, want the default RequestTimeout", up, ok)
 	}
-	if k, ok := h.eng.Key("remora-oauth", oauthKeyID); !ok || k.Value != oauthTestKey {
+	if k, ok := h.eng.Key("remora-oauth", OAuthKeyID); !ok || k.Value != oauthTestKey {
 		t.Errorf("key = %+v, %v", k, ok)
 	}
 	for _, want := range OAuthRules() {

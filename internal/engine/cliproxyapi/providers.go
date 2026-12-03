@@ -1,6 +1,10 @@
 package cliproxyapi
 
-import "github.com/47vigen/remora/internal/engine/bifrost"
+import (
+	"strings"
+
+	"github.com/47vigen/remora/internal/engine/bifrost"
+)
 
 // Provider is one subscription provider remora offers. Name is what users see and the model prefix they send
 // ("codex/gpt-x"); Engine is the OAuth engine's provider id; Mode is "paste" (the user pastes the address the
@@ -55,11 +59,13 @@ func ProviderByEngine(engine string) (Provider, bool) {
 }
 
 // UserRef is the reference a user sees for a model the front door served. For the internal OAuth provider the model
-// is already "<name>/<model>" (every OAuth credential carries its provider name as prefix); otherwise it is
-// "<provider>/<model>".
+// is already "<name>/<model>" when <name> is a known subscription provider; otherwise it is prefixed with "oauth/".
 func UserRef(provider, model string) string {
 	if provider == bifrost.OAuthProvider {
-		return model
+		if name, rest, ok := strings.Cut(model, "/"); ok && rest != "" && IsSubscription(name) {
+			return model
+		}
+		return "oauth/" + model
 	}
 	return bifrost.PublicProvider(provider) + "/" + model
 }

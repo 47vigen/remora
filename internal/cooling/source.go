@@ -37,6 +37,9 @@ func EventFrom(l bifrost.Log) (Event, bool) {
 	if !ok || provider == "" || model == "" {
 		return Event{}, false
 	}
+	if l.Provider == bifrost.OAuthProvider && !cliproxyapi.IsSubscription(provider) {
+		return Event{}, false
+	}
 	return Event{
 		ID: l.ID, At: l.Timestamp, Target: alias.Target{Provider: provider, Model: model},
 		StatusCode: code, ErrorCode: errCode, RetryAfter: retryAfter, Subscription: l.Provider == bifrost.OAuthProvider,

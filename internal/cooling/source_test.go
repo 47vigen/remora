@@ -63,6 +63,7 @@ func TestEventFrom(t *testing.T) {
 		{name: "no details", in: bifrost.Log{ID: "r6", Provider: "openrouter", Model: "a", Status: "error"}},
 		{name: "no provider", in: bifrost.Log{ID: "r7", Model: "a", Status: "error", ErrorDetails: failure(402, 0)}},
 		{name: "OAuth model without prefix", in: bifrost.Log{ID: "r8", Provider: "remora-oauth", Model: "gpt-x", Status: "error", ErrorDetails: failure(402, 0)}},
+		{name: "OAuth model with non-subscription slash prefix", in: bifrost.Log{ID: "r9", Provider: "remora-oauth", Model: "~acme/decider-latest", Status: "error", ErrorDetails: failure(500, 0)}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

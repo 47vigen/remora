@@ -10,6 +10,10 @@ import (
 // SonioxProviderName is the only name a provider of kind "soniox" may take: clients ask for "soniox/<model>".
 const SonioxProviderName = bifrost.SonioxPublicName
 
+// sonioxKeyModels restricts Soniox keys to Soniox STT models so the front door's catalog resolver never treats
+// remora-soniox (which disables list_models) as a wildcard candidate or inferred fallback for bare models.
+var sonioxKeyModels = []string{"regex:stt-.+"}
+
 // defaultSonioxDeadline is the adapter's deadline when the Reconciler is given none.
 const defaultSonioxDeadline = 30 * time.Minute
 
