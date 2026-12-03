@@ -20,6 +20,7 @@ import type { BillingItem, BillingMode, PriceOverride } from "../../../../client
 import {
   getBillingOptions,
   getPriceOverridesOptions,
+  listProvidersOptions,
   setBillingMutation,
   setPriceOverridesMutation,
 } from "../../../../client/@tanstack/react-query.gen";
@@ -48,6 +49,10 @@ export function BillingSettings() {
   const queryClient = useQueryClient();
   const billing = useQuery(getBillingOptions());
   const overrides = useQuery(getPriceOverridesOptions());
+  const providers = useQuery(listProvidersOptions());
+  const surplusProviders = new Set(
+    (providers.data?.items ?? []).filter((p) => p.kind === "surplus").map((p) => p.name),
+  );
 
   const [edits, setEdits] = useState<Record<string, BillingEdit>>({});
   const [overrideDraft, setOverrideDraft] = useState<PriceOverride[] | null>(null);
@@ -155,66 +160,72 @@ export function BillingSettings() {
                       <Table.Column>Mode</Table.Column>
                       <Table.Column>Monthly fee (USD)</Table.Column>
                     </Table.Header>
-                    <Table.Body items={items} dependencies={[edits]}>
-                      {(item) => (
-                        <Table.Row id={item.provider}>
-                          <Table.Cell>
-                            <span className="flex items-center gap-2">
-                              <span className="font-mono text-[13px]">{item.provider}</span>
-                              {item.default && !edits[item.provider] ? (
-                                <Chip size="sm" variant="soft">
-                                  <Chip.Label className="text-[11px]">default</Chip.Label>
-                                </Chip>
-                              ) : null}
-                            </span>
-                          </Table.Cell>
-                          <Table.Cell>
-                            <Select
-                              aria-label={`Billing mode for ${item.provider}`}
-                              className="w-40"
-                              value={item.mode}
-                              onChange={(v) => {
-                                const next = BILLING_MODES.find((m) => m === v);
-                                if (next) setMode(item, next);
-                              }}
-                            >
-                              <Select.Trigger>
-                                <Select.Value />
-                                <Select.Indicator />
-                              </Select.Trigger>
-                              <Select.Popover>
-                                <ListBox aria-label={`Billing mode for ${item.provider}`}>
-                                  {BILLING_MODES.map((m) => (
-                                    <ListBox.Item key={m} id={m} textValue={m}>
-                                      {m}
-                                      <ListBox.ItemIndicator />
-                                    </ListBox.Item>
-                                  ))}
-                                </ListBox>
-                              </Select.Popover>
-                            </Select>
-                          </Table.Cell>
-                          <Table.Cell>
-                            <NumberField
-                              aria-label={`Monthly fee for ${item.provider}`}
-                              className="w-36"
-                              value={item.mode === "subscription" ? (item.monthly_fee_usd ?? Number.NaN) : Number.NaN}
-                              isDisabled={item.mode !== "subscription"}
-                              minValue={0}
-                              step={0.01}
-                              formatOptions={{ minimumFractionDigits: 0, maximumFractionDigits: 2 }}
-                              onChange={(v) => setFee(item, Number.isNaN(v) ? null : v)}
-                            >
-                              <NumberField.Group>
-                                <NumberField.Input
-                                  className="font-mono"
-                                  placeholder={item.mode === "subscription" ? "0.00" : "—"}
-                                />
-                              </NumberField.Group>
-                            </NumberField>
-                          </Table.Cell>
-                        </Table.Row>
-                      )}
+                    <Table.Body items={items} dependencies={[edits, providers.data]}>
+                      {(item) => {
+                        const rowModes: readonly BillingMode[] =
+                          surplusProviders.has(item.provider) || item.mode === "surplus"
+                            ? ["surplus", ...BILLING_MODES]
+                            : BILLING_MODES;
+                        return (
+                          <Table.Row id={item.provider}>
+                            <Table.Cell>
+                              <span className="flex items-center gap-2">
+                                <span className="font-mono text-[13px]">{item.provider}</span>
+                                {item.default && !edits[item.provider] ? (
+                                  <Chip size="sm" variant="soft">
+                                    <Chip.Label className="text-[11px]">default</Chip.Label>
+                                  </Chip>
+                                ) : null}
+                              </span>
+                            </Table.Cell>
+                            <Table.Cell>
+                              <Select
+                                aria-label={`Billing mode for ${item.provider}`}
+                                className="w-40"
+                                value={item.mode}
+                                onChange={(v) => {
+                                  const next = rowModes.find((m) => m === v);
+                                  if (next) setMode(item, next);
+                                }}
+                              >
+                                <Select.Trigger>
+                                  <Select.Value />
+                                  <Select.Indicator />
+                                </Select.Trigger>
+                                <Select.Popover>
+                                  <ListBox aria-label={`Billing mode for ${item.provider}`}>
+                                    {rowModes.map((m) => (
+                                      <ListBox.Item key={m} id={m} textValue={m}>
+                                        {m}
+                                        <ListBox.ItemIndicator />
+                                      </ListBox.Item>
+                                    ))}
+                                  </ListBox>
+                                </Select.Popover>
+                              </Select>
+                            </Table.Cell>
+                            <Table.Cell>
+                              <NumberField
+                                aria-label={`Monthly fee for ${item.provider}`}
+                                className="w-36"
+                                value={item.mode === "subscription" ? (item.monthly_fee_usd ?? Number.NaN) : Number.NaN}
+                                isDisabled={item.mode !== "subscription"}
+                                minValue={0}
+                                step={0.01}
+                                formatOptions={{ minimumFractionDigits: 0, maximumFractionDigits: 2 }}
+                                onChange={(v) => setFee(item, Number.isNaN(v) ? null : v)}
+                              >
+                                <NumberField.Group>
+                                  <NumberField.Input
+                                    className="font-mono"
+                                    placeholder={item.mode === "subscription" ? "0.00" : "—"}
+                                  />
+                                </NumberField.Group>
+                              </NumberField>
+                            </Table.Cell>
+                          </Table.Row>
+                        );
+                      }}
                     </Table.Body>
                   </Table.Content>
                 </Table.ScrollContainer>

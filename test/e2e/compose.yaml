@@ -30,6 +30,8 @@ services:
       REMORA_QUOTA_INTERVAL: "0"
       # Price catalogue goes to the fakes so e2e never dials the public catalogue.
       REMORA_PRICES_URL: http://fakes:9090/u/prices/api.json
+      # Surplus provider talks to the fake Surplus API; interval stays at the 5m default.
+      REMORA_TEST_SURPLUS_BASE_URL: http://fakes:9090/s/a
     # Whatever the engine does on its own with a fixture token (a model probe, a token refresh) is refused locally
     # and never reaches a provider.
     extra_hosts:

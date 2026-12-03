@@ -566,3 +566,72 @@ func TestProviderModels(t *testing.T) {
 		t.Errorf("ProviderModels = %v, %v", got, err)
 	}
 }
+
+func TestProviderWireRequestPathOverrides(t *testing.T) {
+	overrides := map[string]string{
+		"embedding":   "https://api.surplusintelligence.ai/v1/embeddings",
+		"list_models": "https://api.surplusintelligence.ai/v1/models",
+	}
+	f, c := newFakeEngine(t, map[string]answer{
+		"GET /api/providers": {200, `{"providers":[{"name":"sp","network_config":{"base_url":"https://api.surplusintelligence.ai/min30","default_request_timeout_in_seconds":600},"custom_provider_config":{"base_provider_type":"openai","request_path_overrides":{"embedding":"https://api.surplusintelligence.ai/v1/embeddings","list_models":"https://api.surplusintelligence.ai/v1/models"}}}],"total":1}`},
+	})
+	ctx := context.Background()
+
+	if err := c.CreateProvider(ctx, Provider{
+		Name:                 "sp",
+		BaseType:             "openai",
+		BaseURL:              "https://api.surplusintelligence.ai/min30",
+		RequestPathOverrides: overrides,
+	}); err != nil {
+		t.Fatalf("CreateProvider: %v", err)
+	}
+	got := f.last(t)
+	subset(t, "", got.body, map[string]any{
+		"custom_provider_config": map[string]any{
+			"base_provider_type": "openai",
+			"request_path_overrides": map[string]any{
+				"embedding":   overrides["embedding"],
+				"list_models": overrides["list_models"],
+			},
+		},
+	})
+
+	providers, err := c.ListProviders(ctx)
+	if err != nil {
+		t.Fatalf("ListProviders: %v", err)
+	}
+	if len(providers) != 1 || !reflect.DeepEqual(providers[0].RequestPathOverrides, overrides) {
+		t.Errorf("decoded RequestPathOverrides = %+v, want %+v", providers, overrides)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		overrides map[string]string
+	}{
+		{"nil omitted", nil},
+		{"empty omitted", map[string]string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(providerWire(Provider{
+				Name:                 "sp",
+				BaseType:             "openai",
+				BaseURL:              "https://api.surplusintelligence.ai",
+				RequestPathOverrides: tc.overrides,
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var body map[string]any
+			if err := json.Unmarshal(raw, &body); err != nil {
+				t.Fatal(err)
+			}
+			cfg, ok := body["custom_provider_config"].(map[string]any)
+			if !ok {
+				t.Fatalf("custom_provider_config missing: %s", raw)
+			}
+			if v, exists := cfg["request_path_overrides"]; exists {
+				t.Errorf("request_path_overrides sent (%v), want omitted", v)
+			}
+		})
+	}
+}

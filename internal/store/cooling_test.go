@@ -146,3 +146,24 @@ func TestCoolingSurvivesRestart(t *testing.T) {
 		t.Fatalf("cooling rows after expiry = %d, %v; want 0", count, err)
 	}
 }
+
+func TestSaveLoadCoolingProviderWide(t *testing.T) {
+	ctx := t.Context()
+	st := openTemp(t)
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	wide := cooling.Cooling{
+		Target: alias.Target{Provider: "sp", Model: alias.AnyModel},
+		Until:  now.Add(5 * time.Minute),
+		Reason: "402",
+	}
+	if err := st.SaveCooling(ctx, []cooling.Cooling{wide}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.LoadCooling(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, []cooling.Cooling{wide}) {
+		t.Fatalf("LoadCooling = %+v, want [%+v]", got, wide)
+	}
+}

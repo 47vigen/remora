@@ -21,6 +21,14 @@ func (f fakeSource) Actual(row bifrost.Log) (float64, bool) {
 	return f.fn(row)
 }
 
+type fakeEquivSource struct {
+	fn func(provider, model string) (prices.Price, bool)
+}
+
+func (f fakeEquivSource) Equivalent(provider, model string) (prices.Price, bool) {
+	return f.fn(provider, model)
+}
+
 func assertNear(t *testing.T, label string, got *float64, want float64) {
 	t.Helper()
 	if got == nil {
@@ -498,6 +506,148 @@ func TestBackfillEstimated(t *testing.T) {
 	gotFresh := p.Price(fresh)
 	if gotFresh.ActualState != string(cost.StateExact) || gotFresh.EquivalentState != string(cost.StateExact) {
 		t.Fatalf("fresh priced: got (%q, %q), want (exact, exact)", gotFresh.ActualState, gotFresh.EquivalentState)
+	}
+}
+
+func TestSourceExplicitZero(t *testing.T) {
+	p := cost.New(cost.Deps{
+		Providers: func(context.Context) ([]store.Provider, error) {
+			return []store.Provider{{Name: "sp", Kind: store.KindSurplus}}, nil
+		},
+		Catalog: makeCatalog(store.CatalogEntry{
+			Source: "openai", Model: "gpt-x1", Input: 2, Output: 8,
+		}),
+	})
+	if err := p.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	p.SetSource(cost.ModeSurplus, fakeSource{
+		fn: func(row bifrost.Log) (float64, bool) {
+			if row.ID == "zero" {
+				return 0, true
+			}
+			return 0, false
+		},
+	})
+
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	usage := &bifrost.TokenUsage{PromptTokens: 1000, CompletionTokens: 100, TotalTokens: 1100}
+
+	gotZero := p.Price(bifrost.Log{
+		ID: "zero", Timestamp: now, Provider: "sp", Model: "gpt-x1", Status: "success",
+		Cost: new(0.5), TokenUsage: usage,
+	})
+	assertNear(t, "zero ActualUSD", gotZero.ActualUSD, 0)
+	if gotZero.ActualState != string(cost.StateExact) {
+		t.Fatalf("zero ActualState: got %q, want exact", gotZero.ActualState)
+	}
+	assertNear(t, "zero EquivalentUSD", gotZero.EquivalentUSD, 0.0028)
+
+	gotMissing := p.Price(bifrost.Log{
+		ID: "missing", Timestamp: now, Provider: "sp", Model: "gpt-x1", Status: "success",
+		Cost: new(0.5), TokenUsage: usage,
+	})
+	if gotMissing.ActualUSD != nil || gotMissing.ActualState != string(cost.StateUnpriced) {
+		t.Fatalf("missing actual: got (%v, %q), want (nil, unpriced)", gotMissing.ActualUSD, gotMissing.ActualState)
+	}
+	assertNear(t, "missing EquivalentUSD", gotMissing.EquivalentUSD, 0.0028)
+}
+
+func TestEquivalentSourceHook(t *testing.T) {
+	p := cost.New(cost.Deps{
+		Providers: func(context.Context) ([]store.Provider, error) {
+			return []store.Provider{
+				{Name: "sp", Kind: store.KindSurplus},
+				{Name: "up-a", Kind: store.KindOpenAICompatible},
+			}, nil
+		},
+		Overrides: func(context.Context) ([]store.PriceOverride, error) {
+			return []store.PriceOverride{
+				{Provider: "sp", Model: "overridden", PriceAs: "openai/gpt-x1"},
+			}, nil
+		},
+		Catalog: makeCatalog(
+			store.CatalogEntry{Source: "openai", Model: "gpt-x1", Input: 2, Output: 8},
+			store.CatalogEntry{Source: "anthropic", Model: "claude-x", Input: 3, Output: 15},
+		),
+	})
+	if err := p.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	p.SetEquivalentSource(cost.ModeSurplus, fakeEquivSource{
+		fn: func(_, model string) (prices.Price, bool) {
+			switch model {
+			case "claude-x":
+				return prices.Price{Input: 4, Output: 20, CacheRead: 0.4, CacheWrite: 5}, true
+			case "overridden":
+				return prices.Price{Input: 99, Output: 99}, true
+			case "surplus-only":
+				return prices.Price{Input: 1, Output: 5, CacheRead: 1, CacheWrite: 1}, true
+			default:
+				return prices.Price{}, false
+			}
+		},
+	})
+
+	// Explicit price_as override takes precedence over EquivalentSource.
+	ov, ok := p.Equivalent("sp", "overridden")
+	if !ok || ov.Input != 2 || ov.Output != 8 {
+		t.Fatalf("override: got (%+v, %v), want {2 8}", ov, ok)
+	}
+
+	// Registered EquivalentSource takes precedence over catalogue for its mode.
+	eq, ok := p.Equivalent("sp", "claude-x")
+	if !ok || eq.Input != 4 || eq.Output != 20 || eq.CacheRead != 0.4 || eq.CacheWrite != 5 {
+		t.Fatalf("surplus equiv: got (%+v, %v), want {4 20 0.4 5}", eq, ok)
+	}
+
+	// Non-surplus provider does not use ModeSurplus EquivalentSource.
+	other, ok := p.Equivalent("up-a", "claude-x")
+	if !ok || other.Input != 3 || other.Output != 15 {
+		t.Fatalf("other provider: got (%+v, %v), want {3 15}", other, ok)
+	}
+
+	// ok=false from EquivalentSource falls back to catalogue.
+	fb, ok := p.Equivalent("sp", "gpt-x1")
+	if !ok || fb.Input != 2 || fb.Output != 8 {
+		t.Fatalf("fallback to catalogue: got (%+v, %v), want {2 8}", fb, ok)
+	}
+
+	// Model only in EquivalentSource is priced even when absent from catalogue.
+	only, ok := p.Equivalent("sp", "surplus-only")
+	if !ok || only.Input != 1 || only.Output != 5 {
+		t.Fatalf("surplus-only: got (%+v, %v), want {1 5}", only, ok)
+	}
+
+	// Clearing with nil restores catalogue lookup.
+	p.SetEquivalentSource(cost.ModeSurplus, nil)
+	cleared, ok := p.Equivalent("sp", "claude-x")
+	if !ok || cleared.Input != 3 || cleared.Output != 15 {
+		t.Fatalf("after clear: got (%+v, %v), want {3 15}", cleared, ok)
+	}
+
+	// Works when Catalog is nil.
+	pNoCat := cost.New(cost.Deps{
+		Providers: func(context.Context) ([]store.Provider, error) {
+			return []store.Provider{{Name: "sp", Kind: store.KindSurplus}}, nil
+		},
+	})
+	if err := pNoCat.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh no-cat: %v", err)
+	}
+	pNoCat.SetEquivalentSource(cost.ModeSurplus, fakeEquivSource{
+		fn: func(_, model string) (prices.Price, bool) {
+			if model == "m1" {
+				return prices.Price{Input: 1, Output: 2}, true
+			}
+			return prices.Price{}, false
+		},
+	})
+	nc, ok := pNoCat.Equivalent("sp", "m1")
+	if !ok || nc.Input != 1 || nc.Output != 2 {
+		t.Fatalf("nil catalog equiv: got (%+v, %v), want {1 2}", nc, ok)
 	}
 }
 

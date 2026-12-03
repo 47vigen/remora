@@ -149,7 +149,15 @@ func (s *Service) providerSteps(ctx context.Context, want File, sec Secrets, pru
 	}
 	var steps []step
 	for _, wp := range slices.SortedFunc(slices.Values(want.Providers), byName(func(p FileProvider) string { return p.Name })) {
-		p := Provider{Name: wp.Name, Kind: wp.Kind, Type: wp.Type, BaseURL: wp.BaseURL, AllowPrivateNetwork: wp.AllowPrivateNetwork}
+		var minDiscount *int
+		if wp.MinDiscount != nil && *wp.MinDiscount > 0 {
+			v := *wp.MinDiscount
+			minDiscount = &v
+		}
+		p := Provider{
+			Name: wp.Name, Kind: wp.Kind, Type: wp.Type, BaseURL: wp.BaseURL,
+			AllowPrivateNetwork: wp.AllowPrivateNetwork, MinDiscount: minDiscount, ZDR: wp.ZDR,
+		}
 		cur, exists := stored[wp.Name]
 		if !exists {
 			for _, k := range wp.Keys {
@@ -178,6 +186,12 @@ func (s *Service) providerSteps(ctx context.Context, want File, sec Secrets, pru
 		}
 		if cur.AllowPrivateNetwork != p.AllowPrivateNetwork {
 			fields = append(fields, "allow_private_network")
+		}
+		if intValue(cur.MinDiscount) != intValue(p.MinDiscount) {
+			fields = append(fields, "min_discount")
+		}
+		if cur.ZDR != p.ZDR {
+			fields = append(fields, "zdr")
 		}
 		keysChanged, err := providerKeys(&p, cur, wp, sec, prune)
 		if err != nil {
@@ -447,11 +461,21 @@ func (s *Service) accountStrategySteps(ctx context.Context, want File, prune boo
 	return steps, nil
 }
 
-func defaultBillingMode(provider string) string {
+func defaultBillingMode(provider string, kinds map[string]string) string {
 	if cliproxyapi.IsSubscription(provider) {
 		return "subscription"
 	}
+	if kinds[provider] == string(store.KindSurplus) {
+		return "surplus"
+	}
 	return "metered"
+}
+
+func intValue(p *int) int {
+	if p == nil {
+		return 0
+	}
+	return *p
 }
 
 func cloneFloat(v *float64) *float64 {
@@ -477,20 +501,23 @@ func (s *Service) billingSteps(ctx context.Context, want File, prune bool) ([]st
 		return nil, nil
 	}
 	known := map[string]bool{}
+	kinds := map[string]string{}
 	for _, p := range cliproxyapi.Providers() {
 		known[p.Name] = true
 	}
-	for _, wp := range want.Providers {
-		known[wp.Name] = true
+	storedProviders, err := s.p.List(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if !prune {
-		storedProviders, err := s.p.List(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, sp := range storedProviders {
+	for _, sp := range storedProviders {
+		kinds[sp.Name] = sp.Kind
+		if !prune {
 			known[sp.Name] = true
 		}
+	}
+	for _, wp := range want.Providers {
+		known[wp.Name] = true
+		kinds[wp.Name] = wp.Kind
 	}
 	for _, fb := range want.Billing {
 		if !known[fb.Provider] {
@@ -504,7 +531,7 @@ func (s *Service) billingSteps(ctx context.Context, want File, prune bool) ([]st
 	}
 	have := make(map[string]store.Billing, len(known))
 	for p := range known {
-		have[p] = store.Billing{Provider: p, Mode: defaultBillingMode(p)}
+		have[p] = store.Billing{Provider: p, Mode: defaultBillingMode(p, kinds)}
 	}
 	for _, sb := range storedBillings {
 		if known[sb.Provider] {
@@ -525,12 +552,13 @@ func (s *Service) billingSteps(ctx context.Context, want File, prune bool) ([]st
 	var steps []step
 	for _, provider := range slices.Sorted(maps.Keys(known)) {
 		cur := have[provider]
+		defMode := defaultBillingMode(provider, kinds)
 		target, listed := desired[provider]
 		if !listed {
 			if !prune {
 				continue
 			}
-			target = store.Billing{Provider: provider, Mode: defaultBillingMode(provider)}
+			target = store.Billing{Provider: provider, Mode: defMode}
 		}
 		var fields []string
 		if cur.Mode != target.Mode {
@@ -543,13 +571,13 @@ func (s *Service) billingSteps(ctx context.Context, want File, prune bool) ([]st
 			continue
 		}
 		steps = append(steps, step{Change{Op: "update", Kind: "billing", Name: provider, Fields: fields}, func(ctx context.Context) (string, error) {
-			return "", upsertBilling(ctx, s.b, target)
+			return "", upsertBilling(ctx, s.b, target, defMode)
 		}})
 	}
 	return steps, nil
 }
 
-func upsertBilling(ctx context.Context, b Billing, target store.Billing) error {
+func upsertBilling(ctx context.Context, b Billing, target store.Billing, defMode string) error {
 	rows, err := b.Billings(ctx)
 	if err != nil {
 		return err
@@ -560,7 +588,7 @@ func upsertBilling(ctx context.Context, b Billing, target store.Billing) error {
 			out = append(out, r)
 		}
 	}
-	if target.Mode != defaultBillingMode(target.Provider) || target.MonthlyFeeUSD != nil {
+	if target.Mode != defMode || target.MonthlyFeeUSD != nil {
 		out = append(out, store.Billing{
 			Provider:      target.Provider,
 			Mode:          target.Mode,

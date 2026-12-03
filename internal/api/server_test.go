@@ -34,6 +34,7 @@ type testEnv struct {
 	names     *fakeNames
 	logs      *fakeLogs
 	quota     *fakeQuota
+	surplus   *fakeSurplus
 	server    *Server
 }
 
@@ -59,7 +60,7 @@ func newTestEnvTail(t *testing.T, tail *bifrost.Tail, buffer, backlog int) *test
 	}
 	env := &testEnv{
 		system: &fakeSystem{}, providers: &fakeProviders{}, aliases: &fakeAliases{}, keys: &fakeKeys{},
-		accounts: &fakeAccounts{}, names: &fakeNames{}, logs: &fakeLogs{}, quota: &fakeQuota{},
+		accounts: &fakeAccounts{}, names: &fakeNames{}, logs: &fakeLogs{}, quota: &fakeQuota{}, surplus: &fakeSurplus{},
 	}
 	s := New(Deps{
 		Providers: env.providers,
@@ -72,6 +73,7 @@ func newTestEnvTail(t *testing.T, tail *bifrost.Tail, buffer, backlog int) *test
 		Logs:      env.logs,
 		Costs:     NewCosts(st),
 		Quota:     env.quota,
+		Surplus:   env.surplus,
 		Tail:      tail,
 		Audit:     st,
 		Auth:      authSvc,

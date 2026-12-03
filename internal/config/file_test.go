@@ -148,3 +148,64 @@ func TestValidateAccountStrategies(t *testing.T) {
 		t.Error("Parse accepted a bogus strategy")
 	}
 }
+
+func TestValidateSurplusFile(t *testing.T) {
+	okDocs := []string{
+		"providers:\n  - {name: sp, kind: surplus, keys: [{name: main, value: env:SP_KEY}]}\n",
+		"providers:\n  - {name: sp, kind: surplus, min_discount: 30, zdr: true, billing: surplus, keys: [{name: main, value: env:SP_KEY}]}\n",
+		"providers:\n  - {name: sp, kind: surplus, min_discount: 0, zdr: false, keys: [{name: main, value: env:SP_KEY}]}\nbilling:\n  - {provider: sp, mode: surplus}\n",
+	}
+	for _, doc := range okDocs {
+		if _, err := Parse([]byte(doc)); err != nil {
+			t.Errorf("Parse(%q): %v", doc, err)
+		}
+	}
+
+	badDocs := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			"surplus with base_url",
+			"providers:\n  - {name: sp, kind: surplus, base_url: https://example.invalid/v1, keys: [{name: main, value: env:K}]}\n",
+			"providers[0].base_url: a surplus provider takes no base_url; its address is fixed",
+		},
+		{
+			"surplus with type",
+			"providers:\n  - {name: sp, kind: surplus, type: openrouter, keys: [{name: main, value: env:K}]}\n",
+			"providers[0].type",
+		},
+		{
+			"min_discount 101",
+			"providers:\n  - {name: sp, kind: surplus, min_discount: 101, keys: [{name: main, value: env:K}]}\n",
+			"providers[0].min_discount",
+		},
+		{
+			"min_discount -1",
+			"providers:\n  - {name: sp, kind: surplus, min_discount: -1, keys: [{name: main, value: env:K}]}\n",
+			"providers[0].min_discount",
+		},
+		{
+			"min_discount on openai-compatible",
+			"providers:\n  - {name: up, kind: openai-compatible, base_url: http://example.invalid/v1, min_discount: 20, keys: [{name: main, value: env:K}]}\n",
+			"providers[0].min_discount: min_discount is only for surplus providers",
+		},
+		{
+			"zdr on builtin",
+			"providers:\n  - {name: or, kind: builtin, type: openrouter, zdr: true, keys: [{name: main, value: env:K}]}\n",
+			"providers[0].zdr",
+		},
+	}
+	for _, tc := range badDocs {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse([]byte(tc.src))
+			if err == nil {
+				t.Fatal("Parse succeeded, want error")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %q, want %q", err, tc.want)
+			}
+		})
+	}
+}

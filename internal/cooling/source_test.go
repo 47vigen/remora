@@ -74,6 +74,37 @@ func TestEventFrom(t *testing.T) {
 	}
 }
 
+func TestEventFromSurplus404(t *testing.T) {
+	discount404 := bifrost.Log{
+		ID: "s1", Timestamp: t0, Provider: "sp", Model: "claude-sonnet-4", Status: "error",
+		ErrorDetails: json.RawMessage(`{"status_code":404,"error":{"code":"minimum_discount_not_met","message":"no sellers"},"extra_fields":{"retry_after_ms":15000}}`),
+	}
+	got, ok := EventFrom(discount404)
+	want := Event{
+		ID: "s1", At: t0, Target: alias.Target{Provider: "sp", Model: "claude-sonnet-4"},
+		StatusCode: http.StatusNotFound, ErrorCode: "minimum_discount_not_met", RetryAfter: 15 * time.Second,
+	}
+	if !ok || got != want {
+		t.Fatalf("EventFrom(404 minimum_discount_not_met) = (%+v, %v), want (%+v, true)", got, ok, want)
+	}
+
+	other404 := bifrost.Log{
+		ID: "s2", Timestamp: t0, Provider: "sp", Model: "claude-sonnet-4", Status: "error",
+		ErrorDetails: json.RawMessage(`{"status_code":404,"error":{"code":"model_not_found"}}`),
+	}
+	if got, ok := EventFrom(other404); ok {
+		t.Fatalf("EventFrom(404 other) = (%+v, true), want false", got)
+	}
+
+	plain404 := bifrost.Log{
+		ID: "s3", Timestamp: t0, Provider: "sp", Model: "claude-sonnet-4", Status: "error",
+		ErrorDetails: failure(http.StatusNotFound, 0),
+	}
+	if got, ok := EventFrom(plain404); ok {
+		t.Fatalf("EventFrom(404 plain) = (%+v, true), want false", got)
+	}
+}
+
 // details is a fake GetLog: it answers each id from a map and counts the calls.
 type details struct {
 	logs  map[string]bifrost.Log

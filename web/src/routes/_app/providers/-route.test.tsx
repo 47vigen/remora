@@ -137,3 +137,29 @@ test("the command menu debounces server search and finds the 250th key", async (
   );
   expect(searches).toEqual(["Client 250"]);
 });
+
+test("surplus detail page shows balance, floor, market read time and last market error", async () => {
+  const sp = {
+    name: "sp",
+    kind: "surplus",
+    min_discount: 30,
+    zdr: true,
+    balance_usd: 12.34,
+    key_count: 1,
+    status: "ok",
+    keys: [{ name: "main" }],
+  };
+  renderRoute("/providers/sp", (_req, url) => {
+    if (url.pathname === "/api/providers/sp") return Response.json(sp);
+    if (url.pathname === "/api/providers/sp/market")
+      return Response.json({
+        fetched_at: new Date().toISOString(),
+        error: "market upstream 503",
+        models: [],
+      });
+  });
+  expect(await screen.findByText("$12.34")).toBeInTheDocument();
+  expect(screen.getByText("30 % off or better")).toBeInTheDocument();
+  expect(screen.getByText("On")).toBeInTheDocument();
+  expect(await screen.findByText("market upstream 503")).toBeInTheDocument();
+});

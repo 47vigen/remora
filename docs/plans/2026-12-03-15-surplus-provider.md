@@ -125,29 +125,31 @@ on streams), `x-request-id`, and `GET /v1/requests/{id}` (same key, 300/min, sch
 `503 minimum_discount_supply_cooldown` (Retry-After), `503 no_healthy_sellers`, `503 no_healthy_trusted_sellers`,
 `402 insufficient_credit`, `402 budget_exceeded`, `429 rate_limit_exceeded`.
 
-## Interfaces consumed (release 1, assumed — Task 0 checks)
+## Interfaces consumed (release 1, verified against merged `main` at `v0.9.0`)
 
 ```go
-// package cost (internal/cost), from plan 2026-12-03-14
-type State string // "exact" | "estimated" | "unpriced"
-type Price struct{ Input, Output, CacheRead, CacheWrite float64 } // USD per 1 M tokens
+// package cost (internal/cost), as merged in release 1 (plus EquivalentSource added in Task 6a)
+type Mode string  // ModeMetered, ModeSubscription, ModeFree, ModeSurplus
+type State string // StateExact "exact", StateEstimated "estimated", StateUnpriced "unpriced"
 
-// ActualSource prices one engine log row; ok false = no opinion (the default rule for the billing mode applies).
-type ActualSource interface {
-    Actual(row bifrost.Log) (usd float64, state State, ok bool)
+// Source reads a provider's real charge for one row; ok=false leaves the row unpriced.
+type Source interface {
+    Actual(row bifrost.Log) (usd float64, ok bool)
 }
-// EquivalentSource gives a provider model's equivalent price; ok false falls back to the catalogue.
+// EquivalentSource (added in Task 6a) supplies a provider model's equivalent list price; ok=false falls back to the catalogue.
 type EquivalentSource interface {
-    Equivalent(provider, model string) (Price, bool)
+    Equivalent(provider, model string) (prices.Price, bool)
 }
-// Register binds sources to the providers match accepts (consulted before the catalogue).
-func (c *Calculator) Register(match func(provider string) bool, a ActualSource, e EquivalentSource)
-// Settle corrects the actual cost of a row already written: request_cost, cost_daily and the minute rollup,
-// moving one request out of the unpriced count. ErrNotFound when the row is gone (past retention).
-func (c *Calculator) Settle(ctx context.Context, logID string, usd float64, state State) error
+func (p *Pricer) SetSource(m Mode, s Source)
+func (p *Pricer) SetEquivalentSource(m Mode, s EquivalentSource) // added in Task 6a
+
+// Settle (added in Task 6a):
+// - (*store.Store).SettleRequestCost(ctx, logID, actualUSD, state) (settled bool, err error) updates request_cost + cost_daily in one tx
+// - (*stats.Store).SettleActualCost(ctx, logID, actualUSD) error updates minute rollup via unpriced_cost (schema v3)
+// - wired into surplus.SettleFunc(ctx, logID, usd, state) in cmd/remora/serve.go
 ```
 
-Billing mode `surplus` for kind `surplus` is release 1's default by kind (spec §1 table).
+Billing mode `surplus` for kind `surplus` is release 1's default by kind (`internal/cost/billing.go`), and `internal/api/billing.go` / `internal/config/file.go` allow `surplus` mode for `kind: surplus` providers in Task 2.
 
 ## Interfaces produced (this plan; release 3 consumes `Market`)
 

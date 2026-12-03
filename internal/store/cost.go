@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -395,4 +396,57 @@ ORDER BY day, provider, model, key_id`, from, from, to, to)
 		return nil, fmt.Errorf("store: daily costs: %w", err)
 	}
 	return out, nil
+}
+
+// SettleRequestCost records a late actual charge for an unpriced request_cost row and updates cost_daily in one
+// transaction. Returns (false, ErrNotFound) when logID does not exist and (false, nil) when it is already priced.
+func (s *Store) SettleRequestCost(ctx context.Context, logID string, actualUSD float64, state string) (bool, error) {
+	var settled bool
+	err := s.write(ctx, func(tx *Tx) error {
+		var (
+			atNS        int64
+			provider    string
+			model       string
+			keyID       string
+			actualCol   sql.NullFloat64
+			equivCol    sql.NullFloat64
+			actualState string
+		)
+		err := tx.tx.QueryRowContext(ctx, `
+SELECT at, provider, model, key_id, actual_usd, equivalent_usd, actual_state
+FROM request_cost
+WHERE log_id = ?`, logID).Scan(&atNS, &provider, &model, &keyID, &actualCol, &equivCol, &actualState)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("select request_cost %q: %w", logID, err)
+		}
+		if actualCol.Valid || actualState != "unpriced" {
+			return nil
+		}
+		if _, err := tx.tx.ExecContext(ctx, `
+UPDATE request_cost
+SET actual_usd = ?, actual_state = ?
+WHERE log_id = ?`, actualUSD, state, logID); err != nil {
+			return fmt.Errorf("update request_cost %q: %w", logID, err)
+		}
+		var savingDelta float64
+		if equivCol.Valid {
+			savingDelta = equivCol.Float64 - actualUSD
+		}
+		day := time.Unix(0, atNS).UTC().Format("2006-01-02")
+		if _, err := tx.tx.ExecContext(ctx, `
+UPDATE cost_daily
+SET actual_usd = actual_usd + ?,
+    saving_usd = saving_usd + ?,
+    unpriced_actual = MAX(0, unpriced_actual - 1)
+WHERE day = ? AND provider = ? AND model = ? AND key_id = ?`,
+			actualUSD, savingDelta, day, provider, model, keyID); err != nil {
+			return fmt.Errorf("update cost_daily %s/%s/%s: %w", day, provider, model, err)
+		}
+		settled = true
+		return nil
+	})
+	return settled, err
 }

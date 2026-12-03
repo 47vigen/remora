@@ -66,7 +66,37 @@ func (s *Server) GetQuota(ctx context.Context, req gen.GetQuotaRequestObject) (g
 		}
 		items[r.group].Accounts = append(items[r.group].Accounts, qa)
 	}
-	return gen.GetQuota200JSONResponse{Items: items, Total: total}, nil
+	balances := []gen.QuotaBalance{}
+	if s.d.Surplus != nil && s.d.Providers != nil {
+		ps, err := s.d.Providers.List(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range ps {
+			if p.Kind != string(store.KindSurplus) {
+				continue
+			}
+			if pr.Provider != nil && *pr.Provider != p.Name {
+				continue
+			}
+			b, ok := s.d.Surplus.Balance(p.Name)
+			if !ok {
+				continue
+			}
+			var errPtr *string
+			if b.Err != "" {
+				e := b.Err
+				errPtr = &e
+			}
+			balances = append(balances, gen.QuotaBalance{
+				Provider:  p.Name,
+				CreditUsd: float64(b.CreditMicroUSD) / 1e6,
+				CheckedAt: b.CheckedAt,
+				Error:     errPtr,
+			})
+		}
+	}
+	return gen.GetQuota200JSONResponse{Items: items, Total: total, Balances: balances}, nil
 }
 
 // RefreshQuota queues quota checks of one account or one provider.
@@ -76,6 +106,14 @@ func (s *Server) RefreshQuota(ctx context.Context, req gen.RefreshQuotaRequestOb
 	}
 	if req.Body == nil {
 		return nil, quota.ErrRefreshTarget
+	}
+	if req.Body.Provider != nil && req.Body.AccountId == nil && s.d.Surplus != nil && s.d.Providers != nil {
+		if p, err := s.d.Providers.Get(ctx, *req.Body.Provider); err == nil && p.Kind == string(store.KindSurplus) {
+			if s.d.Surplus.RefreshBalance(ctx, *req.Body.Provider) {
+				return gen.RefreshQuota202JSONResponse{Queued: []string{*req.Body.Provider}, Skipped: []string{}}, nil
+			}
+			return gen.RefreshQuota202JSONResponse{Queued: []string{}, Skipped: []string{*req.Body.Provider}}, nil
+		}
 	}
 	queued, skipped, err := s.d.Quota.Refresh(ctx, deref(req.Body.AccountId), deref(req.Body.Provider))
 	if err != nil {

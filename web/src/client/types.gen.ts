@@ -49,7 +49,7 @@ export type Session = {
     via: 'session' | 'token';
 };
 
-export type ProviderKind = 'builtin' | 'openai-compatible' | 'typesafe-compatible' | 'soniox';
+export type ProviderKind = 'builtin' | 'openai-compatible' | 'typesafe-compatible' | 'soniox' | 'surplus';
 
 export type ProviderStatus = 'ok' | 'degraded' | 'down' | 'unknown';
 
@@ -66,6 +66,18 @@ export type Provider = {
     type?: string;
     base_url?: string;
     allow_private_network?: boolean;
+    /**
+     * Only for `surplus`; minimum discount percent (0–100, 0 or omitted means no floor).
+     */
+    min_discount?: number | null;
+    /**
+     * Only for `surplus`; route through zero-data-retention endpoints.
+     */
+    zdr?: boolean;
+    /**
+     * Only for `surplus`; last read credit balance in USD, null before the first read.
+     */
+    readonly balance_usd?: number | null;
     readonly key_count: number;
     /**
      * `down` when the last test failed or every model of the provider is cooling, `degraded` when some are
@@ -74,6 +86,33 @@ export type Provider = {
      */
     readonly status: ProviderStatus;
     keys?: Array<ProviderKey>;
+};
+
+export type MarketTrend = {
+    current_pct: number;
+    previous_pct: number;
+    direction: string;
+};
+
+export type MarketModel = {
+    model: string;
+    input: number | null;
+    output: number | null;
+    cache_read: number | null;
+    cache_write: number | null;
+    direct_input: number | null;
+    direct_output: number | null;
+    direct_cache_read: number | null;
+    direct_cache_write: number | null;
+    healthy_sellers: number;
+    discount_pct: number | null;
+    trend: MarketTrend | null;
+};
+
+export type ProviderMarket = {
+    fetched_at: string | null;
+    error: string | null;
+    models: Array<MarketModel>;
 };
 
 export type ProviderList = {
@@ -184,12 +223,20 @@ export type QuotaProvider = {
     accounts: Array<QuotaAccount>;
 };
 
+export type QuotaBalance = {
+    provider: string;
+    credit_usd: number;
+    checked_at: string;
+    error: string | null;
+};
+
 export type QuotaList = {
     items: Array<QuotaProvider>;
     /**
      * Matching accounts before paging.
      */
     total: number;
+    balances: Array<QuotaBalance>;
 };
 
 /**
@@ -304,6 +351,7 @@ export type ChainTarget = {
     provider: string;
     model: string;
     cooling_until?: string;
+    market?: MarketModel;
 };
 
 export type AliasChain = {
@@ -312,6 +360,9 @@ export type AliasChain = {
 
 export type Cooling = {
     provider: string;
+    /**
+     * Model id, or "*" when every model of the provider is cooling.
+     */
     model: string;
     until: string;
     reason: string;
@@ -698,6 +749,14 @@ export type ProviderWritable = {
     type?: string;
     base_url?: string;
     allow_private_network?: boolean;
+    /**
+     * Only for `surplus`; minimum discount percent (0–100, 0 or omitted means no floor).
+     */
+    min_discount?: number | null;
+    /**
+     * Only for `surplus`; route through zero-data-retention endpoints.
+     */
+    zdr?: boolean;
     keys?: Array<ProviderKeyWritable>;
 };
 
@@ -1120,6 +1179,44 @@ export type GetProviderModelsResponses = {
 };
 
 export type GetProviderModelsResponse = GetProviderModelsResponses[keyof GetProviderModelsResponses];
+
+export type GetProviderMarketData = {
+    body?: never;
+    path: {
+        /**
+         * The provider name.
+         */
+        name: string;
+    };
+    query?: never;
+    url: '/api/providers/{name}/market';
+};
+
+export type GetProviderMarketErrors = {
+    /**
+     * An error. `code` is one of `invalid_request` (400), `unauthorized` (401), `forbidden` (403), `not_found`
+     * (404), `conflict` (409), `too_many_attempts` (429), `engine_error` (502), `engine_timeout` (504).
+     *
+     */
+    404: Error;
+    /**
+     * An error. `code` is one of `invalid_request` (400), `unauthorized` (401), `forbidden` (403), `not_found`
+     * (404), `conflict` (409), `too_many_attempts` (429), `engine_error` (502), `engine_timeout` (504).
+     *
+     */
+    default: Error;
+};
+
+export type GetProviderMarketError = GetProviderMarketErrors[keyof GetProviderMarketErrors];
+
+export type GetProviderMarketResponses = {
+    /**
+     * The cached market snapshot, or empty models before the first read.
+     */
+    200: ProviderMarket;
+};
+
+export type GetProviderMarketResponse = GetProviderMarketResponses[keyof GetProviderMarketResponses];
 
 export type TestProviderData = {
     body?: never;

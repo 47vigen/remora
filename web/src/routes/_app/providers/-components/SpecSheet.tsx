@@ -11,11 +11,25 @@ function Root({ children }: { children: ReactNode }) {
   );
 }
 
-function Item({ label, children, mono, wide }: { label: string; children: ReactNode; mono?: boolean; wide?: boolean }) {
+function Item({
+  label,
+  children,
+  mono,
+  wide,
+  tone,
+}: {
+  label: string;
+  children: ReactNode;
+  mono?: boolean;
+  wide?: boolean;
+  tone?: "danger";
+}) {
   return (
     <div className={cn("bg-surface ring-border flex min-w-0 flex-col gap-1.5 p-4 ring-1", wide && "col-span-2")}>
       <dt className="label-caps text-muted">{label}</dt>
-      <dd className={cn("truncate text-sm", mono && "font-mono text-[13px]")}>{children}</dd>
+      <dd className={cn("truncate text-sm", mono && "font-mono text-[13px]", tone === "danger" && "text-danger")}>
+        {children}
+      </dd>
     </div>
   );
 }

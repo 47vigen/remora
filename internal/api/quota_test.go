@@ -159,3 +159,102 @@ func TestQuotaNotImplemented(t *testing.T) {
 		}
 	}
 }
+
+func TestGetQuotaBalances(t *testing.T) {
+	env := newTestEnv(t)
+
+	// No Surplus providers: balances is [].
+	code, body := env.do(t, env.client, http.MethodGet, "/api/quota", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/quota = %d %s", code, body)
+	}
+	var resp struct {
+		Balances []struct {
+			Provider  string    `json:"provider"`
+			CreditUSD float64   `json:"credit_usd"`
+			CheckedAt time.Time `json:"checked_at"`
+			Error     *string   `json:"error"`
+		} `json:"balances"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Balances == nil || len(resp.Balances) != 0 {
+		t.Fatalf("balances with no surplus provider = %s, want []", body)
+	}
+
+	checkedAt := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	env.providers.m = map[string]Provider{
+		"sp": {Name: "sp", Kind: "surplus"},
+		"up": {Name: "up", Kind: "openai-compatible", BaseURL: "http://up.test/v1"},
+	}
+	env.surplus.setBalance("sp", 1500000, checkedAt, "")
+
+	code, body = env.do(t, env.client, http.MethodGet, "/api/quota", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/quota = %d %s", code, body)
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Balances) != 1 || resp.Balances[0].Provider != "sp" || resp.Balances[0].CreditUSD != 1.5 ||
+		!resp.Balances[0].CheckedAt.Equal(checkedAt) || resp.Balances[0].Error != nil {
+		t.Fatalf("balances = %+v, body = %s", resp.Balances, body)
+	}
+
+	// provider filter excludes non-matching Surplus providers.
+	code, body = env.do(t, env.client, http.MethodGet, "/api/quota?provider=other", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/quota?provider=other = %d %s", code, body)
+	}
+	resp.Balances = nil
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Balances == nil || len(resp.Balances) != 0 {
+		t.Errorf("filtered balances = %s, want []", body)
+	}
+}
+
+func TestRefreshQuotaSurplus(t *testing.T) {
+	env := newTestEnv(t)
+	env.providers.m = map[string]Provider{
+		"sp":       {Name: "sp", Kind: "surplus"},
+		"sp-nokey": {Name: "sp-nokey", Kind: "surplus"},
+	}
+	env.surplus.refreshOK = map[string]bool{
+		"sp":       true,
+		"sp-nokey": false,
+	}
+
+	code, body := env.do(t, env.client, http.MethodPost, "/api/quota/refresh", `{"provider":"sp"}`)
+	if code != http.StatusAccepted || strings.TrimSpace(string(body)) != `{"queued":["sp"],"skipped":[]}` {
+		t.Fatalf("refresh surplus = %d %s", code, body)
+	}
+	if !slices.Equal(env.surplus.refreshCalls, []string{"sp"}) {
+		t.Errorf("refreshCalls = %v, want [sp]", env.surplus.refreshCalls)
+	}
+	if len(env.quota.refreshed) != 0 {
+		t.Errorf("subscription quota refreshed unexpectedly: %v", env.quota.refreshed)
+	}
+
+	code, body = env.do(t, env.client, http.MethodPost, "/api/quota/refresh", `{"provider":"sp-nokey"}`)
+	if code != http.StatusAccepted || strings.TrimSpace(string(body)) != `{"queued":[],"skipped":["sp-nokey"]}` {
+		t.Fatalf("refresh surplus without key = %d %s", code, body)
+	}
+
+	env.quota.queued, env.quota.skipped = []string{"2"}, nil
+	code, body = env.do(t, env.client, http.MethodPost, "/api/quota/refresh", `{"provider":"codex"}`)
+	if code != http.StatusAccepted || strings.TrimSpace(string(body)) != `{"queued":["2"],"skipped":[]}` {
+		t.Fatalf("refresh codex = %d %s", code, body)
+	}
+	if r := env.quota.refreshed; len(r) != 1 || r[0] != [2]string{"", "codex"} {
+		t.Errorf("quota refreshed = %v, want [[, codex]]", r)
+	}
+
+	// Both account_id and provider set still routes to quota.Refresh validation.
+	env.quota.err = quota.ErrRefreshTarget
+	if code, body := env.do(t, env.client, http.MethodPost, "/api/quota/refresh", `{"provider":"sp","account_id":"1"}`); code != http.StatusBadRequest {
+		t.Errorf("both account_id and provider = %d %s, want 400", code, body)
+	}
+}

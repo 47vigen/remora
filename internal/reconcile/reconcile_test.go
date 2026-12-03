@@ -19,6 +19,7 @@ import (
 	"github.com/47vigen/remora/internal/engine/bifrost"
 	"github.com/47vigen/remora/internal/reconcile/reconciletest"
 	"github.com/47vigen/remora/internal/store"
+	"github.com/47vigen/remora/internal/surplus"
 )
 
 // syncBuffer is a bytes.Buffer safe for a logger and a test reading it.
@@ -1426,5 +1427,199 @@ func TestEngineProviderBaseURLDropsV1(t *testing.T) {
 		if got.BaseURL != c.want {
 			t.Errorf("%s base URL %q: engine gets %q, want %q", c.kind, c.in, got.BaseURL, c.want)
 		}
+	}
+}
+
+func TestSurplusEngineProvider(t *testing.T) {
+	intPtr := func(v int) *int { return &v }
+	const testRoot = "http://127.0.0.1:8123/s/a"
+
+	cases := []struct {
+		name      string
+		baseURL   string
+		provider  store.Provider
+		want      bifrost.Provider
+		wantErrIs error
+	}{
+		{
+			name:     "default no floor no zdr",
+			provider: store.Provider{Name: "sp", Kind: store.KindSurplus},
+			want: bifrost.Provider{
+				Name:     "sp",
+				BaseType: "openai",
+				BaseURL:  surplus.DefaultBaseURL,
+				RequestPathOverrides: map[string]string{
+					"embedding":   surplus.DefaultBaseURL + "/v1/embeddings",
+					"list_models": surplus.DefaultBaseURL + "/v1/models",
+				},
+			},
+		},
+		{
+			name:     "min_discount zero treated as none",
+			provider: store.Provider{Name: "sp", Kind: store.KindSurplus, MinDiscount: intPtr(0)},
+			want: bifrost.Provider{
+				Name:     "sp",
+				BaseType: "openai",
+				BaseURL:  surplus.DefaultBaseURL,
+				RequestPathOverrides: map[string]string{
+					"embedding":   surplus.DefaultBaseURL + "/v1/embeddings",
+					"list_models": surplus.DefaultBaseURL + "/v1/models",
+				},
+			},
+		},
+		{
+			name:     "min_discount 30",
+			provider: store.Provider{Name: "sp", Kind: store.KindSurplus, MinDiscount: intPtr(30)},
+			want: bifrost.Provider{
+				Name:     "sp",
+				BaseType: "openai",
+				BaseURL:  surplus.DefaultBaseURL + "/min30",
+				RequestPathOverrides: map[string]string{
+					"embedding":   surplus.DefaultBaseURL + "/v1/embeddings",
+					"list_models": surplus.DefaultBaseURL + "/v1/models",
+				},
+			},
+		},
+		{
+			name:     "zdr only",
+			provider: store.Provider{Name: "sp", Kind: store.KindSurplus, ZDR: true},
+			want: bifrost.Provider{
+				Name:     "sp",
+				BaseType: "openai",
+				BaseURL:  surplus.DefaultBaseURL + "/zdr",
+				RequestPathOverrides: map[string]string{
+					"embedding":   surplus.DefaultBaseURL + "/zdr/v1/embeddings",
+					"list_models": surplus.DefaultBaseURL + "/zdr/v1/models",
+				},
+			},
+		},
+		{
+			name:     "zdr and min_discount 30",
+			provider: store.Provider{Name: "sp", Kind: store.KindSurplus, MinDiscount: intPtr(30), ZDR: true},
+			want: bifrost.Provider{
+				Name:     "sp",
+				BaseType: "openai",
+				BaseURL:  surplus.DefaultBaseURL + "/zdr/min30",
+				RequestPathOverrides: map[string]string{
+					"embedding":   surplus.DefaultBaseURL + "/zdr/v1/embeddings",
+					"list_models": surplus.DefaultBaseURL + "/zdr/v1/models",
+				},
+			},
+		},
+		{
+			name:     "test override enables private network and trims slash",
+			baseURL:  testRoot + "/",
+			provider: store.Provider{Name: "sp", Kind: store.KindSurplus, MinDiscount: intPtr(25), ZDR: true},
+			want: bifrost.Provider{
+				Name:                "sp",
+				BaseType:            "openai",
+				BaseURL:             testRoot + "/zdr/min25",
+				AllowPrivateNetwork: true,
+				RequestPathOverrides: map[string]string{
+					"embedding":   testRoot + "/zdr/v1/embeddings",
+					"list_models": testRoot + "/zdr/v1/models",
+				},
+			},
+		},
+		{
+			name:     "default base url with trailing slash keeps private network false",
+			baseURL:  surplus.DefaultBaseURL + "/",
+			provider: store.Provider{Name: "sp", Kind: store.KindSurplus, AllowPrivateNetwork: true},
+			want: bifrost.Provider{
+				Name:                "sp",
+				BaseType:            "openai",
+				BaseURL:             surplus.DefaultBaseURL,
+				AllowPrivateNetwork: false,
+				RequestPathOverrides: map[string]string{
+					"embedding":   surplus.DefaultBaseURL + "/v1/embeddings",
+					"list_models": surplus.DefaultBaseURL + "/v1/models",
+				},
+			},
+		},
+		{
+			name:      "builtin name rejected",
+			provider:  store.Provider{Name: "openai", Kind: store.KindSurplus},
+			wantErrIs: ErrInvalid,
+		},
+		{
+			name:      "base_url rejected",
+			provider:  store.Provider{Name: "sp", Kind: store.KindSurplus, BaseURL: "https://example.com/v1"},
+			wantErrIs: ErrInvalid,
+		},
+		{
+			name:      "type rejected",
+			provider:  store.Provider{Name: "sp", Kind: store.KindSurplus, Type: "openai"},
+			wantErrIs: ErrInvalid,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &Reconciler{SurplusBaseURL: tc.baseURL}
+			got, err := r.engineProvider(tc.provider, nil, nil)
+			if tc.wantErrIs != nil {
+				if !errors.Is(err, tc.wantErrIs) {
+					t.Fatalf("engineProvider = (%+v, %v), want %v", got, err, tc.wantErrIs)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("engineProvider: %v", err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got %+v\nwant %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSync_KindChangeInPlace(t *testing.T) {
+	h := newHarness(t)
+	h.write(t, putAll(
+		[]store.Provider{{Name: "sp", Kind: store.KindOpenAICompatible, BaseURL: surplus.DefaultBaseURL + "/v1"}},
+		chat("fast", "sp/m1"),
+	))
+	h.sync(t)
+
+	rulesBefore := h.eng.RulesNamed(RuleName("fast"))
+	if len(rulesBefore) != 1 {
+		t.Fatalf("rules before = %+v", rulesBefore)
+	}
+	h.eng.Mutations()
+
+	min30 := 30
+	h.write(t, func(ctx context.Context, tx *store.Tx) error {
+		return tx.PutProvider(ctx, store.Provider{Name: "sp", Kind: store.KindSurplus, MinDiscount: &min30})
+	})
+	h.sync(t)
+
+	gotOps := ops(h.eng.Mutations())
+	wantOps := []string{"UpdateProvider sp"}
+	if !slices.Equal(gotOps, wantOps) {
+		t.Fatalf("mutations = %q, want %q (must update in place without deleting provider, keys or rules)", gotOps, wantOps)
+	}
+
+	p, ok := h.eng.Provider("sp")
+	if !ok {
+		t.Fatal("provider sp missing after kind change")
+	}
+	wantProvider := bifrost.Provider{
+		Name:     "sp",
+		BaseType: "openai",
+		BaseURL:  surplus.DefaultBaseURL + "/min30",
+		RequestPathOverrides: map[string]string{
+			"embedding":   surplus.DefaultBaseURL + "/v1/embeddings",
+			"list_models": surplus.DefaultBaseURL + "/v1/models",
+		},
+	}
+	if !reflect.DeepEqual(p, wantProvider) {
+		t.Errorf("engine provider = %+v, want %+v", p, wantProvider)
+	}
+	if k, ok := h.eng.Key("sp", "sp-key"); !ok || k.Value != "test-secret-sp" {
+		t.Errorf("key after kind change = %+v, %v", k, ok)
+	}
+	rulesAfter := h.eng.RulesNamed(RuleName("fast"))
+	if !reflect.DeepEqual(rulesAfter, rulesBefore) {
+		t.Errorf("rules after = %+v, want unchanged %+v", rulesAfter, rulesBefore)
 	}
 }

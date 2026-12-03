@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/47vigen/remora/internal/accounts"
@@ -35,6 +36,7 @@ import (
 	"github.com/47vigen/remora/internal/stats"
 	"github.com/47vigen/remora/internal/store"
 	"github.com/47vigen/remora/internal/supervise"
+	"github.com/47vigen/remora/internal/surplus"
 )
 
 const (
@@ -173,9 +175,14 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	rec := newReconciler(cfg, st, fd, logger, sup)
 	withOAuth(rec, cfg, creds.CLIProxyAPIKey)
 	rec.Also = []func(context.Context) error{accts.Reconcile}
+	var surplusSet surplusProviders
+	if _, err := surplusSet.refresh(ctx, st); err != nil {
+		return fmt.Errorf("load surplus providers: %w", err)
+	}
 	cooler := cooling.New(cooling.Config{
 		Threshold: cfg.Cooling.Count429, Window: cfg.Cooling.Window429, Default: cfg.Cooling.Default,
 		SubscriptionDefault: cfg.Cooling.SubscriptionDefault,
+		ProviderWide:        surplusSet.has,
 	}, rec.Sync, nil, logger)
 	if err := cooler.Restore(ctx, st); err != nil {
 		return err
@@ -220,11 +227,52 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	if err := pricer.Refresh(ctx); err != nil {
 		return fmt.Errorf("refresh cost pricer: %w", err)
 	}
+	var surplusWorker *surplus.Worker
+	surplusWorker = surplus.NewWorker(surplus.Config{
+		BaseURL:  cfg.SurplusBaseURL,
+		Interval: cfg.SurplusInterval,
+		OnCredit: func(ctx context.Context, provider string) {
+			observedAt := time.Now().UTC()
+			if b, ok := surplusWorker.Balance(provider); ok && !b.CheckedAt.IsZero() {
+				observedAt = b.CheckedAt
+			}
+			if err := cooler.Lift(ctx, alias.Target{Provider: provider, Model: alias.AnyModel}, observedAt); err != nil && ctx.Err() == nil {
+				logger.Warn("cooling: lift provider-wide cooldown", "provider", provider, "err", err)
+			}
+		},
+	}, func(ctx context.Context) ([]surplus.Account, error) {
+		return surplusAccounts(ctx, st)
+	}, logger)
+	surplusCharges := surplus.NewCharges(
+		cfg.SurplusBaseURL,
+		func(ctx context.Context, keyID string) (string, error) {
+			return providerKeySecret(ctx, st, keyID)
+		},
+		func(ctx context.Context, logID string, usd float64, state string) error {
+			settled, err := st.SettleRequestCost(ctx, logID, usd, state)
+			if err != nil {
+				return err
+			}
+			if settled && rollup != nil {
+				return rollup.SettleActualCost(ctx, logID, usd)
+			}
+			return nil
+		},
+		surplusSet.has,
+		logger,
+	)
+	pricer.SetSource(cost.ModeSurplus, surplusCharges)
+	pricer.SetEquivalentSource(cost.ModeSurplus, surplus.NewEquivalent(surplusWorker))
 	picker := proxy.NewPicker(nil, nil)
 	rec.Publish = func(chains map[string]alias.Chain) {
 		picker.SetChains(chains)
 		if err := pricer.Refresh(ctx); err != nil && ctx.Err() == nil {
 			logger.Warn("refresh cost pricer failed", "err", err)
+		}
+		if added, err := surplusSet.refresh(ctx, st); err != nil && ctx.Err() == nil {
+			logger.Warn("refresh surplus providers failed", "err", err)
+		} else if added {
+			surplusWorker.Wake()
 		}
 	}
 	if err := rec.SyncAll(ctx); err != nil {
@@ -276,6 +324,8 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	})
 	accts.OnChange = qs.Wake
 	loops.Go(func() { qs.Run(rctx) })
+	loops.Go(func() { surplusWorker.Run(rctx) })
+	loops.Go(func() { surplusCharges.Run(rctx) })
 	defer func() {
 		rcancel()
 		loops.Wait()
@@ -306,6 +356,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 		Costs:     api.NewCosts(st),
 		Pricer:    pricer,
 		Quota:     api.NewQuota(accts, qs),
+		Surplus:   surplusWorker,
 		Tail:      liveTail,
 		Audit:     st,
 		Auth:      authSvc,
@@ -325,6 +376,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	px.Ready = rec.Synced
 	px.Picker = picker
 	px.Cooler, px.MaxAliasDepth = cooler, rec.MaxDepth
+	px.Charges = surplusCharges
 	// The OAuth engine's members are served as "remora-oauth/<name>/<model>"; clients see "<name>/<model>".
 	px.OnResponse(proxy.ServedByHook(cliproxyapi.UserRef))
 	mux.Handle("/v1/", px)
@@ -429,6 +481,7 @@ func newReconciler(cfg config.Config, st *store.Store, engine reconcile.Engine, 
 		Log:            logger,
 		SonioxURL:      "http://" + cfg.SonioxAddr,
 		SonioxDeadline: cfg.SonioxDeadline,
+		SurplusBaseURL: cfg.SurplusBaseURL,
 	}
 	if len(status) > 0 {
 		r.RestartCount = func() int {
@@ -640,4 +693,103 @@ func (c costSink) RecordCosts(ctx context.Context, rows []store.RequestCost) err
 
 func (c costSink) PruneRequestCost(ctx context.Context, before time.Time) error {
 	return c.store.PruneRequestCost(ctx, before)
+}
+
+func surplusAccounts(ctx context.Context, st *store.Store) ([]surplus.Account, error) {
+	var out []surplus.Account
+	err := st.Read(ctx, func(tx *store.Tx) error {
+		providers, err := tx.Providers(ctx)
+		if err != nil {
+			return err
+		}
+		keys, err := tx.ProviderKeys(ctx)
+		if err != nil {
+			return err
+		}
+		firstKey := make(map[string]store.ProviderKey)
+		for _, k := range keys {
+			if !k.Enabled {
+				continue
+			}
+			if _, exists := firstKey[k.Provider]; !exists {
+				firstKey[k.Provider] = k
+			}
+		}
+		for _, p := range providers {
+			if p.Kind != store.KindSurplus {
+				continue
+			}
+			k, ok := firstKey[p.Name]
+			if !ok {
+				continue
+			}
+			out = append(out, surplus.Account{
+				Provider: p.Name,
+				KeyID:    k.ID,
+				Secret:   k.Secret,
+			})
+		}
+		return nil
+	})
+	return out, err
+}
+
+type surplusProviders struct {
+	set atomic.Pointer[map[string]struct{}]
+}
+
+func (s *surplusProviders) refresh(ctx context.Context, st *store.Store) (bool, error) {
+	next := make(map[string]struct{})
+	err := st.Read(ctx, func(tx *store.Tx) error {
+		provs, err := tx.Providers(ctx)
+		if err != nil {
+			return err
+		}
+		for _, p := range provs {
+			if p.Kind == store.KindSurplus {
+				next[p.Name] = struct{}{}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	prev := s.set.Swap(&next)
+	for name := range next {
+		if prev == nil {
+			return true, nil
+		}
+		if _, existed := (*prev)[name]; !existed {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *surplusProviders) has(provider string) bool {
+	cur := s.set.Load()
+	if cur == nil {
+		return false
+	}
+	_, ok := (*cur)[provider]
+	return ok
+}
+
+func providerKeySecret(ctx context.Context, st *store.Store, keyID string) (string, error) {
+	var secret string
+	err := st.Read(ctx, func(tx *store.Tx) error {
+		keys, err := tx.ProviderKeys(ctx)
+		if err != nil {
+			return err
+		}
+		for _, k := range keys {
+			if k.ID == keyID {
+				secret = k.Secret
+				return nil
+			}
+		}
+		return store.ErrNotFound
+	})
+	return secret, err
 }

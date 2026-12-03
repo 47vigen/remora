@@ -9,6 +9,8 @@ const items: Provider[] = [
   { name: "local", kind: "openai-compatible", base_url: "http://h", key_count: 1, status: "down" },
   { name: "decide", kind: "typesafe-compatible", base_url: "https://d", key_count: 1, status: "unknown" },
   { name: "soniox", kind: "soniox", key_count: 1, status: "ok" },
+  { name: "sp", kind: "surplus", min_discount: 30, balance_usd: 1.5, key_count: 1, status: "ok" },
+  { name: "sp-new", kind: "surplus", min_discount: null, balance_usd: null, key_count: 1, status: "unknown" },
 ];
 const subscriptions = [
   { provider: "codex", accounts: 3 },
@@ -69,4 +71,10 @@ test("the card menu tests, edits and deletes; the card being tested shows a pend
     "data-pending",
     "true",
   );
+});
+
+test("surplus cards show balance and discount floor", () => {
+  setup();
+  expect(within(card("sp")).getByText("$1.50 · 30 % off or better")).toBeInTheDocument();
+  expect(within(card("sp-new")).getByText("Unknown · No floor")).toBeInTheDocument();
 });

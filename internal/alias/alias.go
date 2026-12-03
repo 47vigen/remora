@@ -70,5 +70,8 @@ type Alias struct {
 	Strategy      Strategy // how the alias's own compiled chain is used; a nested alias is flattened in order
 }
 
+// AnyModel matches every model of a provider, used for provider-wide cooling.
+const AnyModel = "*"
+
 // Target is a provider model an alias resolves to.
 type Target struct{ Provider, Model string }

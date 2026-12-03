@@ -10,6 +10,8 @@ import (
 	"github.com/47vigen/remora/internal/alias"
 	"github.com/47vigen/remora/internal/api/gen"
 	"github.com/47vigen/remora/internal/engine/cliproxyapi"
+	"github.com/47vigen/remora/internal/store"
+	"github.com/47vigen/remora/internal/surplus"
 )
 
 // toGenAlias maps an alias to its answer. Lists are never null.
@@ -110,17 +112,47 @@ func (s *Server) aliasesByTarget(ctx context.Context) (map[alias.Target][]string
 	return out, nil
 }
 
-// toChain maps compiled targets to a chain, marking the cooling ones. The targets list is never null.
-func toChain(targets []alias.Target, cooling map[alias.Target]time.Time) gen.AliasChain {
+// toChain maps compiled targets to a chain, marking cooling targets and Surplus market prices. The targets list is never null.
+func (s *Server) toChain(ctx context.Context, targets []alias.Target, cooling map[alias.Target]time.Time) (gen.AliasChain, error) {
+	var (
+		surplusSet map[string]bool
+		markets    map[string]surplus.Quote
+	)
+	if s.d.Surplus != nil && s.d.Providers != nil {
+		ps, err := s.d.Providers.List(ctx)
+		if err != nil {
+			return gen.AliasChain{}, err
+		}
+		surplusSet = make(map[string]bool)
+		for _, p := range ps {
+			if p.Kind == string(store.KindSurplus) {
+				surplusSet[p.Name] = true
+			}
+		}
+		if len(surplusSet) > 0 {
+			markets, _, _ = s.d.Surplus.MarketStatus()
+		}
+	}
 	out := gen.AliasChain{Targets: make([]gen.ChainTarget, 0, len(targets))}
 	for _, t := range targets {
 		ct := gen.ChainTarget{Provider: t.Provider, Model: t.Model}
-		if until, ok := cooling[t]; ok {
-			ct.CoolingUntil = &until
+		until, cool := cooling[t]
+		if wide, ok := cooling[alias.Target{Provider: t.Provider, Model: alias.AnyModel}]; ok && (!cool || wide.After(until)) {
+			until, cool = wide, true
+		}
+		if cool {
+			u := until
+			ct.CoolingUntil = &u
+		}
+		if surplusSet[t.Provider] {
+			if q, ok := markets[t.Model]; ok {
+				mm := toMarketModel(t.Model, q)
+				ct.Market = &mm
+			}
 		}
 		out.Targets = append(out.Targets, ct)
 	}
-	return out
+	return out, nil
 }
 
 // ListAliases lists aliases, filtered by kind and a name search, one page at a time.
@@ -219,7 +251,11 @@ func (s *Server) GetAliasChain(ctx context.Context, req gen.GetAliasChainRequest
 	if err != nil {
 		return nil, err
 	}
-	return gen.GetAliasChain200JSONResponse(toChain(targets, cooling)), nil
+	chain, err := s.toChain(ctx, targets, cooling)
+	if err != nil {
+		return nil, err
+	}
+	return gen.GetAliasChain200JSONResponse(chain), nil
 }
 
 // CompileAlias compiles an unsaved alias against the stored ones; nothing is stored.
@@ -239,7 +275,11 @@ func (s *Server) CompileAlias(ctx context.Context, req gen.CompileAliasRequestOb
 	if err != nil {
 		return nil, err
 	}
-	return gen.CompileAlias200JSONResponse(toChain(targets, cooling)), nil
+	chain, err := s.toChain(ctx, targets, cooling)
+	if err != nil {
+		return nil, err
+	}
+	return gen.CompileAlias200JSONResponse(chain), nil
 }
 
 // ListCooling lists the cooling targets, each with the aliases whose chain reaches it, one page at a time. The

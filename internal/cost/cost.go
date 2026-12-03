@@ -32,6 +32,11 @@ type Source interface {
 	Actual(row bifrost.Log) (usd float64, ok bool)
 }
 
+// EquivalentSource supplies a provider model's equivalent list price. ok=false falls back to the catalogue.
+type EquivalentSource interface {
+	Equivalent(provider, model string) (prices.Price, bool)
+}
+
 // Deps supplies the read dependencies of a Pricer.
 type Deps struct {
 	Providers func(ctx context.Context) ([]store.Provider, error)
@@ -54,10 +59,11 @@ type state struct {
 
 // Pricer turns engine log rows into store.RequestCost records without locks or I/O on the hot path.
 type Pricer struct {
-	deps    Deps
-	state   atomic.Pointer[state]
-	srcMu   sync.Mutex
-	sources atomic.Pointer[map[Mode]Source]
+	deps         Deps
+	state        atomic.Pointer[state]
+	srcMu        sync.Mutex
+	sources      atomic.Pointer[map[Mode]Source]
+	equivSources atomic.Pointer[map[Mode]EquivalentSource]
 }
 
 // New constructs a Pricer with an empty cached state until Refresh is called.
@@ -124,25 +130,50 @@ func (p *Pricer) SetSource(m Mode, s Source) {
 	p.sources.Store(&next)
 }
 
-// Equivalent resolves the list-price rates for a public provider and model, applying overrides and builtin type lookup.
+// SetEquivalentSource registers or clears (when s is nil) a custom EquivalentSource for billing mode m.
+func (p *Pricer) SetEquivalentSource(m Mode, s EquivalentSource) {
+	p.srcMu.Lock()
+	defer p.srcMu.Unlock()
+	next := make(map[Mode]EquivalentSource)
+	if cur := p.equivSources.Load(); cur != nil {
+		maps.Copy(next, *cur)
+	}
+	if s == nil {
+		delete(next, m)
+	} else {
+		next[m] = s
+	}
+	p.equivSources.Store(&next)
+}
+
+// Equivalent resolves the list-price rates for a public provider and model, applying overrides, mode equivalent
+// sources, and builtin type lookup.
 func (p *Pricer) Equivalent(provider, model string) (prices.Price, bool) {
 	return p.equivalent(p.loadState(), provider, model)
 }
 
 func (p *Pricer) equivalent(st *state, provider, model string) (prices.Price, bool) {
-	if p.deps.Catalog == nil {
-		return prices.Price{}, false
-	}
-	cat := p.deps.Catalog()
-	if cat == nil {
-		return prices.Price{}, false
+	var cat *prices.Catalog
+	if p.deps.Catalog != nil {
+		cat = p.deps.Catalog()
 	}
 	if priceAs, ok := st.overrides[overrideKey{provider: provider, model: model}]; ok {
+		if cat == nil {
+			return prices.Price{}, false
+		}
 		src, m, cutOK := strings.Cut(priceAs, "/")
 		if !cutOK || src == "" || m == "" {
 			return prices.Price{}, false
 		}
 		return cat.Lookup(src, m)
+	}
+	if es := p.equivSource(p.mode(st, provider)); es != nil {
+		if price, ok := es.Equivalent(provider, model); ok {
+			return price, true
+		}
+	}
+	if cat == nil {
+		return prices.Price{}, false
 	}
 	if prov, ok := st.providers[provider]; ok && prov.Kind == store.KindBuiltin {
 		if src, ok := prices.TypeSources[prov.Type]; ok {
@@ -241,6 +272,14 @@ func (p *Pricer) mode(st *state, provider string) Mode {
 
 func (p *Pricer) source(m Mode) Source {
 	cur := p.sources.Load()
+	if cur == nil {
+		return nil
+	}
+	return (*cur)[m]
+}
+
+func (p *Pricer) equivSource(m Mode) EquivalentSource {
+	cur := p.equivSources.Load()
 	if cur == nil {
 		return nil
 	}

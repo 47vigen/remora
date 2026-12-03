@@ -92,6 +92,8 @@ type Reconciler struct {
 	SonioxURL string
 	// SonioxDeadline is the adapter's deadline; 0 = 30m. The front door waits 60 s longer.
 	SonioxDeadline time.Duration
+	// SurplusBaseURL is the Surplus host root; "" = surplus.DefaultBaseURL.
+	SurplusBaseURL string
 	Log            *slog.Logger
 
 	syncMu       sync.Mutex // serializes engine passes, Change compensation and publication

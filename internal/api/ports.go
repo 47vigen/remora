@@ -12,6 +12,7 @@ import (
 	"github.com/47vigen/remora/internal/quota"
 	"github.com/47vigen/remora/internal/stats"
 	"github.com/47vigen/remora/internal/store"
+	"github.com/47vigen/remora/internal/surplus"
 )
 
 // Ports: one small interface per resource. Handlers talk only to these, so they are tested with in-memory fakes;
@@ -146,3 +147,13 @@ type Pricer interface {
 }
 
 var _ Pricer = (*cost.Pricer)(nil)
+
+// Surplus reads cached market prices, model catalog and credit balances of Surplus providers.
+type Surplus interface {
+	MarketStatus() (map[string]surplus.Quote, time.Time, string)
+	Models() []string
+	Balance(provider string) (surplus.Balance, bool)
+	RefreshBalance(ctx context.Context, provider string) bool
+}
+
+var _ Surplus = (*surplus.Worker)(nil)

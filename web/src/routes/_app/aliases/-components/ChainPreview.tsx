@@ -4,6 +4,7 @@ import type { ChainNode } from "../-lib/alias-form";
 import { SectionLabel } from "../../../../components/page-header/PageHeader";
 import { ProviderIcon } from "../../../../components/provider-icon/ProviderIcon";
 import { StatusChip } from "../../../../components/status-chip/StatusChip";
+import { formatCost } from "../../../../lib/chart";
 
 // Indent and the elbow that joins a nested node back to the rail (rail sits at 5px, each level is 20px).
 const INDENT = ["", "pl-5 before:w-[15px]", "pl-10 before:w-[35px]", "pl-15 before:w-[55px]", "pl-20 before:w-[75px]"];
@@ -51,6 +52,10 @@ export function ChainPreview({
   );
 }
 
+function formatMarketPrice(price: number | null | undefined): string {
+  return price != null ? formatCost(price) : "—";
+}
+
 function Node({ node: n }: { node: ChainNode }) {
   const cooling = n.coolingUntil !== undefined;
   const depth = Math.min(n.depth, INDENT.length - 1);
@@ -83,14 +88,21 @@ function Node({ node: n }: { node: ChainNode }) {
           <ProviderIcon type={n.ref.slice(0, n.ref.indexOf("/"))} size="sm" />
         </>
       ) : null}
-      <span
-        className={cn(
-          "min-w-0 flex-1 truncate font-mono text-[13px]",
-          n.kind === "alias" ? "text-ink-strong" : cooling && "text-muted",
-        )}
-      >
-        {n.ref}
-      </span>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <span
+          className={cn(
+            "truncate font-mono text-[13px]",
+            n.kind === "alias" ? "text-ink-strong" : cooling && "text-muted",
+          )}
+        >
+          {n.ref}
+        </span>
+        {n.market ? (
+          <span className="text-muted truncate font-mono text-[11px] tabular-nums">
+            {`${formatMarketPrice(n.market.input)} in · ${formatMarketPrice(n.market.output)} out / 1M · ${n.market.healthy_sellers} ${n.market.healthy_sellers === 1 ? "seller" : "sellers"}`}
+          </span>
+        ) : null}
+      </div>
       {n.serving ? (
         <Chip size="sm" variant="primary" color="accent">
           <Chip.Label className="text-[11px]">Serving</Chip.Label>

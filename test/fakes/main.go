@@ -19,6 +19,7 @@ import (
 
 	"github.com/47vigen/remora/test/fakes/control"
 	"github.com/47vigen/remora/test/fakes/soniox"
+	"github.com/47vigen/remora/test/fakes/surplus"
 )
 
 const defaultListen = ":9090"
@@ -83,10 +84,12 @@ func serve(ctx context.Context, logger *slog.Logger, addr string) error {
 
 // newHandler mounts every fake: the control server answers /u/{upstream}/...
 // (Soniox routes fall through to the Soniox fake unless scripted), the Soniox
-// fake's own control API lives under /_control/soniox/, and POST
-// /_control/reset resets both.
+// fake's own control API lives under /_control/soniox/, the Surplus fake lives
+// under /s/{name}/... and /_control/surplus/{name}..., and POST /_control/reset
+// resets all of them.
 func newHandler() http.Handler {
 	fake := soniox.New()
+	surplusFake := surplus.New()
 	defaults := control.Defaults()
 	maps.Copy(defaults, fake.Defaults())
 	ctl := control.New(defaults).Handler()
@@ -94,8 +97,11 @@ func newHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/", ctl)
 	mux.Handle("/_control/soniox/", fake)
+	mux.Handle("/s/", surplusFake)
+	mux.Handle("/_control/surplus/", surplusFake)
 	mux.HandleFunc("POST /_control/reset", func(w http.ResponseWriter, r *http.Request) {
 		fake.Reset()
+		surplusFake.Reset()
 		ctl.ServeHTTP(w, r)
 	})
 	return mux

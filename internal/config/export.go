@@ -88,20 +88,32 @@ func (s *Service) Export(ctx context.Context) (File, error) {
 	if err != nil {
 		return File{}, err
 	}
+	kinds := make(map[string]string, len(providers))
 	for _, p := range providers {
+		kinds[p.Name] = p.Kind
 		if !slices.Contains(providerKinds, p.Kind) {
 			continue
 		}
+		var minDiscount *int
+		if p.MinDiscount != nil && *p.MinDiscount > 0 {
+			v := *p.MinDiscount
+			minDiscount = &v
+		}
 		fp := FileProvider{
 			Name: p.Name, Kind: p.Kind, Type: p.Type, BaseURL: p.BaseURL, AllowPrivateNetwork: p.AllowPrivateNetwork,
+			MinDiscount: minDiscount, ZDR: p.ZDR,
 			Keys: []FileSecretKey{},
 		}
+		defMode := defaultBillingMode(p.Name, kinds)
 		if b, ok := billingByProvider[p.Name]; ok {
 			switch {
 			case b.Mode == "free" && b.MonthlyFeeUSD == nil:
 				fp.Billing = "free"
 				delete(billingByProvider, p.Name)
-			case b.Mode == defaultBillingMode(p.Name) && b.MonthlyFeeUSD == nil:
+			case b.Mode == "metered" && defMode == "surplus" && b.MonthlyFeeUSD == nil:
+				fp.Billing = "metered"
+				delete(billingByProvider, p.Name)
+			case b.Mode == defMode && b.MonthlyFeeUSD == nil:
 				delete(billingByProvider, p.Name)
 			}
 		}
@@ -162,7 +174,7 @@ func (s *Service) Export(ctx context.Context) (File, error) {
 	}
 
 	for _, b := range billingByProvider {
-		if b.Mode == defaultBillingMode(b.Provider) && b.MonthlyFeeUSD == nil {
+		if b.Mode == defaultBillingMode(b.Provider, kinds) && b.MonthlyFeeUSD == nil {
 			continue
 		}
 		f.Billing = append(f.Billing, FileBilling{

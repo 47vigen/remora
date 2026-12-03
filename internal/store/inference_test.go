@@ -322,6 +322,62 @@ func TestProvidersAndKeys(t *testing.T) {
 	})
 }
 
+func TestPutProviderSurplusFields(t *testing.T) {
+	s := openSealed(t)
+
+	floor := 30
+	sp := Provider{Name: "sp", Kind: KindSurplus, MinDiscount: &floor, ZDR: true}
+	zero := 0
+	spPlain := Provider{Name: "sp-plain", Kind: KindSurplus, MinDiscount: &zero, ZDR: false}
+	spNil := Provider{Name: "sp-nil", Kind: KindSurplus}
+
+	write(t, s, func(ctx context.Context, tx *Tx) error {
+		for _, p := range []Provider{sp, spPlain, spNil} {
+			if err := tx.PutProvider(ctx, p); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	write(t, s, func(ctx context.Context, tx *Tx) error {
+		ps, err := tx.Providers(ctx)
+		if err != nil {
+			return err
+		}
+		byName := map[string]Provider{}
+		for _, p := range ps {
+			byName[p.Name] = p
+		}
+		if got := byName["sp"]; got.Kind != KindSurplus || got.MinDiscount == nil || *got.MinDiscount != 30 || !got.ZDR {
+			t.Errorf("sp = %+v, want kind=surplus min_discount=30 zdr=true", got)
+		}
+		if got := byName["sp-plain"]; got.MinDiscount != nil || got.ZDR {
+			t.Errorf("sp-plain = %+v, want min_discount=nil zdr=false", got)
+		}
+		if got := byName["sp-nil"]; got.MinDiscount != nil || got.ZDR {
+			t.Errorf("sp-nil = %+v, want min_discount=nil zdr=false", got)
+		}
+		return nil
+	})
+
+	write(t, s, func(ctx context.Context, tx *Tx) error {
+		return tx.PutProvider(ctx, Provider{Name: "sp", Kind: KindSurplus, MinDiscount: nil, ZDR: false})
+	})
+	write(t, s, func(ctx context.Context, tx *Tx) error {
+		ps, err := tx.Providers(ctx)
+		if err != nil {
+			return err
+		}
+		for _, p := range ps {
+			if p.Name == "sp" && (p.MinDiscount != nil || p.ZDR) {
+				t.Errorf("updated sp = %+v, want min_discount=nil zdr=false", p)
+			}
+		}
+		return nil
+	})
+}
+
 func TestAliases(t *testing.T) {
 	ctx := context.Background()
 	s := openSealed(t)

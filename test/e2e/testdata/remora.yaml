@@ -9,6 +9,8 @@ providers:
   - {name: cool-b, kind: openai-compatible, base_url: http://fakes:9090/u/cool-b, allow_private_network: true, keys: [{name: main, value: env:E2E_UPSTREAM_KEY}]}
   - {name: cost-a, kind: openai-compatible, base_url: http://fakes:9090/u/cost-a, allow_private_network: true, keys: [{name: main, value: env:E2E_UPSTREAM_KEY}]}
   - {name: cost-b, kind: openai-compatible, base_url: http://fakes:9090/u/cost-b, allow_private_network: true, keys: [{name: main, value: env:E2E_UPSTREAM_KEY}]}
+  - {name: sp, kind: surplus, min_discount: 30, keys: [{name: main, value: env:E2E_UPSTREAM_KEY}]}
+  - {name: sp-plain, kind: surplus, keys: [{name: main, value: env:E2E_UPSTREAM_KEY}]}
 aliases:
   - {name: fast, kind: chat, members: [up-a/m1, up-b/m1], capabilities: [structured_outputs, tools], context_window: 131072}
   - {name: inner, kind: chat, members: [up-a/m1]}
@@ -21,6 +23,7 @@ aliases:
   - {name: spread-lu, kind: chat, members: [up-a/lu, up-b/lu, up-c/lu], strategy: least-used}
   - {name: spread-fb, kind: chat, members: [up-a/fb, up-b/fb], strategy: least-used}
   - {name: cost, kind: chat, members: [cost-a/gpt-x1]}
+  - {name: sp-chat, kind: chat, members: [sp/m1, up-a/m1]}
 keys:
   - {name: full, value: env:E2E_KEY_FULL, allow: ["*"]}
   - {name: limited, value: env:E2E_KEY_LIMITED, allow: [fast, "up-a/*"]}

@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	schemaVersion = 2
+	schemaVersion = 3
 	replayWindow  = 15 * time.Minute
 )
 
@@ -46,6 +46,25 @@ CREATE TABLE minute (
 ) WITHOUT ROWID;
 CREATE TABLE seen (id TEXT PRIMARY KEY, ts INTEGER NOT NULL) WITHOUT ROWID;
 CREATE INDEX seen_ts ON seen(ts);
+CREATE TABLE unpriced_cost (
+    id TEXT PRIMARY KEY,
+    ts INTEGER NOT NULL,
+    bucket_unix_min INTEGER NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    vk_id TEXT NOT NULL,
+    rule_id TEXT NOT NULL,
+    key_id TEXT NOT NULL,
+    fallback INTEGER NOT NULL,
+    equivalent_usd REAL NULL
+) WITHOUT ROWID;
+CREATE INDEX unpriced_cost_ts ON unpriced_cost(ts);
+CREATE TABLE pending_settle (
+    id TEXT PRIMARY KEY,
+    actual_usd REAL NOT NULL,
+    ts INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX pending_settle_ts ON pending_settle(ts);
 CREATE TABLE cursor (name TEXT PRIMARY KEY, ts TEXT NOT NULL, id TEXT NOT NULL) WITHOUT ROWID;`
 
 // Store holds the derived rollup, with a single SQLite connection serializing writes.
@@ -167,9 +186,15 @@ func (s *Store) prune(ctx context.Context, now time.Time, rawRetentionDays int, 
 		if _, err := tx.ExecContext(ctx, `DELETE FROM minute WHERE bucket_unix_min < ?`, unixMinute(cutoff)); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM unpriced_cost WHERE bucket_unix_min < ?`, unixMinute(cutoff)); err != nil {
+			return err
+		}
 		// Use insertion time, not request time: historical pages can overlap too.
 		if seenBefore.Before(cutoff) {
 			seenBefore = cutoff
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM pending_settle WHERE ts < ?`, seenBefore.Unix()); err != nil {
+			return err
 		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM seen WHERE ts < ?`, seenBefore.Unix())
 		return err

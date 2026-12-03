@@ -3,6 +3,7 @@ package bifrost
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"sort"
@@ -21,12 +22,13 @@ const (
 // Provider is one front-door provider. BaseType "" is a standard provider; "openai" or "typesafe" makes a custom
 // provider on that base.
 type Provider struct {
-	Name                string
-	BaseType            string
-	BaseURL             string
-	AllowPrivateNetwork bool
-	AllowedRequests     []string      // custom_provider_config.allowed_requests as {"<type>": true}; nil = omitted (all allowed)
-	RequestTimeout      time.Duration // network_config.default_request_timeout_in_seconds; 0 = 600 s
+	Name                 string
+	BaseType             string
+	BaseURL              string
+	AllowPrivateNetwork  bool
+	AllowedRequests      []string          // custom_provider_config.allowed_requests as {"<type>": true}; nil = omitted (all allowed)
+	RequestPathOverrides map[string]string // custom_provider_config.request_path_overrides; nil/empty = omitted
+	RequestTimeout       time.Duration     // network_config.default_request_timeout_in_seconds; 0 = 600 s
 }
 
 // Key is one upstream key of a provider. Value is write-only: lists leave it empty, and the engine refuses an update
@@ -50,9 +52,10 @@ type concurrencyAndBufferSize struct {
 }
 
 type customProviderConfig struct {
-	IsKeyLess        bool            `json:"is_key_less"`
-	BaseProviderType string          `json:"base_provider_type"`
-	AllowedRequests  map[string]bool `json:"allowed_requests,omitempty"`
+	IsKeyLess            bool              `json:"is_key_less"`
+	BaseProviderType     string            `json:"base_provider_type"`
+	AllowedRequests      map[string]bool   `json:"allowed_requests,omitempty"`
+	RequestPathOverrides map[string]string `json:"request_path_overrides,omitempty"`
 }
 
 type providerBody struct {
@@ -91,6 +94,9 @@ func providerWire(p Provider) providerBody {
 				cfg.AllowedRequests[r] = true
 			}
 		}
+		if len(p.RequestPathOverrides) > 0 {
+			cfg.RequestPathOverrides = maps.Clone(p.RequestPathOverrides)
+		}
 		b.CustomProviderConfig = cfg
 	}
 	return b
@@ -113,6 +119,9 @@ func providerFromWire(a providerAnswer) Provider {
 				}
 			}
 			sort.Strings(p.AllowedRequests)
+		}
+		if len(cfg.RequestPathOverrides) > 0 {
+			p.RequestPathOverrides = maps.Clone(cfg.RequestPathOverrides)
 		}
 	}
 	return p

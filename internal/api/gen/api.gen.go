@@ -107,22 +107,22 @@ func (e AuditEntryPrincipal) Valid() bool {
 
 // Defines values for BillingMode.
 const (
-	Free         BillingMode = "free"
-	Metered      BillingMode = "metered"
-	Subscription BillingMode = "subscription"
-	Surplus      BillingMode = "surplus"
+	BillingModeFree         BillingMode = "free"
+	BillingModeMetered      BillingMode = "metered"
+	BillingModeSubscription BillingMode = "subscription"
+	BillingModeSurplus      BillingMode = "surplus"
 )
 
 // Valid indicates whether the value is a known member of the BillingMode enum.
 func (e BillingMode) Valid() bool {
 	switch e {
-	case Free:
+	case BillingModeFree:
 		return true
-	case Metered:
+	case BillingModeMetered:
 		return true
-	case Subscription:
+	case BillingModeSubscription:
 		return true
-	case Surplus:
+	case BillingModeSurplus:
 		return true
 	default:
 		return false
@@ -287,22 +287,25 @@ func (e LogEntryStatus) Valid() bool {
 
 // Defines values for ProviderKind.
 const (
-	Builtin            ProviderKind = "builtin"
-	OpenaiCompatible   ProviderKind = "openai-compatible"
-	Soniox             ProviderKind = "soniox"
-	TypesafeCompatible ProviderKind = "typesafe-compatible"
+	ProviderKindBuiltin            ProviderKind = "builtin"
+	ProviderKindOpenaiCompatible   ProviderKind = "openai-compatible"
+	ProviderKindSoniox             ProviderKind = "soniox"
+	ProviderKindSurplus            ProviderKind = "surplus"
+	ProviderKindTypesafeCompatible ProviderKind = "typesafe-compatible"
 )
 
 // Valid indicates whether the value is a known member of the ProviderKind enum.
 func (e ProviderKind) Valid() bool {
 	switch e {
-	case Builtin:
+	case ProviderKindBuiltin:
 		return true
-	case OpenaiCompatible:
+	case ProviderKindOpenaiCompatible:
 		return true
-	case Soniox:
+	case ProviderKindSoniox:
 		return true
-	case TypesafeCompatible:
+	case ProviderKindSurplus:
+		return true
+	case ProviderKindTypesafeCompatible:
 		return true
 	default:
 		return false
@@ -695,9 +698,10 @@ type BillingUpdate struct {
 
 // ChainTarget defines model for ChainTarget.
 type ChainTarget struct {
-	CoolingUntil *time.Time `json:"cooling_until,omitempty"`
-	Model        string     `json:"model"`
-	Provider     string     `json:"provider"`
+	CoolingUntil *time.Time   `json:"cooling_until,omitempty"`
+	Market       *MarketModel `json:"market,omitempty"`
+	Model        string       `json:"model"`
+	Provider     string       `json:"provider"`
 }
 
 // Change defines model for Change.
@@ -743,7 +747,9 @@ type ConfigRequest struct {
 
 // Cooling defines model for Cooling.
 type Cooling struct {
-	Aliases  []string  `json:"aliases"`
+	Aliases []string `json:"aliases"`
+
+	// Model Model id, or "*" when every model of the provider is cooling.
 	Model    string    `json:"model"`
 	Provider string    `json:"provider"`
 	Reason   string    `json:"reason"`
@@ -938,6 +944,29 @@ type LoginRequest struct {
 	Password string `json:"password"`
 }
 
+// MarketModel defines model for MarketModel.
+type MarketModel struct {
+	CacheRead        *float64     `json:"cache_read"`
+	CacheWrite       *float64     `json:"cache_write"`
+	DirectCacheRead  *float64     `json:"direct_cache_read"`
+	DirectCacheWrite *float64     `json:"direct_cache_write"`
+	DirectInput      *float64     `json:"direct_input"`
+	DirectOutput     *float64     `json:"direct_output"`
+	DiscountPct      *float64     `json:"discount_pct"`
+	HealthySellers   int          `json:"healthy_sellers"`
+	Input            *float64     `json:"input"`
+	Model            string       `json:"model"`
+	Output           *float64     `json:"output"`
+	Trend            *MarketTrend `json:"trend"`
+}
+
+// MarketTrend defines model for MarketTrend.
+type MarketTrend struct {
+	CurrentPct  float64 `json:"current_pct"`
+	Direction   string  `json:"direction"`
+	PreviousPct float64 `json:"previous_pct"`
+}
+
 // PasswordChange defines model for PasswordChange.
 type PasswordChange struct {
 	Current string `json:"current"`
@@ -972,12 +1001,18 @@ type PriceOverrideUpdate struct {
 
 // Provider defines model for Provider.
 type Provider struct {
-	AllowPrivateNetwork *bool          `json:"allow_private_network,omitempty"`
-	BaseUrl             *string        `json:"base_url,omitempty"`
-	KeyCount            *int           `json:"key_count,omitempty"`
-	Keys                *[]ProviderKey `json:"keys,omitempty"`
-	Kind                ProviderKind   `json:"kind"`
-	Name                string         `json:"name"`
+	AllowPrivateNetwork *bool `json:"allow_private_network,omitempty"`
+
+	// BalanceUsd Only for `surplus`; last read credit balance in USD, null before the first read.
+	BalanceUsd *float64       `json:"balance_usd"`
+	BaseUrl    *string        `json:"base_url,omitempty"`
+	KeyCount   *int           `json:"key_count,omitempty"`
+	Keys       *[]ProviderKey `json:"keys,omitempty"`
+	Kind       ProviderKind   `json:"kind"`
+
+	// MinDiscount Only for `surplus`; minimum discount percent (0–100, 0 or omitted means no floor).
+	MinDiscount *int   `json:"min_discount"`
+	Name        string `json:"name"`
 
 	// Status `down` when the last test failed or every model of the provider is cooling, `degraded` when some are
 	// cooling, `unknown` before the first test.
@@ -985,6 +1020,9 @@ type Provider struct {
 
 	// Type Only for `builtin`; the front door's provider, e.g. `openrouter`.
 	Type *string `json:"type,omitempty"`
+
+	// Zdr Only for `surplus`; route through zero-data-retention endpoints.
+	Zdr *bool `json:"zdr,omitempty"`
 }
 
 // ProviderKey defines model for ProviderKey.
@@ -1004,6 +1042,13 @@ type ProviderList struct {
 	Total int        `json:"total"`
 }
 
+// ProviderMarket defines model for ProviderMarket.
+type ProviderMarket struct {
+	Error     *string       `json:"error"`
+	FetchedAt *time.Time    `json:"fetched_at"`
+	Models    []MarketModel `json:"models"`
+}
+
 // ProviderStatus defines model for ProviderStatus.
 type ProviderStatus string
 
@@ -1020,9 +1065,18 @@ type QuotaAccount struct {
 	Quota   *QuotaSnapshot `json:"quota,omitempty"`
 }
 
+// QuotaBalance defines model for QuotaBalance.
+type QuotaBalance struct {
+	CheckedAt time.Time `json:"checked_at"`
+	CreditUsd float64   `json:"credit_usd"`
+	Error     *string   `json:"error"`
+	Provider  string    `json:"provider"`
+}
+
 // QuotaList defines model for QuotaList.
 type QuotaList struct {
-	Items []QuotaProvider `json:"items"`
+	Balances []QuotaBalance  `json:"balances"`
+	Items    []QuotaProvider `json:"items"`
 
 	// Total Matching accounts before paging.
 	Total int `json:"total"`
@@ -1965,6 +2019,11 @@ type ClientInterface interface {
 	//
 	// Corresponds with PUT /api/providers/{name} (the `UpdateProvider` operationId).
 	UpdateProvider(ctx context.Context, name ProviderName, body UpdateProviderJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetProviderMarket Get a Surplus provider's cached market prices.
+	//
+	// Corresponds with GET /api/providers/{name}/market (the `GetProviderMarket` operationId).
+	GetProviderMarket(ctx context.Context, name ProviderName, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetProviderModels Get a provider's known models as provider/model references.
 	//
@@ -3044,6 +3103,21 @@ func (c *Client) UpdateProviderWithBody(ctx context.Context, name ProviderName, 
 // Corresponds with PUT /api/providers/{name} (the `UpdateProvider` operationId).
 func (c *Client) UpdateProvider(ctx context.Context, name ProviderName, body UpdateProviderJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUpdateProviderRequest(c.Server, name, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetProviderMarket Get a Surplus provider's cached market prices.
+//
+// Corresponds with GET /api/providers/{name}/market (the `GetProviderMarket` operationId).
+func (c *Client) GetProviderMarket(ctx context.Context, name ProviderName, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetProviderMarketRequest(c.Server, name)
 	if err != nil {
 		return nil, err
 	}
@@ -5427,6 +5501,40 @@ func NewUpdateProviderRequestWithBody(server string, name ProviderName, contentT
 	return req, nil
 }
 
+// NewGetProviderMarketRequest constructs an http.Request for the GetProviderMarket method
+func NewGetProviderMarketRequest(server string, name ProviderName) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/providers/" + pathParam0 + "/market"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetProviderModelsRequest constructs an http.Request for the GetProviderModels method
 func NewGetProviderModelsRequest(server string, name ProviderName) (*http.Request, error) {
 	var err error
@@ -6453,6 +6561,13 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with PUT /api/providers/{name} (the `UpdateProvider` operationId).
 	UpdateProviderWithResponse(ctx context.Context, name ProviderName, body UpdateProviderJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateProviderResponse, error)
+
+	// GetProviderMarketWithResponse Get a Surplus provider's cached market prices.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/providers/{name}/market (the `GetProviderMarket` operationId).
+	GetProviderMarketWithResponse(ctx context.Context, name ProviderName, reqEditors ...RequestEditorFn) (*GetProviderMarketResponse, error)
 
 	// GetProviderModelsWithResponse Get a provider's known models as provider/model references.
 	//
@@ -8698,6 +8813,61 @@ func (r UpdateProviderResponse) ContentType() string {
 	return ""
 }
 
+type GetProviderMarketResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ProviderMarket
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetProviderMarketResponse) GetJSON200() *ProviderMarket {
+	return r.JSON200
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r GetProviderMarketResponse) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r GetProviderMarketResponse) GetJSONDefault() *Error {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r GetProviderMarketResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetProviderMarketResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetProviderMarketResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetProviderMarketResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type GetProviderModelsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -9992,6 +10162,19 @@ func (c *ClientWithResponses) UpdateProviderWithResponse(ctx context.Context, na
 		return nil, err
 	}
 	return ParseUpdateProviderResponse(rsp)
+}
+
+// GetProviderMarketWithResponse Get a Surplus provider's cached market prices.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/providers/{name}/market (the `GetProviderMarket` operationId).
+func (c *ClientWithResponses) GetProviderMarketWithResponse(ctx context.Context, name ProviderName, reqEditors ...RequestEditorFn) (*GetProviderMarketResponse, error) {
+	rsp, err := c.GetProviderMarket(ctx, name, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetProviderMarketResponse(rsp)
 }
 
 // GetProviderModelsWithResponse Get a provider's known models as provider/model references.
@@ -11685,6 +11868,46 @@ func ParseUpdateProviderResponse(rsp *http.Response) (*UpdateProviderResponse, e
 	return response, nil
 }
 
+// ParseGetProviderMarketResponse parses an HTTP response from a GetProviderMarketWithResponse call
+func ParseGetProviderMarketResponse(rsp *http.Response) (*GetProviderMarketResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetProviderMarketResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ProviderMarket
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseGetProviderModelsResponse parses an HTTP response from a GetProviderModelsWithResponse call
 func ParseGetProviderModelsResponse(rsp *http.Response) (*GetProviderModelsResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -12160,6 +12383,9 @@ type ServerInterface interface {
 	// UpdateProvider Replace a provider. Keys sent without a value keep their stored secret.
 	// (PUT /api/providers/{name})
 	UpdateProvider(w http.ResponseWriter, r *http.Request, name ProviderName)
+	// GetProviderMarket Get a Surplus provider's cached market prices.
+	// (GET /api/providers/{name}/market)
+	GetProviderMarket(w http.ResponseWriter, r *http.Request, name ProviderName)
 	// GetProviderModels Get a provider's known models as provider/model references.
 	// (GET /api/providers/{name}/models)
 	GetProviderModels(w http.ResponseWriter, r *http.Request, name ProviderName)
@@ -13604,6 +13830,32 @@ func (siw *ServerInterfaceWrapper) UpdateProvider(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// GetProviderMarket operation middleware
+func (siw *ServerInterfaceWrapper) GetProviderMarket(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name ProviderName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetProviderMarket(w, r, name)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetProviderModels operation middleware
 func (siw *ServerInterfaceWrapper) GetProviderModels(w http.ResponseWriter, r *http.Request) {
 
@@ -14111,6 +14363,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/providers/{name}", wrapper.GetProvider)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/providers/{name}", wrapper.UpdateProvider)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/providers/{name}/models", wrapper.GetProviderModels)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/providers/{name}/market", wrapper.GetProviderMarket)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/providers/{name}/test", wrapper.TestProvider)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/accounts", wrapper.ListAccounts)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/accounts/pool", wrapper.GetAccountPool)
@@ -15970,6 +16223,59 @@ func (response UpdateProviderdefaultJSONResponse) VisitUpdateProviderResponse(w 
 	return err
 }
 
+type GetProviderMarketRequestObject struct {
+	Name ProviderName `json:"name"`
+}
+
+type GetProviderMarketResponseObject interface {
+	VisitGetProviderMarketResponse(w http.ResponseWriter) error
+}
+
+type GetProviderMarket200JSONResponse ProviderMarket
+
+func (response GetProviderMarket200JSONResponse) VisitGetProviderMarketResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProviderMarket404JSONResponse struct{ ErrorJSONResponse }
+
+func (response GetProviderMarket404JSONResponse) VisitGetProviderMarketResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetProviderMarketdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response GetProviderMarketdefaultJSONResponse) VisitGetProviderMarketResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetProviderModelsRequestObject struct {
 	Name ProviderName `json:"name"`
 }
@@ -16514,6 +16820,9 @@ type StrictServerInterface interface {
 	// UpdateProvider Replace a provider. Keys sent without a value keep their stored secret.
 	// (PUT /api/providers/{name})
 	UpdateProvider(ctx context.Context, request UpdateProviderRequestObject) (UpdateProviderResponseObject, error)
+	// GetProviderMarket Get a Surplus provider's cached market prices.
+	// (GET /api/providers/{name}/market)
+	GetProviderMarket(ctx context.Context, request GetProviderMarketRequestObject) (GetProviderMarketResponseObject, error)
 	// GetProviderModels Get a provider's known models as provider/model references.
 	// (GET /api/providers/{name}/models)
 	GetProviderModels(ctx context.Context, request GetProviderModelsRequestObject) (GetProviderModelsResponseObject, error)
@@ -17835,6 +18144,32 @@ func (sh *strictHandler) UpdateProvider(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpdateProviderResponseObject); ok {
 		if err := validResponse.VisitUpdateProviderResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetProviderMarket operation middleware
+func (sh *strictHandler) GetProviderMarket(w http.ResponseWriter, r *http.Request, name ProviderName) {
+	var request GetProviderMarketRequestObject
+
+	request.Name = name
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetProviderMarket(ctx, request.(GetProviderMarketRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetProviderMarket")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetProviderMarketResponseObject); ok {
+		if err := validResponse.VisitGetProviderMarketResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

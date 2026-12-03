@@ -10,6 +10,7 @@ import { errorMessage } from "../../../lib/api";
 import { type ListSearch, PAGE_SIZES, parseListSearch } from "../../../lib/list-search";
 import { invalidateOps } from "../../../lib/query";
 import { ProviderQuota, type RefreshTarget } from "./-components/ProviderQuota";
+import { SurplusBalance } from "./-components/SurplusBalance";
 import { refreshSettled } from "./-lib/quota";
 
 type QuotaSearch = ListSearch & { provider?: string };
@@ -48,6 +49,7 @@ function QuotaPage() {
     refetchInterval: (query) => (waiting(query.state.data?.items ?? []) ? FAST_POLL_MS : SLOW_POLL_MS),
   });
   const providers = quota.data?.items ?? [];
+  const balances = quota.data?.balances ?? [];
   const providerOptions = useQuery({ ...getQuotaOptions({ query: { limit: 1 } }), enabled: provider !== undefined });
   const now = new Date(quota.dataUpdatedAt);
 
@@ -67,6 +69,12 @@ function QuotaPage() {
   };
   const busy = waiting(providers);
   const groups = providers.filter((p) => p.accounts.length > 0);
+  const filterProviders = [
+    ...new Set([
+      ...(providerOptions.data?.items ?? providers).map((p) => p.provider),
+      ...(providerOptions.data?.balances ?? balances).map((b) => b.provider),
+    ]),
+  ];
 
   return (
     <div className="flex flex-col gap-6">
@@ -74,6 +82,7 @@ function QuotaPage() {
         title="Quota"
         description="How much of each subscription account's quota is left, and when it resets."
       />
+      {balances.length > 0 ? <SurplusBalance balances={balances} now={now} /> : null}
       <DataList.Root>
         <DataList.Toolbar>
           <DataList.Search value={q} onChange={(next) => update({ q: next })} placeholder="Search accounts or plans" />
@@ -81,7 +90,7 @@ function QuotaPage() {
             <DataList.Filter
               label="Provider"
               value={provider}
-              options={(providerOptions.data?.items ?? providers).map((p) => ({ id: p.provider, label: p.provider }))}
+              options={filterProviders.map((id) => ({ id, label: id }))}
               onChange={(v) => update({ provider: v })}
             />
           </DataList.Filters>

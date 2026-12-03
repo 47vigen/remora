@@ -31,6 +31,7 @@ type Deps struct {
 	Pricer    Pricer        // inline pricer and effective billing modes, optional
 	Logs      LogSource     // the front door's request log
 	Quota     Quotas        // subscription accounts' quota, through NewQuota
+	Surplus   Surplus       // Surplus market, models and balances, optional
 	Tail      *bifrost.Tail // the one poller following it, fanned out to live log viewers
 	Audit     *store.Store
 	Auth      *auth.Service

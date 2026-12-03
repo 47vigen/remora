@@ -66,3 +66,12 @@ test("a member's thinking level shows as a chip beside its model", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Remove antigravity/gemini-3-flash(low)" }));
   expect(onRemove).toHaveBeenCalledWith("antigravity/gemini-3-flash(low)");
 });
+
+test("a provider-wide * cooling marks provider/model members with whole provider (no credit)", () => {
+  render(
+    <MemberList members={["sp/m", "up-a/m"]} cooling={new Set(["sp/*"])} onReorder={() => {}} onRemove={() => {}} />,
+  );
+  const [sp, up] = screen.getAllByRole("option");
+  expect(within(sp!).getByText("whole provider (no credit)")).toBeInTheDocument();
+  expect(within(up!).queryByText(/cooling|whole provider/)).toBeNull();
+});

@@ -114,3 +114,33 @@ test("chainNodes expands nested aliases, numbers models and marks the first one 
     { ref: "ghost", depth: 0, kind: "alias", problem: "unknown" },
   ]);
 });
+
+test("toAliasTargets keeps market and chainNodes matches provider/* cooling and market", () => {
+  const market = {
+    model: "m",
+    input: 0.9,
+    output: 1.8,
+    cache_read: null,
+    cache_write: null,
+    direct_input: 1,
+    direct_output: 2,
+    direct_cache_read: null,
+    direct_cache_write: null,
+    healthy_sellers: 3,
+    discount_pct: 10,
+    trend: null,
+  };
+  const targets = toAliasTargets([{ provider: "sp", model: "m", market }]);
+  expect(targets).toEqual([{ provider: "sp", model: "m", cooling: false, market }]);
+
+  const nodes = chainNodes(
+    ["sp/m"],
+    new Map(),
+    new Map([["sp/*", "2026-12-03T12:00:00Z"]]),
+    "fast",
+    new Map([["sp/m", market]]),
+  );
+  expect(nodes).toEqual([
+    { ref: "sp/m", depth: 0, kind: "model", position: 1, serving: false, coolingUntil: "2026-12-03T12:00:00Z", market },
+  ]);
+});

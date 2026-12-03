@@ -12,6 +12,7 @@ import (
 
 	"github.com/47vigen/remora/test/fakes/control"
 	"github.com/47vigen/remora/test/fakes/soniox"
+	"github.com/47vigen/remora/test/fakes/surplus"
 )
 
 func do(t *testing.T, method, url, contentType string, body io.Reader) (int, []byte) {
@@ -80,5 +81,35 @@ func TestHandlerMountsSonioxFake(t *testing.T) {
 	}
 	if code, b := do(t, http.MethodGet, srv.URL+"/_control/upstreams/soniox/requests", "", nil); code != http.StatusOK || string(b) != "[]" {
 		t.Fatalf("requests after reset = %d %s", code, b)
+	}
+}
+
+func TestHandlerMountsSurplusFake(t *testing.T) {
+	srv := httptest.NewServer(newHandler())
+	t.Cleanup(srv.Close)
+
+	script, _ := json.Marshal(surplus.Script{MarketsStatus: http.StatusBadGateway})
+	if code, b := do(t, http.MethodPost, srv.URL+"/_control/surplus/a", "application/json", bytes.NewReader(script)); code != http.StatusNoContent {
+		t.Fatalf("post script = %d %s", code, b)
+	}
+	if code, _ := do(t, http.MethodGet, srv.URL+"/s/a/api/markets", "", nil); code != http.StatusBadGateway {
+		t.Fatalf("markets = %d, want 502", code)
+	}
+	if code, b := do(t, http.MethodPost, srv.URL+"/s/a/min30/v1/chat/completions", "application/json", strings.NewReader(`{"model":"m1"}`)); code != http.StatusOK {
+		t.Fatalf("chat = %d %s", code, b)
+	}
+	code, b := do(t, http.MethodGet, srv.URL+"/_control/surplus/a/paths", "", nil)
+	if code != http.StatusOK || !strings.Contains(string(b), `"/min30/v1/chat/completions"`) {
+		t.Fatalf("paths = %d %s", code, b)
+	}
+
+	if code, _ := do(t, http.MethodPost, srv.URL+"/_control/reset", "", nil); code != http.StatusNoContent {
+		t.Fatalf("reset = %d", code)
+	}
+	if code, b := do(t, http.MethodGet, srv.URL+"/_control/surplus/a/paths", "", nil); code != http.StatusOK || string(bytes.TrimSpace(b)) != "[]" {
+		t.Fatalf("paths after reset = %d %s", code, b)
+	}
+	if code, _ := do(t, http.MethodGet, srv.URL+"/s/a/api/markets", "", nil); code != http.StatusOK {
+		t.Fatalf("markets after reset = %d, want 200", code)
 	}
 }

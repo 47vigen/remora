@@ -205,3 +205,56 @@ test("the alias editor shows actual, list-price, and saved cost over the last 24
   expect(screen.getByText("Saved")).toBeInTheDocument();
   expect(screen.getByText("$2.50")).toBeInTheDocument();
 });
+
+test("lists Surplus models in AddCombo, shows ChainPreview market prices, and marks sp/* cooling", async () => {
+  const spAlias = { name: "smart", kind: "chat", members: ["sp/alpha"], capabilities: [] };
+  renderRoute("/aliases/smart", (_req, url) => {
+    if (url.pathname === "/api/aliases/smart") return Response.json(spAlias);
+    if (url.pathname === "/api/aliases") return Response.json({ items: [spAlias], total: 1 });
+    if (url.pathname === "/api/providers")
+      return Response.json({ items: [{ name: "sp", kind: "surplus", key_count: 1, status: "ok" }], total: 1 });
+    if (url.pathname === "/api/providers/sp/models") return Response.json({ models: ["sp/alpha", "sp/beta"] });
+    if (url.pathname === "/api/accounts") return Response.json({ items: [], total: 0 });
+    if (url.pathname === "/api/cooling")
+      return Response.json({
+        items: [{ provider: "sp", model: "*", until: "2026-12-03T12:00:00Z", reason: "402", aliases: ["smart"] }],
+        total: 1,
+      });
+    if (url.pathname === "/api/aliases/compile")
+      return Response.json({
+        targets: [
+          {
+            provider: "sp",
+            model: "alpha",
+            cooling_until: "2026-12-03T12:00:00Z",
+            market: {
+              model: "alpha",
+              input: 0.9,
+              output: 1.8,
+              cache_read: null,
+              cache_write: null,
+              direct_input: 1,
+              direct_output: 2,
+              direct_cache_read: null,
+              direct_cache_write: null,
+              healthy_sellers: 5,
+              discount_pct: 10,
+              trend: null,
+            },
+          },
+        ],
+      });
+    if (url.pathname === "/api/stats") return Response.json({ groups: [] });
+  });
+
+  const members = await screen.findByRole("listbox", { name: "Members" });
+  expect(await within(members).findByText("whole provider (no credit)")).toBeInTheDocument();
+
+  const preview = screen.getByRole("heading", { name: "Fallback chain" }).closest("section")!;
+  await waitFor(() => expect(within(preview).getByText(/5 sellers/)).toBeInTheDocument());
+  expect(within(preview).getByText(/\$0\.90/)).toBeInTheDocument();
+
+  const box = screen.getByRole("combobox", { name: "Add member" });
+  await userEvent.type(box, "beta");
+  expect(await screen.findByRole("option", { name: "sp/beta" })).toBeInTheDocument();
+});

@@ -33,7 +33,15 @@ const (
 	breakerThreshold = 5
 	breakerWindow    = 60 * time.Second
 	breakerCooldown  = 30 * time.Second
+	marketCooldown   = 60 * time.Second
 	maxCooldown      = 24 * time.Hour
+
+	// Wire error codes matching internal/surplus/errors.go (kept unexported here to avoid a package cycle
+	// through store -> cooling and surplus -> prices -> store).
+	errMinimumDiscountNotMet         = "minimum_discount_not_met"
+	errMinimumDiscountSupplyCooldown = "minimum_discount_supply_cooldown"
+	errNoHealthySellers              = "no_healthy_sellers"
+	errNoHealthyTrustedSellers       = "no_healthy_trusted_sellers"
 )
 
 // Config tunes when a member cools and for how long. Zero fields take the defaults above.
@@ -43,6 +51,8 @@ type Config struct {
 	Default   time.Duration // cooldown when the upstream sent no retry hint
 	// SubscriptionDefault replaces Default for a subscription member's failure without a retry hint.
 	SubscriptionDefault time.Duration
+	// ProviderWide reports whether a 402 on provider cools every model of that provider (Target{provider, "*"}).
+	ProviderWide func(provider string) bool
 }
 
 // Event is one failed upstream attempt. Target is in user names (provider and model as the user wrote them).
@@ -51,6 +61,7 @@ type Event struct {
 	At         time.Time // when the request started
 	Target     alias.Target
 	StatusCode int
+	ErrorCode  string        // upstream error.code when present
 	RetryAfter time.Duration // 0 when the upstream gave no hint
 	// Subscription marks a failure of a subscription member, served through the OAuth engine.
 	Subscription bool
@@ -80,6 +91,7 @@ type Cooler struct {
 
 	mu       sync.Mutex
 	cooling  map[alias.Target]Cooling
+	started  map[alias.Target]time.Time   // when each active cooldown was started/extended
 	hits     map[alias.Target][]time.Time // recent 429s by Event.At, sorted
 	failures map[alias.Target][]time.Time // recent 5xx by Event.At, sorted
 	probing  map[alias.Target]bool
@@ -115,8 +127,9 @@ func New(cfg Config, apply func(context.Context) error, now func() time.Time, lo
 	}
 	return &Cooler{
 		cfg: cfg, apply: apply, now: now, log: log,
-		cooling: map[alias.Target]Cooling{}, hits: map[alias.Target][]time.Time{},
-		failures: map[alias.Target][]time.Time{}, probing: map[alias.Target]bool{},
+		cooling: map[alias.Target]Cooling{}, started: map[alias.Target]time.Time{},
+		hits: map[alias.Target][]time.Time{}, failures: map[alias.Target][]time.Time{},
+		probing: map[alias.Target]bool{},
 	}
 }
 
@@ -138,11 +151,32 @@ func (c *Cooler) Restore(ctx context.Context, storage Storage) error {
 
 func transient(code int) bool { return code >= 500 && code < 600 }
 
+func isMarketCooldown(e Event) bool {
+	if e.StatusCode == http.StatusNotFound && e.ErrorCode == errMinimumDiscountNotMet {
+		return true
+	}
+	if e.StatusCode == http.StatusServiceUnavailable {
+		switch e.ErrorCode {
+		case errMinimumDiscountSupplyCooldown, errNoHealthySellers, errNoHealthyTrustedSellers:
+			return true
+		}
+	}
+	return false
+}
+
 // Observe records an upstream failure and recompiles the aliases if it changes which members are cooling.
 func (c *Cooler) Observe(ctx context.Context, e Event) error {
 	c.mu.Lock()
 	switch {
+	case isMarketCooldown(e):
+		if e.RetryAfter <= 0 {
+			e.RetryAfter = marketCooldown
+		}
+		c.coolLocked(e, c.cooling[e.Target].Backoff)
 	case e.StatusCode == http.StatusPaymentRequired:
+		if c.cfg.ProviderWide != nil && c.cfg.ProviderWide(e.Target.Provider) {
+			e.Target = alias.Target{Provider: e.Target.Provider, Model: alias.AnyModel}
+		}
 		c.coolLocked(e, c.cooling[e.Target].Backoff)
 	case e.StatusCode == http.StatusTooManyRequests:
 		if countHit(c.hits, e.Target, e.At, c.cfg.Threshold, c.cfg.Window) {
@@ -151,6 +185,20 @@ func (c *Cooler) Observe(ctx context.Context, e Event) error {
 	case transient(e.StatusCode):
 		if _, open := c.cooling[e.Target]; !open && countHit(c.failures, e.Target, e.At, breakerThreshold, breakerWindow) {
 			c.coolLocked(e, breakerCooldown)
+		}
+	}
+	c.mu.Unlock()
+	return c.flush(ctx)
+}
+
+// Lift removes a cooling entry for t when it started before observedAt (or observedAt is zero), persists the change,
+// and recompiles aliases.
+func (c *Cooler) Lift(ctx context.Context, t alias.Target, observedAt time.Time) error {
+	c.mu.Lock()
+	if row, ok := c.cooling[t]; ok {
+		started := c.started[t]
+		if observedAt.IsZero() || started.Before(observedAt) {
+			c.removeLocked(ctx, t, row)
 		}
 	}
 	c.mu.Unlock()
@@ -172,9 +220,10 @@ func (c *Cooler) Admit(chain []alias.Target) (probe alias.Target, allowed bool) 
 	now := c.now()
 	for _, t := range chain {
 		row := c.cooling[t]
-		if row.Backoff == 0 {
+		wide, hasWide := c.cooling[alias.Target{Provider: t.Provider, Model: alias.AnyModel}]
+		if row.Backoff == 0 && (!hasWide || wide.Backoff == 0) {
 			allowed = true
-		} else if !now.Before(row.Until) && !c.probing[t] {
+		} else if row.Backoff > 0 && !now.Before(row.Until) && !c.probing[t] && (!hasWide || !now.Before(wide.Until)) {
 			c.probing[t] = true
 			return t, true
 		}
@@ -233,7 +282,7 @@ func (c *Cooler) Filter(chain []alias.Target) []alias.Target {
 	defer c.mu.Unlock()
 	out := make([]alias.Target, 0, len(chain))
 	for _, t := range chain {
-		if _, ok := c.cooling[t]; !ok {
+		if !c.isCoolingLocked(t) {
 			out = append(out, t)
 		}
 	}
@@ -241,7 +290,7 @@ func (c *Cooler) Filter(chain []alias.Target) []alias.Target {
 		return out
 	}
 	for _, t := range chain {
-		if c.cooling[t].Backoff == 0 {
+		if !c.isBreakerLocked(t) {
 			out = append(out, t)
 		}
 	}
@@ -249,6 +298,21 @@ func (c *Cooler) Filter(chain []alias.Target) []alias.Target {
 		return slices.Clone(chain)
 	}
 	return out
+}
+
+func (c *Cooler) isCoolingLocked(t alias.Target) bool {
+	if _, ok := c.cooling[t]; ok {
+		return true
+	}
+	_, ok := c.cooling[alias.Target{Provider: t.Provider, Model: alias.AnyModel}]
+	return ok
+}
+
+func (c *Cooler) isBreakerLocked(t alias.Target) bool {
+	if c.cooling[t].Backoff > 0 {
+		return true
+	}
+	return c.cooling[alias.Target{Provider: t.Provider, Model: alias.AnyModel}].Backoff > 0
 }
 
 // Snapshot lists the cooling members, soonest back first.
@@ -294,13 +358,15 @@ func (c *Cooler) coolLocked(e Event, backoff time.Duration) {
 	default:
 		d = c.cfg.Default
 	}
-	until := c.now().Add(d)
+	now := c.now()
+	until := now.Add(d)
 	reason := strconv.Itoa(e.StatusCode)
 	cur, cooling := c.cooling[e.Target]
 	if cooling && !until.After(cur.Until) {
 		return
 	}
 	c.cooling[e.Target] = Cooling{Target: e.Target, Until: until, Reason: reason, Backoff: backoff}
+	c.started[e.Target] = now
 	if backoff > 0 && cur.Backoff == 0 {
 		c.breakers++
 		delete(c.failures, e.Target)
@@ -316,6 +382,7 @@ func (c *Cooler) coolLocked(e Event, backoff time.Duration) {
 
 func (c *Cooler) removeLocked(ctx context.Context, t alias.Target, row Cooling) {
 	delete(c.cooling, t)
+	delete(c.started, t)
 	delete(c.hits, t)
 	delete(c.failures, t)
 	if row.Backoff > 0 {

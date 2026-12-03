@@ -21,14 +21,16 @@ const DefaultTick = 5 * time.Second
 var ErrFeedClosed = errors.New("cooling: log feed closed")
 
 // EventFrom turns a front-door log row, with its error details, into an Event. It reports false unless the row is an
-// upstream error: 402, 429, or 5xx (including request_timed_out/504 and provider_connection_failed/502).
+// upstream error: 404 minimum_discount_not_met, 402, 429, or 5xx (including request_timed_out/504 and
+// provider_connection_failed/502).
 // The front door records Retry-After separately from the error body, including for timed 503s and OAuth pool 429s.
 func EventFrom(l bifrost.Log) (Event, bool) {
 	if l.Status != "error" || l.Provider == "" || l.Model == "" {
 		return Event{}, false
 	}
 	code, retryAfter := l.Failure()
-	if code != http.StatusPaymentRequired && code != http.StatusTooManyRequests && !transient(code) {
+	errCode := l.FailureCode()
+	if !keepEvent(code, errCode) {
 		return Event{}, false
 	}
 	provider, model, ok := strings.Cut(cliproxyapi.UserRef(l.Provider, l.Model), "/")
@@ -37,8 +39,15 @@ func EventFrom(l bifrost.Log) (Event, bool) {
 	}
 	return Event{
 		ID: l.ID, At: l.Timestamp, Target: alias.Target{Provider: provider, Model: model},
-		StatusCode: code, RetryAfter: retryAfter, Subscription: l.Provider == bifrost.OAuthProvider,
+		StatusCode: code, ErrorCode: errCode, RetryAfter: retryAfter, Subscription: l.Provider == bifrost.OAuthProvider,
 	}, true
+}
+
+func keepEvent(statusCode int, errCode string) bool {
+	if statusCode == http.StatusNotFound && errCode == errMinimumDiscountNotMet {
+		return true
+	}
+	return statusCode == http.StatusPaymentRequired || statusCode == http.StatusTooManyRequests || transient(statusCode)
 }
 
 // RetryAfter parses a probe response's Retry-After, as delta-seconds or an HTTP date.

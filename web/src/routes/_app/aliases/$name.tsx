@@ -17,7 +17,7 @@ import {
   TagGroup,
   TextField,
 } from "@heroui/react";
-import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQueries, useQuery } from "@tanstack/react-query";
 import { createFileRoute, useBlocker, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 
@@ -25,6 +25,7 @@ import {
   createAliasMutation,
   deleteAliasMutation,
   getAliasOptions,
+  getProviderModelsOptions,
   getStatsOptions,
   listAccountsOptions,
   listAliasesOptions,
@@ -48,6 +49,7 @@ import {
   ALIAS_KINDS,
   ALIAS_STRATEGIES,
   type AliasDraft,
+  type AliasTarget,
   aliasFromDraft,
   CAPABILITY_SUGGESTIONS,
   chainNodes,
@@ -105,6 +107,13 @@ function AliasEditor({ initial, original }: { initial: AliasDraft; original: str
 
   const aliases = useQuery(listAliasesOptions({ query: { limit: MAX_LIMIT } }));
   const providers = useQuery(listProvidersOptions({ query: { limit: MAX_LIMIT } }));
+  const surplusProviders = useMemo(
+    () => (providers.data?.items ?? []).filter((p) => p.kind === "surplus"),
+    [providers.data],
+  );
+  const surplusModels = useQueries({
+    queries: surplusProviders.map((p) => getProviderModelsOptions({ path: { name: p.name } })),
+  });
   const accounts = useQuery(listAccountsOptions({ query: { limit: MAX_LIMIT } }));
   const cooling = useQuery(listCoolingOptions({ query: { limit: MAX_LIMIT } }));
   const now = useNow(STATS_REFRESH_MS);
@@ -128,8 +137,11 @@ function AliasEditor({ initial, original }: { initial: AliasDraft; original: str
   const aliasUnpriced = aliasSummary ? Math.max(aliasSummary.unpriced.actual, aliasSummary.unpriced.equivalent) : 0;
 
   const options = useMemo(() => {
+    const surplusByName = new Map(surplusProviders.map((p, i) => [p.name, surplusModels[i]?.data?.models ?? []]));
     const sources: ModelSource[] = [
-      ...(providers.data?.items ?? []).map((p) => ({ name: p.name })),
+      ...(providers.data?.items ?? []).map((p) =>
+        p.kind === "surplus" ? { name: p.name, models: surplusByName.get(p.name) } : { name: p.name },
+      ),
       ...(accounts.data?.items ?? []).map((a) => ({ name: a.provider, models: a.models })),
     ];
     const all = memberOptions(
@@ -142,13 +154,18 @@ function AliasEditor({ initial, original }: { initial: AliasDraft; original: str
       { title: "Aliases", items: all.aliases.filter((a) => !taken.has(a)) },
       { title: "Provider models", items: all.models.filter((m) => !taken.has(m)) },
     ];
-  }, [aliases.data, providers.data, accounts.data, draft.members, draft.name]);
+  }, [aliases.data, providers.data, surplusProviders, surplusModels, accounts.data, draft.members, draft.name]);
   const coolingUntil = useMemo(() => {
     const until = new Map((cooling.data?.items ?? []).map((c) => [`${c.provider}/${c.model}`, c.until]));
     for (const t of preview.chain ?? []) if (t.coolingUntil) until.set(`${t.provider}/${t.model}`, t.coolingUntil);
     return until;
   }, [cooling.data, preview.chain]);
   const coolingRefs = useMemo(() => new Set(coolingUntil.keys()), [coolingUntil]);
+  const marketByRef = useMemo(() => {
+    const map = new Map<string, NonNullable<AliasTarget["market"]>>();
+    for (const t of preview.chain ?? []) if (t.market) map.set(`${t.provider}/${t.model}`, t.market);
+    return map;
+  }, [preview.chain]);
   const nodes = useMemo(
     () =>
       chainNodes(
@@ -156,8 +173,9 @@ function AliasEditor({ initial, original }: { initial: AliasDraft; original: str
         new Map((aliases.data?.items ?? []).map((a) => [a.name, a.members])),
         coolingUntil,
         draft.name.trim(),
+        marketByRef,
       ),
-    [draft.members, draft.name, aliases.data, coolingUntil],
+    [draft.members, draft.name, aliases.data, coolingUntil, marketByRef],
   );
   const isDirty = JSON.stringify(draft) !== JSON.stringify(savedDraft);
   const canSave = original === undefined || isDirty;

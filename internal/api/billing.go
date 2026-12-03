@@ -14,38 +14,41 @@ import (
 	"github.com/47vigen/remora/internal/store"
 )
 
-func defaultBillingMode(provider string) gen.BillingMode {
+func defaultBillingMode(provider string, kinds map[string]string) gen.BillingMode {
 	if isSubscription(provider) {
-		return gen.Subscription
+		return gen.BillingModeSubscription
 	}
-	return gen.Metered
+	if kinds[provider] == string(store.KindSurplus) {
+		return gen.BillingModeSurplus
+	}
+	return gen.BillingModeMetered
 }
 
-func (s *Server) knownBillingProviders(ctx context.Context) ([]string, map[string]bool, error) {
+func (s *Server) knownBillingProviders(ctx context.Context) ([]string, map[string]string, error) {
 	ps, err := s.d.Providers.List(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	seen := make(map[string]bool, len(ps)+len(cliproxyapi.Providers()))
+	kinds := make(map[string]string, len(ps)+len(cliproxyapi.Providers()))
 	names := make([]string, 0, len(ps)+len(cliproxyapi.Providers()))
 	for _, p := range ps {
-		if !seen[p.Name] {
-			seen[p.Name] = true
+		if _, ok := kinds[p.Name]; !ok {
+			kinds[p.Name] = p.Kind
 			names = append(names, p.Name)
 		}
 	}
 	for _, p := range cliproxyapi.Providers() {
-		if !seen[p.Name] {
-			seen[p.Name] = true
+		if _, ok := kinds[p.Name]; !ok {
+			kinds[p.Name] = ""
 			names = append(names, p.Name)
 		}
 	}
 	slices.Sort(names)
-	return names, seen, nil
+	return names, kinds, nil
 }
 
 func (s *Server) billingList(ctx context.Context) (gen.BillingList, error) {
-	names, _, err := s.knownBillingProviders(ctx)
+	names, kinds, err := s.knownBillingProviders(ctx)
 	if err != nil {
 		return gen.BillingList{}, err
 	}
@@ -59,7 +62,7 @@ func (s *Server) billingList(ctx context.Context) (gen.BillingList, error) {
 	}
 	items := make([]gen.BillingItem, 0, len(names))
 	for _, name := range names {
-		defMode := defaultBillingMode(name)
+		defMode := defaultBillingMode(name, kinds)
 		item := gen.BillingItem{
 			Provider: name,
 			Mode:     defMode,
@@ -134,14 +137,15 @@ func (s *Server) SetBilling(ctx context.Context, req gen.SetBillingRequestObject
 	if req.Body == nil || req.Body.Items == nil {
 		return nil, badRequest("items is required")
 	}
-	_, known, err := s.knownBillingProviders(ctx)
+	_, kinds, err := s.knownBillingProviders(ctx)
 	if err != nil {
 		return nil, err
 	}
 	seen := make(map[string]bool, len(req.Body.Items))
 	overrides := make([]store.Billing, 0, len(req.Body.Items))
 	for _, item := range req.Body.Items {
-		if !known[item.Provider] {
+		kind, known := kinds[item.Provider]
+		if !known {
 			return nil, badRequest(fmt.Sprintf("provider %q is not a provider or a subscription provider", item.Provider))
 		}
 		if seen[item.Provider] {
@@ -150,19 +154,23 @@ func (s *Server) SetBilling(ctx context.Context, req gen.SetBillingRequestObject
 		seen[item.Provider] = true
 
 		switch item.Mode {
-		case gen.Metered, gen.Subscription, gen.Free:
+		case gen.BillingModeMetered, gen.BillingModeSubscription, gen.BillingModeFree:
+		case gen.BillingModeSurplus:
+			if kind != string(store.KindSurplus) {
+				return nil, badRequest(fmt.Sprintf("mode must be one of metered, subscription, free; got %q", item.Mode))
+			}
 		default:
 			return nil, badRequest(fmt.Sprintf("mode must be one of metered, subscription, free; got %q", item.Mode))
 		}
 		if item.MonthlyFeeUsd != nil {
-			if item.Mode != gen.Subscription {
+			if item.Mode != gen.BillingModeSubscription {
 				return nil, badRequest("monthly_fee_usd applies to subscription billing only")
 			}
 			if math.IsNaN(*item.MonthlyFeeUsd) || math.IsInf(*item.MonthlyFeeUsd, 0) || *item.MonthlyFeeUsd < 0 {
 				return nil, badRequest("monthly_fee_usd must be non-negative")
 			}
 		}
-		if item.Mode == defaultBillingMode(item.Provider) && item.MonthlyFeeUsd == nil {
+		if item.Mode == defaultBillingMode(item.Provider, kinds) && item.MonthlyFeeUsd == nil {
 			continue
 		}
 		overrides = append(overrides, store.Billing{

@@ -270,6 +270,26 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /api/providers/{name}/market:
+    parameters:
+      - $ref: "#/components/parameters/ProviderName"
+    get:
+      tags: [providers]
+      operationId: getProviderMarket
+      x-remora-scope: read
+      summary: Get a Surplus provider's cached market prices.
+      responses:
+        "200":
+          description: The cached market snapshot, or empty models before the first read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderMarket"
+        "404":
+          $ref: "#/components/responses/Error"
+        default:
+          $ref: "#/components/responses/Error"
+
   /api/providers/{name}/test:
     parameters:
       - $ref: "#/components/parameters/ProviderName"
@@ -1430,7 +1450,7 @@ components:
 
     ProviderKind:
       type: string
-      enum: [builtin, openai-compatible, typesafe-compatible, soniox]
+      enum: [builtin, openai-compatible, typesafe-compatible, soniox, surplus]
     ProviderStatus:
       type: string
       enum: [ok, degraded, down, unknown]
@@ -1459,6 +1479,19 @@ components:
           type: string
         allow_private_network:
           type: boolean
+        min_discount:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 100
+          description: Only for `surplus`; minimum discount percent (0–100, 0 or omitted means no floor).
+        zdr:
+          type: boolean
+          description: Only for `surplus`; route through zero-data-retention endpoints.
+        balance_usd:
+          type: [number, "null"]
+          format: double
+          readOnly: true
+          description: Only for `surplus`; last read credit balance in USD, null before the first read.
         key_count:
           type: integer
           readOnly: true
@@ -1473,6 +1506,82 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ProviderKey"
+    MarketTrend:
+      type: object
+      required: [current_pct, previous_pct, direction]
+      properties:
+        current_pct:
+          type: number
+          format: double
+        previous_pct:
+          type: number
+          format: double
+        direction:
+          type: string
+    MarketModel:
+      type: object
+      required:
+        - model
+        - input
+        - output
+        - cache_read
+        - cache_write
+        - direct_input
+        - direct_output
+        - direct_cache_read
+        - direct_cache_write
+        - healthy_sellers
+        - discount_pct
+        - trend
+      properties:
+        model:
+          type: string
+        input:
+          type: [number, "null"]
+          format: double
+        output:
+          type: [number, "null"]
+          format: double
+        cache_read:
+          type: [number, "null"]
+          format: double
+        cache_write:
+          type: [number, "null"]
+          format: double
+        direct_input:
+          type: [number, "null"]
+          format: double
+        direct_output:
+          type: [number, "null"]
+          format: double
+        direct_cache_read:
+          type: [number, "null"]
+          format: double
+        direct_cache_write:
+          type: [number, "null"]
+          format: double
+        healthy_sellers:
+          type: integer
+        discount_pct:
+          type: [number, "null"]
+          format: double
+        trend:
+          anyOf:
+            - $ref: "#/components/schemas/MarketTrend"
+            - type: "null"
+    ProviderMarket:
+      type: object
+      required: [fetched_at, error, models]
+      properties:
+        fetched_at:
+          type: [string, "null"]
+          format: date-time
+        error:
+          type: [string, "null"]
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/MarketModel"
     ProviderList:
       type: object
       required: [items, total]
@@ -1614,9 +1723,23 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/QuotaAccount"
+    QuotaBalance:
+      type: object
+      required: [provider, credit_usd, checked_at, error]
+      properties:
+        provider:
+          type: string
+        credit_usd:
+          type: number
+          format: double
+        checked_at:
+          type: string
+          format: date-time
+        error:
+          type: [string, "null"]
     QuotaList:
       type: object
-      required: [items, total]
+      required: [items, total, balances]
       properties:
         items:
           type: array
@@ -1625,6 +1748,10 @@ components:
         total:
           type: integer
           description: Matching accounts before paging.
+        balances:
+          type: array
+          items:
+            $ref: "#/components/schemas/QuotaBalance"
     QuotaRefresh:
       type: object
       description: Exactly one of account_id and provider.
@@ -1817,6 +1944,8 @@ components:
         cooling_until:
           type: string
           format: date-time
+        market:
+          $ref: "#/components/schemas/MarketModel"
     AliasChain:
       type: object
       required: [targets]
@@ -1833,6 +1962,7 @@ components:
           type: string
         model:
           type: string
+          description: Model id, or "*" when every model of the provider is cooling.
         until:
           type: string
           format: date-time

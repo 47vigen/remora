@@ -1,7 +1,7 @@
 import { providerKinds, subscriptionRows } from "./providers-list";
 
 test("a display group maps to all its provider kinds", () => {
-  expect(providerKinds("api_key")).toEqual(["builtin", "openai-compatible"]);
+  expect(providerKinds("api_key")).toEqual(["builtin", "openai-compatible", "surplus"]);
   expect(providerKinds("decisions")).toEqual(["typesafe-compatible"]);
 });
 

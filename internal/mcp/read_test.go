@@ -230,3 +230,22 @@ func TestStatsToolReturnsCostFields(t *testing.T) {
 		t.Errorf("unpriced = %v", unpriced)
 	}
 }
+
+func TestInspectToolDescriptions(t *testing.T) {
+	f := newFakeAPI(t)
+	cs := f.session(t)
+	tools, err := cs.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	descs := map[string]string{}
+	for _, tool := range tools.Tools {
+		descs[tool.Name] = strings.ToLower(tool.Description)
+	}
+	if d := descs["remora_inspect"]; !strings.Contains(d, "market") || !strings.Contains(d, "balance") {
+		t.Errorf("remora_inspect description = %q, want mention of market and balance", descs["remora_inspect"])
+	}
+	if d := descs["remora_alias_compile"]; !strings.Contains(d, "market") {
+		t.Errorf("remora_alias_compile description = %q, want mention of market", descs["remora_alias_compile"])
+	}
+}

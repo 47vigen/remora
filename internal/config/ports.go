@@ -21,6 +21,8 @@ type ProviderKey struct{ Name, Value string }
 type Provider struct {
 	Name, Kind, Type, BaseURL string
 	AllowPrivateNetwork       bool
+	MinDiscount               *int
+	ZDR                       bool
 	Keys                      []ProviderKey
 }
 

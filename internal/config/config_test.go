@@ -99,6 +99,7 @@ func TestLoadOverrides(t *testing.T) {
 		StatsBackfillPace:   800 * time.Millisecond,
 		PricesURL:           DefaultPricesURL,
 		PricesInterval:      DefaultPricesInterval,
+		SurplusInterval:     DefaultSurplusInterval,
 	}
 	if c != want {
 		t.Errorf("Load = %+v, want %+v", c, want)
@@ -307,5 +308,40 @@ func TestPricesIntervalEnv(t *testing.T) {
 	}
 	if c.PricesURL != "" {
 		t.Errorf("PricesURL with explicit empty env = %q, want empty (off)", c.PricesURL)
+	}
+}
+
+func TestConfigSurplusInterval(t *testing.T) {
+	c, err := Load(envFrom(map[string]string{}))
+	if err != nil {
+		t.Fatalf("empty env: %v", err)
+	}
+	if c.SurplusInterval != 5*time.Minute {
+		t.Errorf("unset SurplusInterval = %v, want 5m", c.SurplusInterval)
+	}
+
+	c, err = Load(envFrom(map[string]string{
+		"REMORA_SURPLUS_INTERVAL":      "10m",
+		"REMORA_TEST_SURPLUS_BASE_URL": "http://127.0.0.1:8090/s/a",
+	}))
+	if err != nil {
+		t.Fatalf("10m: %v", err)
+	}
+	if c.SurplusInterval != 10*time.Minute {
+		t.Errorf("10m SurplusInterval = %v, want 10m", c.SurplusInterval)
+	}
+	if c.SurplusBaseURL != "http://127.0.0.1:8090/s/a" {
+		t.Errorf("SurplusBaseURL = %q", c.SurplusBaseURL)
+	}
+
+	for _, bad := range []string{"4m", "0", "x"} {
+		_, err := Load(envFrom(map[string]string{"REMORA_SURPLUS_INTERVAL": bad}))
+		if err == nil || !strings.Contains(err.Error(), "REMORA_SURPLUS_INTERVAL") || !strings.Contains(err.Error(), "want a duration of at least 5m") {
+			t.Errorf("REMORA_SURPLUS_INTERVAL=%q: err = %v, want REMORA_SURPLUS_INTERVAL: want a duration of at least 5m", bad, err)
+		}
+	}
+
+	if _, err := Load(envFrom(map[string]string{"REMORA_TEST_SURPLUS_BASE_URL": "ftp://x.test"})); err == nil || !strings.Contains(err.Error(), "REMORA_TEST_SURPLUS_BASE_URL") {
+		t.Errorf("ftp surplus base URL: err = %v", err)
 	}
 }
