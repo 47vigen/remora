@@ -275,7 +275,7 @@ providers:
 billing:                      # subscription providers and overrides
   - provider: codex
     mode: subscription
-    monthly_fee_usd: 100
+    monthly_fee_usd: 20
 price_as:
   - {provider: some-provider, model: some-model, price_as: openai/gpt-x}
 aliases:
