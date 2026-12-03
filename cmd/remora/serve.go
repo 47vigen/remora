@@ -397,6 +397,10 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	px.Ready = rec.Synced
 	px.Picker = picker
 	px.Cooler, px.MaxAliasDepth = cooler, rec.MaxDepth
+	px.ChainHeaderTimeout = cfg.ChainHeaderTimeout
+	px.LookupAttempt = func(ctx context.Context, reqID string) (alias.Target, bool) {
+		return lookupAttemptedMember(ctx, fd, reqID, attemptLookupTimeout, attemptLookupPoll)
+	}
 	px.Charges = surplusCharges
 	px.Redact = st.RedactSecretsOr
 	// The OAuth engine's members are served as "remora-oauth/<name>/<model>"; clients see "<name>/<model>".
@@ -685,6 +689,91 @@ func withOAuth(r *reconcile.Reconciler, cfg config.Config, clientKey string) {
 // managementTimeout bounds one management call. A reconcile pass holds the store's write lock, so a stuck engine
 // must not hold it for long.
 const managementTimeout = 30 * time.Second
+
+const (
+	// attemptLookupTimeout bounds inspecting the front door's request log for the in-flight/cancelled attempt
+	// after a multi-member chain hits ChainHeaderTimeout. Covers one 1s batch-writer flush with margin.
+	attemptLookupTimeout = 2 * time.Second
+	attemptLookupPoll    = 200 * time.Millisecond
+)
+
+// lookupAttemptedMember inspects the front door's request log for reqID (sent as X-Request-Id, which becomes the
+// primary row's id and each fallback row's parent_request_id) to find which member was being attempted when a
+// chain header timeout fired. Only rows in "processing" or "cancelled" status are attributed; an already-errored
+// primary row causes retries until the cancelled fallback flushes, and a miss returns false rather than blaming
+// an innocent member.
+func lookupAttemptedMember(ctx context.Context, logs bifrost.LogSource, reqID string, timeout, poll time.Duration) (alias.Target, bool) {
+	if logs == nil || reqID == "" {
+		return alias.Target{}, false
+	}
+	if timeout <= 0 {
+		timeout = attemptLookupTimeout
+	}
+	if poll <= 0 {
+		poll = attemptLookupPoll
+	}
+	lctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for {
+		target, found, retry := probeAttemptOnce(lctx, logs, reqID)
+		if found || !retry {
+			return target, found
+		}
+		timer := time.NewTimer(poll)
+		select {
+		case <-lctx.Done():
+			timer.Stop()
+			return alias.Target{}, false
+		case <-timer.C:
+		}
+	}
+}
+
+func probeAttemptOnce(ctx context.Context, logs bifrost.LogSource, reqID string) (target alias.Target, found, retry bool) {
+	page, err := logs.SearchLogs(ctx, bifrost.LogFilter{
+		ParentRequestID: reqID,
+		NoContent:       true,
+		Limit:           50,
+		SortBy:          "timestamp",
+		Order:           "desc",
+	})
+	if err == nil && len(page.Logs) > 0 {
+		var best bifrost.Log
+		var hasBest bool
+		for _, row := range page.Logs {
+			if row.Provider == "" || row.Model == "" {
+				continue
+			}
+			if row.Status != "processing" && row.Status != "cancelled" {
+				continue
+			}
+			if !hasBest || row.FallbackIndex > best.FallbackIndex {
+				best = row
+				hasBest = true
+			}
+		}
+		if hasBest {
+			return reconcile.FromEngineTarget(best.Provider, best.Model), true, false
+		}
+		return alias.Target{}, false, true
+	}
+
+	row, gerr := logs.GetLog(ctx, reqID)
+	if gerr == nil {
+		if row.Provider != "" && row.Model != "" && (row.Status == "processing" || row.Status == "cancelled") {
+			return reconcile.FromEngineTarget(row.Provider, row.Model), true, false
+		}
+		if row.Status == "error" {
+			// Primary already failed; the timed-out attempt is a fallback whose row may still be flushing.
+			return alias.Target{}, false, true
+		}
+		return alias.Target{}, false, false
+	}
+	if errors.Is(gerr, bifrost.ErrNotFound) {
+		return alias.Target{}, false, true
+	}
+	return alias.Target{}, false, false
+}
 
 // frontDoor is the front door's management client. Its transport ignores proxy environment variables: the engine is
 // on loopback.

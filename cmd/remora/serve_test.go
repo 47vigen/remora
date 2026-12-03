@@ -21,6 +21,7 @@ import (
 
 	"github.com/47vigen/remora/internal/alias"
 	"github.com/47vigen/remora/internal/config"
+	"github.com/47vigen/remora/internal/engine/bifrost"
 	"github.com/47vigen/remora/internal/reconcile"
 	"github.com/47vigen/remora/internal/reconcile/reconciletest"
 	"github.com/47vigen/remora/internal/stats"
@@ -493,4 +494,101 @@ func TestServeWiresCostRanker(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("market OnUpdate did not trigger rec.Sync")
 	}
+}
+
+type fakeAttemptLogs struct {
+	mu       sync.Mutex
+	searches int
+	searchFn func(call int, f bifrost.LogFilter) (bifrost.LogPage, error)
+	getFn    func(id string) (bifrost.Log, error)
+}
+
+func (f *fakeAttemptLogs) SearchLogs(_ context.Context, filter bifrost.LogFilter) (bifrost.LogPage, error) {
+	f.mu.Lock()
+	f.searches++
+	call := f.searches
+	fn := f.searchFn
+	f.mu.Unlock()
+	if fn == nil {
+		return bifrost.LogPage{}, nil
+	}
+	return fn(call, filter)
+}
+
+func (f *fakeAttemptLogs) GetLog(_ context.Context, id string) (bifrost.Log, error) {
+	if f.getFn == nil {
+		return bifrost.Log{}, bifrost.ErrNotFound
+	}
+	return f.getFn(id)
+}
+
+func TestLookupAttemptedMember(t *testing.T) {
+	t.Run("fallback_cancelled_oauth_mapped", func(t *testing.T) {
+		parent := "req-1"
+		logs := &fakeAttemptLogs{
+			searchFn: func(_ int, f bifrost.LogFilter) (bifrost.LogPage, error) {
+				if f.ParentRequestID != parent {
+					t.Errorf("ParentRequestID = %q, want %q", f.ParentRequestID, parent)
+				}
+				return bifrost.LogPage{Logs: []bifrost.Log{
+					{ID: "fb-1", ParentRequestID: &parent, FallbackIndex: 1, Provider: "up-b", Model: "m1", Status: "error"},
+					{ID: "fb-2", ParentRequestID: &parent, FallbackIndex: 2, Provider: bifrost.OAuthProvider, Model: "codex/gpt-5", Status: "cancelled"},
+				}}, nil
+			},
+			getFn: func(string) (bifrost.Log, error) {
+				return bifrost.Log{ID: parent, Provider: "up-a", Model: "m1", Status: "error"}, nil
+			},
+		}
+		got, ok := lookupAttemptedMember(t.Context(), logs, parent, 50*time.Millisecond, 5*time.Millisecond)
+		want := alias.Target{Provider: "codex", Model: "gpt-5"}
+		if !ok || got != want {
+			t.Fatalf("lookupAttemptedMember = (%+v, %v), want (%+v, true)", got, ok, want)
+		}
+	})
+
+	t.Run("primary_processing_returned", func(t *testing.T) {
+		logs := &fakeAttemptLogs{
+			getFn: func(id string) (bifrost.Log, error) {
+				return bifrost.Log{ID: id, Provider: "up-a", Model: "m1", Status: "processing"}, nil
+			},
+		}
+		got, ok := lookupAttemptedMember(t.Context(), logs, "req-2", 50*time.Millisecond, 5*time.Millisecond)
+		want := alias.Target{Provider: "up-a", Model: "m1"}
+		if !ok || got != want {
+			t.Fatalf("lookupAttemptedMember = (%+v, %v), want (%+v, true)", got, ok, want)
+		}
+	})
+
+	t.Run("retries_until_cancelled_fallback_flushes", func(t *testing.T) {
+		parent := "req-3"
+		logs := &fakeAttemptLogs{
+			searchFn: func(call int, _ bifrost.LogFilter) (bifrost.LogPage, error) {
+				if call < 2 {
+					return bifrost.LogPage{}, nil
+				}
+				return bifrost.LogPage{Logs: []bifrost.Log{
+					{ID: "fb-1", ParentRequestID: &parent, FallbackIndex: 1, Provider: "up-b", Model: "m1", Status: "cancelled"},
+				}}, nil
+			},
+			getFn: func(id string) (bifrost.Log, error) {
+				return bifrost.Log{ID: id, Provider: "up-a", Model: "m1", Status: "error"}, nil
+			},
+		}
+		got, ok := lookupAttemptedMember(t.Context(), logs, parent, 200*time.Millisecond, 5*time.Millisecond)
+		want := alias.Target{Provider: "up-b", Model: "m1"}
+		if !ok || got != want {
+			t.Fatalf("lookupAttemptedMember = (%+v, %v), want (%+v, true)", got, ok, want)
+		}
+	})
+
+	t.Run("errored_primary_without_fallback_returns_miss", func(t *testing.T) {
+		logs := &fakeAttemptLogs{
+			getFn: func(id string) (bifrost.Log, error) {
+				return bifrost.Log{ID: id, Provider: "up-a", Model: "m1", Status: "error"}, nil
+			},
+		}
+		if got, ok := lookupAttemptedMember(t.Context(), logs, "req-4", 25*time.Millisecond, 5*time.Millisecond); ok {
+			t.Fatalf("lookupAttemptedMember = (%+v, true), want miss when only primary errored", got)
+		}
+	})
 }

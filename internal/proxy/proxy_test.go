@@ -945,6 +945,179 @@ func TestProxy_HeaderTimeoutIgnoresClientCancellation(t *testing.T) {
 	}
 }
 
+func TestHeaderCapChargesAttemptedMember(t *testing.T) {
+	upA := alias.Target{Provider: "up-a", Model: "m1"}
+	upB := alias.Target{Provider: "up-b", Model: "m1"}
+
+	seedNearTrip := func(t *testing.T, c *cooling.Cooler, targets ...alias.Target) {
+		t.Helper()
+		now := time.Now()
+		for _, target := range targets {
+			for range 4 {
+				if err := c.Observe(t.Context(), cooling.Event{Target: target, At: now, StatusCode: http.StatusServiceUnavailable}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+
+	t.Run("charges_looked_up_fallback_member", func(t *testing.T) {
+		f := newFixture(t)
+		f.px.ChainHeaderTimeout = 100 * time.Millisecond
+		f.px.Cooler = cooling.New(cooling.Config{}, nil, nil, nil)
+		seedNearTrip(t, f.px.Cooler, upA, upB)
+
+		var lookedUpID string
+		f.px.LookupAttempt = func(_ context.Context, reqID string) (alias.Target, bool) {
+			lookedUpID = reqID
+			return upB, true
+		}
+		f.upstream(func(_ http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+			}
+		})
+
+		resp := f.do(t, http.MethodPost, "/v1/chat/completions", keyFull, "application/json", chatBody("fast"), nil)
+		if resp.StatusCode != http.StatusGatewayTimeout {
+			t.Fatalf("status = %d, want 504 (%s)", resp.StatusCode, resp.Body)
+		}
+		if gotReqID := f.seen().header.Get(headerRequestID); gotReqID == "" || lookedUpID != gotReqID {
+			t.Fatalf("LookupAttempt reqID = %q, upstream X-Request-Id = %q", lookedUpID, gotReqID)
+		}
+		rows := f.px.Cooler.Snapshot()
+		if len(rows) != 1 || rows[0].Target != upB || rows[0].Reason != "504" || rows[0].Backoff == 0 {
+			t.Fatalf("cooling = %+v, want only %+v cooled with reason 504", rows, upB)
+		}
+	})
+
+	t.Run("lookup_miss_does_not_charge_primary", func(t *testing.T) {
+		f := newFixture(t)
+		f.px.ChainHeaderTimeout = 100 * time.Millisecond
+		f.px.Cooler = cooling.New(cooling.Config{}, nil, nil, nil)
+		seedNearTrip(t, f.px.Cooler, upA, upB)
+		f.px.LookupAttempt = func(context.Context, string) (alias.Target, bool) {
+			return alias.Target{}, false
+		}
+		f.upstream(func(_ http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+			}
+		})
+
+		resp := f.do(t, http.MethodPost, "/v1/chat/completions", keyFull, "application/json", chatBody("fast"), nil)
+		if resp.StatusCode != http.StatusGatewayTimeout {
+			t.Fatalf("status = %d, want 504 (%s)", resp.StatusCode, resp.Body)
+		}
+		if rows := f.px.Cooler.Snapshot(); len(rows) != 0 {
+			t.Fatalf("cooling = %+v, want no member charged when lookup misses", rows)
+		}
+	})
+
+	t.Run("lookup_target_outside_chain_ignored", func(t *testing.T) {
+		f := newFixture(t)
+		f.px.ChainHeaderTimeout = 100 * time.Millisecond
+		f.px.Cooler = cooling.New(cooling.Config{}, nil, nil, nil)
+		upC := alias.Target{Provider: "up-c", Model: "m1"}
+		seedNearTrip(t, f.px.Cooler, upA, upB, upC)
+		f.px.LookupAttempt = func(context.Context, string) (alias.Target, bool) {
+			return upC, true
+		}
+		f.upstream(func(_ http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+			}
+		})
+
+		resp := f.do(t, http.MethodPost, "/v1/chat/completions", keyFull, "application/json", chatBody("fast"), nil)
+		if resp.StatusCode != http.StatusGatewayTimeout {
+			t.Fatalf("status = %d, want 504 (%s)", resp.StatusCode, resp.Body)
+		}
+		if rows := f.px.Cooler.Snapshot(); len(rows) != 0 {
+			t.Fatalf("cooling = %+v, want no member charged for target outside chain", rows)
+		}
+	})
+}
+
+func TestHeaderCapSubscriptionChain(t *testing.T) {
+	target := alias.Target{Provider: "codex", Model: "gpt-5"}
+
+	t.Run("single_subscription_times_out_and_cools", func(t *testing.T) {
+		f := newFixture(t)
+		f.px.ChainHeaderTimeout = 100 * time.Millisecond
+		f.px.Cooler = cooling.New(cooling.Config{}, nil, nil, nil)
+		now := time.Now()
+		for range 4 {
+			if err := f.px.Cooler.Observe(t.Context(), cooling.Event{Target: target, At: now, StatusCode: http.StatusServiceUnavailable, Subscription: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		lookupCalled := false
+		f.px.LookupAttempt = func(context.Context, string) (alias.Target, bool) {
+			lookupCalled = true
+			return alias.Target{}, false
+		}
+		f.upstream(func(_ http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+			}
+		})
+
+		resp := f.do(t, http.MethodPost, "/v1/chat/completions", keyFull, "application/json", chatBody("codex/gpt-5"), nil)
+		if resp.StatusCode != http.StatusGatewayTimeout {
+			t.Fatalf("status = %d, want 504 (%s)", resp.StatusCode, resp.Body)
+		}
+		if lookupCalled {
+			t.Error("LookupAttempt was called for a single-member subscription target")
+		}
+		rows := f.px.Cooler.Snapshot()
+		if len(rows) != 1 || rows[0].Target != target || rows[0].Reason != "504" || rows[0].Backoff == 0 {
+			t.Fatalf("cooling = %+v, want %+v cooled with reason 504", rows, target)
+		}
+	})
+
+	t.Run("zero_disables_chain_cap", func(t *testing.T) {
+		f := newFixture(t)
+		f.px.ChainHeaderTimeout = 0
+		f.upstream(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(150 * time.Millisecond):
+			}
+			okJSON(w, r)
+		})
+
+		resp := f.do(t, http.MethodPost, "/v1/chat/completions", keyFull, "application/json", chatBody("codex/gpt-5"), nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200 when cap is disabled (%s)", resp.StatusCode, resp.Body)
+		}
+	})
+
+	t.Run("transcription_stays_uncapped", func(t *testing.T) {
+		f := newFixture(t)
+		f.px.ChainHeaderTimeout = 100 * time.Millisecond
+		f.upstream(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
+			okJSON(w, r)
+		})
+
+		body, ct := multipartBody(t, []field{{name: "file", filename: "a.wav", value: []byte("RIFF")}, {name: "model", value: []byte("soniox/stt-async-v5")}})
+		resp := f.do(t, http.MethodPost, "/v1/audio/transcriptions", keyFull, ct, body, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200 for uncapped transcription (%s)", resp.StatusCode, resp.Body)
+		}
+	})
+}
+
 func TestProxy_NotReadyUntilSynced(t *testing.T) {
 	f := newFixture(t)
 	var ready atomic.Bool

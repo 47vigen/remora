@@ -47,6 +47,7 @@ var (
 	errKeyNotReady     = apiError{status: http.StatusServiceUnavailable, typ: typeAPI, code: "key_not_ready", message: "This API key is not active yet; try again shortly.", retryAfterSec: 5}
 	errNotReady        = apiError{status: http.StatusServiceUnavailable, typ: typeAPI, code: "not_ready", message: "remora is starting; try again shortly.", retryAfterSec: 5}
 	errUpstream        = apiError{status: http.StatusBadGateway, typ: typeAPI, code: "upstream_unavailable", message: "The inference service is unavailable."}
+	errUpstreamTimeout = apiError{status: http.StatusGatewayTimeout, typ: typeAPI, code: "upstream_timeout", message: "The upstream request timed out."}
 	errInternal        = apiError{status: http.StatusInternalServerError, typ: typeAPI, code: "internal_error", message: "Internal error."}
 )
 

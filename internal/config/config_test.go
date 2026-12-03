@@ -100,6 +100,7 @@ func TestLoadOverrides(t *testing.T) {
 		PricesURL:           DefaultPricesURL,
 		PricesInterval:      DefaultPricesInterval,
 		SurplusInterval:     DefaultSurplusInterval,
+		ChainHeaderTimeout:  DefaultChainHeaderTimeout,
 	}
 	if c != want {
 		t.Errorf("Load = %+v, want %+v", c, want)
@@ -343,5 +344,25 @@ func TestConfigSurplusInterval(t *testing.T) {
 
 	if _, err := Load(envFrom(map[string]string{"REMORA_TEST_SURPLUS_BASE_URL": "ftp://x.test"})); err == nil || !strings.Contains(err.Error(), "REMORA_TEST_SURPLUS_BASE_URL") {
 		t.Errorf("ftp surplus base URL: err = %v", err)
+	}
+}
+
+func TestLoadChainHeaderTimeout(t *testing.T) {
+	for v, want := range map[string]time.Duration{
+		"":    300 * time.Second,
+		"0":   0,
+		"0s":  0,
+		"45s": 45 * time.Second,
+	} {
+		c, err := Load(envFrom(map[string]string{EnvChainHeaderTimeout: v}))
+		if err != nil || c.ChainHeaderTimeout != want {
+			t.Errorf("%s=%q: %v, %v; want %v", EnvChainHeaderTimeout, v, c.ChainHeaderTimeout, err, want)
+		}
+	}
+	for _, bad := range []string{"-1s", "soon"} {
+		_, err := Load(envFrom(map[string]string{EnvChainHeaderTimeout: bad}))
+		if err == nil || !strings.Contains(err.Error(), EnvChainHeaderTimeout) {
+			t.Errorf("%s=%q: err = %v, want error naming %s", EnvChainHeaderTimeout, bad, err, EnvChainHeaderTimeout)
+		}
 	}
 }

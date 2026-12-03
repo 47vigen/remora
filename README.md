@@ -97,6 +97,7 @@ store and is managed in the UI, through the management API, or with `remora.yaml
 | `REMORA_COOLING_POLL` | `1s` | How often the shared cooling and stats feed reads the request log. |
 | `REMORA_STATS_BACKFILL_PACE` | `500ms` | Positive delay between historical request-log pages while catching up the stats database. |
 | `REMORA_COOLING_SUBSCRIPTION_DEFAULT` | `30s` | How long a subscription account member cools when the upstream gave no retry hint. A retry hint always wins. |
+| `REMORA_CHAIN_HEADER_TIMEOUT` | `300s` | Maximum time to wait for response headers on a multi-member fallback chain or a subscription member (`0` disables the cap). Transcriptions stay uncapped. |
 | `REMORA_QUOTA_INTERVAL` | `15m` | How often each subscription account's quota is checked. At least `5m`; `0` turns background checks off, and the Refresh buttons still work. |
 | `REMORA_PRICES_URL` | `https://models.dev/api.json` | The model price catalogue URL. Set to an empty string to turn catalogue fetches off and keep any stored copy only. |
 | `REMORA_PRICES_INTERVAL` | `24h` | How often the model price catalogue is refreshed. At least `1h`. |
