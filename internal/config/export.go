@@ -9,6 +9,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/47vigen/remora/internal/alias"
+	"github.com/47vigen/remora/internal/store"
 )
 
 // exportHeader opens every exported document.
@@ -46,6 +47,19 @@ func normalise(f File) File {
 	slices.SortFunc(out.Providers, func(a, b FileProvider) int { return cmp.Compare(a.Name, b.Name) })
 	out.Aliases = slices.SortedFunc(slices.Values(f.Aliases), func(a, b FileAlias) int { return cmp.Compare(a.Name, b.Name) })
 	out.Keys = slices.SortedFunc(slices.Values(f.Keys), func(a, b FileKey) int { return cmp.Compare(a.Name, b.Name) })
+	if len(f.Billing) > 0 {
+		out.Billing = make([]FileBilling, len(f.Billing))
+		for i, b := range f.Billing {
+			b.MonthlyFeeUSD = cloneFloat(b.MonthlyFeeUSD)
+			out.Billing[i] = b
+		}
+		slices.SortFunc(out.Billing, func(a, b FileBilling) int { return cmp.Compare(a.Provider, b.Provider) })
+	}
+	if len(f.PriceAs) > 0 {
+		out.PriceAs = slices.SortedFunc(slices.Values(f.PriceAs), func(a, b FilePriceAs) int {
+			return cmp.Or(cmp.Compare(a.Provider, b.Provider), cmp.Compare(a.Model, b.Model))
+		})
+	}
 	return out
 }
 
@@ -53,6 +67,23 @@ func normalise(f File) File {
 // alias, and every client key without its value. A provider whose kind a document cannot hold is left out.
 func (s *Service) Export(ctx context.Context) (File, error) {
 	f := File{Version: 1, Providers: []FileProvider{}, Aliases: []FileAlias{}, Keys: []FileKey{}}
+	var billingByProvider map[string]store.Billing
+	var overrides []store.PriceOverride
+	if s.b != nil {
+		billings, err := s.b.Billings(ctx)
+		if err != nil {
+			return File{}, err
+		}
+		billingByProvider = make(map[string]store.Billing, len(billings))
+		for _, b := range billings {
+			billingByProvider[b.Provider] = b
+		}
+		overrides, err = s.b.PriceOverrides(ctx)
+		if err != nil {
+			return File{}, err
+		}
+	}
+
 	providers, err := s.p.List(ctx)
 	if err != nil {
 		return File{}, err
@@ -64,6 +95,15 @@ func (s *Service) Export(ctx context.Context) (File, error) {
 		fp := FileProvider{
 			Name: p.Name, Kind: p.Kind, Type: p.Type, BaseURL: p.BaseURL, AllowPrivateNetwork: p.AllowPrivateNetwork,
 			Keys: []FileSecretKey{},
+		}
+		if b, ok := billingByProvider[p.Name]; ok {
+			switch {
+			case b.Mode == "free" && b.MonthlyFeeUSD == nil:
+				fp.Billing = "free"
+				delete(billingByProvider, p.Name)
+			case b.Mode == defaultBillingMode(p.Name) && b.MonthlyFeeUSD == nil:
+				delete(billingByProvider, p.Name)
+			}
 		}
 		for _, k := range p.Keys {
 			fp.Keys = append(fp.Keys, FileSecretKey{Name: k.Name, Value: "env:" + EnvName(p.Name, k.Name)})
@@ -120,5 +160,24 @@ func (s *Service) Export(ctx context.Context) (File, error) {
 			f.AccountStrategies[p] = string(st)
 		}
 	}
+
+	for _, b := range billingByProvider {
+		if b.Mode == defaultBillingMode(b.Provider) && b.MonthlyFeeUSD == nil {
+			continue
+		}
+		f.Billing = append(f.Billing, FileBilling{
+			Provider:      b.Provider,
+			Mode:          b.Mode,
+			MonthlyFeeUSD: cloneFloat(b.MonthlyFeeUSD),
+		})
+	}
+	slices.SortFunc(f.Billing, func(a, b FileBilling) int { return cmp.Compare(a.Provider, b.Provider) })
+
+	for _, o := range overrides {
+		f.PriceAs = append(f.PriceAs, FilePriceAs{Provider: o.Provider, Model: o.Model, PriceAs: o.PriceAs})
+	}
+	slices.SortFunc(f.PriceAs, func(a, b FilePriceAs) int {
+		return cmp.Or(cmp.Compare(a.Provider, b.Provider), cmp.Compare(a.Model, b.Model))
+	})
 	return f, nil
 }

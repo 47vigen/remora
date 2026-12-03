@@ -28,7 +28,9 @@ function Rows({ label, rows, error }: { label: string; rows?: BreakdownRow[]; er
             <Table.Column className="text-end">Requests</Table.Column>
             <Table.Column className="text-end">Errors</Table.Column>
             <Table.Column className="text-end">Tokens</Table.Column>
-            <Table.Column className="text-end">Cost</Table.Column>
+            <Table.Column className="text-end">Actual</Table.Column>
+            <Table.Column className="text-end">List price</Table.Column>
+            <Table.Column className="text-end">Saved</Table.Column>
             <Table.Column className="text-end">p95</Table.Column>
           </Table.Header>
           <Table.Body items={rows}>
@@ -62,7 +64,13 @@ function Rows({ label, rows, error }: { label: string; rows?: BreakdownRow[]; er
                 <Table.Cell className="text-end font-mono text-[13px] tabular-nums">
                   {formatCompactNumber(r.totalTokens)}
                 </Table.Cell>
-                <Table.Cell className="text-end font-mono text-[13px] tabular-nums">{formatCost(r.cost)}</Table.Cell>
+                <Table.Cell className="text-end font-mono text-[13px] tabular-nums">
+                  {formatCost(r.actualCost)}
+                </Table.Cell>
+                <Table.Cell className="text-end font-mono text-[13px] tabular-nums">
+                  {formatCost(r.equivalentCost)}
+                </Table.Cell>
+                <Table.Cell className="text-end font-mono text-[13px] tabular-nums">{formatCost(r.saving)}</Table.Cell>
                 <Table.Cell className="text-muted text-end font-mono text-[13px] tabular-nums">
                   {r.p95 === undefined ? "—" : formatLatency(r.p95)}
                 </Table.Cell>

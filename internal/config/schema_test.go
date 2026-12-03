@@ -28,6 +28,10 @@ func TestSchemaRejects(t *testing.T) {
 		{"alias without members", "aliases:\n  - {name: a, kind: chat, members: []}\n", "aliases[0].members"},
 		{"negative context window", "aliases:\n  - {name: a, kind: chat, members: [p/m], context_window: -1}\n", "aliases[0].context_window"},
 		{"unknown strategy", "aliases:\n  - {name: a, kind: chat, members: [p/m], strategy: fallback}\n", "aliases[0].strategy"},
+		{"provider billing surplus", "providers:\n  - {name: p, kind: openai-compatible, billing: surplus, keys: []}\n", "providers[0].billing"},
+		{"billing mode surplus", "billing:\n  - {provider: p, mode: surplus}\n", "billing[0].mode"},
+		{"billing negative fee", "billing:\n  - {provider: codex, mode: subscription, monthly_fee_usd: -1}\n", "billing[0].monthly_fee_usd"},
+		{"price_as unknown field", "price_as:\n  - {provider: p, model: m, price_as: a/b, extra: 1}\n", "extra"},
 		{"not a mapping", "- a\n- b\n", "remora.yaml"},
 	}
 	for _, tt := range tests {
@@ -48,8 +52,9 @@ func TestSchemaAccepts(t *testing.T) {
 		"",
 		"version: 1\n",
 		"version: 1\nproviders: []\naliases: []\nkeys: []\n",
-		"providers:\n  - {name: or, kind: builtin, type: openrouter, keys: [{name: main, value: env:OR_KEY}]}\n",
+		"providers:\n  - {name: or, kind: builtin, type: openrouter, billing: free, keys: [{name: main, value: env:OR_KEY}]}\n",
 		"keys:\n  - {name: k, allow: ['*'], enabled: false}\n",
+		"billing:\n  - {provider: codex, mode: subscription, monthly_fee_usd: 20}\nprice_as:\n  - {provider: or, model: m1, price_as: openai/gpt-x1}\n",
 	} {
 		if _, err := Parse([]byte(doc)); err != nil {
 			t.Errorf("Parse(%q): %v", doc, err)
@@ -80,4 +85,8 @@ func TestSchemaCopyMatchesPublished(t *testing.T) {
 	if !bytes.Equal(published, schemaJSON) {
 		t.Error("internal/config/remora.schema.json differs from api/remora.schema.json: copy the published file over")
 	}
+}
+
+func TestSchemaCopiesIdentical(t *testing.T) {
+	TestSchemaCopyMatchesPublished(t)
 }

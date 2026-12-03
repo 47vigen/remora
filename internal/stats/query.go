@@ -13,12 +13,13 @@ import (
 type Summary struct {
 	Requests, Errors                            int64
 	PromptTokens, CompletionTokens, TotalTokens int64
-	CostUSD                                     float64
+	CacheReadTokens, CacheWriteTokens           int64
+	ActualUSD, EquivalentUSD, SavingUSD         float64
+	UnpricedActual, UnpricedEquivalent          int64
 	LatencyP50Ms, LatencyP95Ms                  *float64
 }
 
-// Point is one UTC series bucket. Unlike Summary, its Errors exclude cancelled
-// attempts and its CostUSD only includes positive charges, like the log histograms.
+// Point is one UTC series bucket. Unlike Summary, its Errors exclude cancelled attempts.
 type Point struct {
 	Time time.Time
 	Summary
@@ -31,12 +32,18 @@ type Result struct {
 	Groups  []Summary
 }
 
+// Mix holds request and token-class totals over a range. Input excludes cache tokens.
+type Mix struct {
+	Requests, Input, Output, CacheRead int64
+}
+
 // Grouping by one packed key keeps SQLite from comparing six columns per sorter step.
 const dimensionGroup = `json_array(` + dimensionColumns + `)`
 
 const queryTotals = `SELECT ` + dimensionColumns + `,
     SUM(requests), SUM(errors), SUM(cancelled), SUM(prompt_tokens), SUM(completion_tokens), SUM(total_tokens),
-    SUM(cost_usd), SUM(positive_cost_usd), CAST(group_concat(lat, '') AS BLOB)
+    SUM(cache_read_tokens), SUM(cache_write_tokens), SUM(actual_usd), SUM(equivalent_usd), SUM(saving_usd),
+    SUM(unpriced_actual), SUM(unpriced_equivalent), CAST(group_concat(lat, '') AS BLOB)
 FROM minute WHERE bucket_unix_min BETWEEN ? AND ? GROUP BY ` + dimensionGroup
 
 // Query includes both boundary minutes; a minute cannot be split. bucketSec must
@@ -95,7 +102,8 @@ func readBucket(rows *sql.Rows, filter func(Dimensions) bool, groups []func(Dime
 		var b []byte
 		if err := rows.Scan(&d.Provider, &d.Model, &d.VirtualKeyID, &d.RoutingRuleID, &d.SelectedKeyID,
 			&d.FallbackIndex, &a.requests, &a.errors, &a.cancelled, &a.prompt, &a.completion, &a.tokens,
-			&a.cost, &a.positiveCost, &b); err != nil {
+			&a.cacheRead, &a.cacheWrite, &a.actualUSD, &a.equivalentUSD, &a.savingUSD,
+			&a.unpricedActual, &a.unpricedEquivalent, &b); err != nil {
 			return tally{}, err
 		}
 		if filter != nil && !filter(d) {
@@ -121,8 +129,13 @@ func (a *tally) add(b *tally) {
 	a.prompt += b.prompt
 	a.completion += b.completion
 	a.tokens += b.tokens
-	a.cost += b.cost
-	a.positiveCost += b.positiveCost
+	a.cacheRead += b.cacheRead
+	a.cacheWrite += b.cacheWrite
+	a.actualUSD += b.actualUSD
+	a.equivalentUSD += b.equivalentUSD
+	a.savingUSD += b.savingUSD
+	a.unpricedActual += b.unpricedActual
+	a.unpricedEquivalent += b.unpricedEquivalent
 	for i, n := range b.lat {
 		a.lat[i] += n
 	}
@@ -131,14 +144,50 @@ func (a *tally) add(b *tally) {
 func (a *tally) summary(series bool) Summary {
 	successes := a.requests - a.errors - a.cancelled
 	out := Summary{
-		Requests: a.requests, Errors: a.errors + a.cancelled, CostUSD: a.cost,
+		Requests: a.requests, Errors: a.errors + a.cancelled,
 		PromptTokens: a.prompt, CompletionTokens: a.completion, TotalTokens: a.tokens,
+		CacheReadTokens: a.cacheRead, CacheWriteTokens: a.cacheWrite,
+		ActualUSD: a.actualUSD, EquivalentUSD: a.equivalentUSD, SavingUSD: a.savingUSD,
+		UnpricedActual: a.unpricedActual, UnpricedEquivalent: a.unpricedEquivalent,
 		LatencyP50Ms: a.lat.percentile(.5, successes), LatencyP95Ms: a.lat.percentile(.95, successes),
 	}
 	if series {
-		out.Errors, out.CostUSD = a.errors, a.positiveCost
+		out.Errors = a.errors
 	}
 	return out
+}
+
+// TokenMix sums request counts and token classes matching the range and filter.
+// Input excludes cache read and cache write tokens.
+func (s *Store) TokenMix(ctx context.Context, from, to time.Time, filter func(Dimensions) bool) (Mix, error) {
+	if from.After(to) {
+		return Mix{}, errors.New("invalid request stats range")
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+dimensionColumns+`,
+    SUM(requests), SUM(MAX(0, prompt_tokens - cache_read_tokens - cache_write_tokens)),
+    SUM(completion_tokens), SUM(cache_read_tokens)
+FROM minute WHERE bucket_unix_min BETWEEN ? AND ? GROUP BY `+dimensionGroup, unixMinute(from), unixMinute(to))
+	if err != nil {
+		return Mix{}, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out Mix
+	for rows.Next() {
+		var d Dimensions
+		var reqs, in, outTok, cr int64
+		if err := rows.Scan(&d.Provider, &d.Model, &d.VirtualKeyID, &d.RoutingRuleID, &d.SelectedKeyID, &d.FallbackIndex,
+			&reqs, &in, &outTok, &cr); err != nil {
+			return Mix{}, err
+		}
+		if filter != nil && !filter(d) {
+			continue
+		}
+		out.Requests += reqs
+		out.Input += in
+		out.Output += outTok
+		out.CacheRead += cr
+	}
+	return out, rows.Err()
 }
 
 // ModelPair identifies an untranslated provider and model.

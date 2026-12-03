@@ -29,14 +29,16 @@ export function formatFullTimestamp(timestamp: string): string {
 
 // Format cost values
 export function formatCost(cost: number): string {
-  if (cost === 0) {
-    return `$0`;
+  if (!Number.isFinite(cost) || cost === 0) {
+    return "$0";
   }
-  if (cost < 0.0001) return "<$0.0001";
-  if (cost < 0.01) {
-    return `$${cost.toFixed(4)}`;
+  const abs = Math.abs(cost);
+  const sign = cost < 0 ? "-" : "";
+  if (abs < 0.0001) return `${sign}<$0.0001`;
+  if (abs < 0.01) {
+    return `${sign}$${abs.toFixed(4)}`;
   }
-  return `$${cost.toFixed(2)}`;
+  return `${sign}$${abs.toFixed(2)}`;
 }
 
 // Format latency values

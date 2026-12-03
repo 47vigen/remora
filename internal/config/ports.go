@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/47vigen/remora/internal/alias"
+	"github.com/47vigen/remora/internal/store"
 )
 
 // Ports: the provider, alias and client key services Service drives. They are the management API's ports
@@ -90,4 +91,13 @@ type AccountStrategies interface {
 	Strategies(ctx context.Context) (map[string]alias.Strategy, error) // every subscription provider, round-robin by default
 	SetStrategy(ctx context.Context, provider string, st alias.Strategy) error
 	Reconcile(ctx context.Context) error
+}
+
+// Billing reads and replaces provider billing overrides and model price overrides. Writes called under a Batch
+// context write on the batch's transaction.
+type Billing interface {
+	Billings(ctx context.Context) ([]store.Billing, error)
+	SetBillings(ctx context.Context, items []store.Billing) error
+	PriceOverrides(ctx context.Context) ([]store.PriceOverride, error)
+	SetPriceOverrides(ctx context.Context, items []store.PriceOverride) error
 }

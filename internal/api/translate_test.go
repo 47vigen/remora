@@ -75,10 +75,10 @@ func TestToEntry(t *testing.T) {
 		TokenUsage:   &bifrost.TokenUsage{PromptTokens: 3, CompletionTokens: 4, TotalTokens: 7},
 		ErrorDetails: errDetails("bifrost: rate limited"),
 	}
-	e := s.toEntry(ctx, root, "")
+	e := s.toEntry(ctx, root, "", nil)
 	if e.Id != "r" || e.ParentId != nil || e.Attempt != 0 || !e.Time.Equal(ts) || e.Key == nil || *e.Key != "svc" ||
 		e.Alias == nil || *e.Alias != "fast" || e.Provider != "codex" || e.Model != "gpt-x" || e.Status != "error" ||
-		e.LatencyMs == nil || *e.LatencyMs != 813 || e.CostUsd == nil || *e.CostUsd != 0.5 || !e.Stream ||
+		e.LatencyMs == nil || *e.LatencyMs != 813 || e.CostUsd != nil || e.ActualCostUsd != nil || !e.Stream ||
 		e.Tokens.Prompt != 3 || e.Tokens.Completion != 4 || e.Tokens.Total != 7 ||
 		e.Error == nil || *e.Error != "gateway: rate limited" {
 		t.Fatalf("root entry = %+v", e)
@@ -88,14 +88,14 @@ func TestToEntry(t *testing.T) {
 		ID: "c1", ParentRequestID: ptr("r"), FallbackIndex: 1, Timestamp: ts, Provider: "openrouter", Model: "m",
 		Status: "success",
 	}
-	e = s.toEntry(ctx, child, "fast")
+	e = s.toEntry(ctx, child, "fast", nil)
 	if e.ParentId == nil || *e.ParentId != "r" || e.Attempt != 1 || e.Alias == nil || *e.Alias != "fast" ||
 		e.Key != nil || e.Error != nil || e.Provider != "openrouter" || e.Model != "m" || e.LatencyMs != nil {
 		t.Fatalf("child entry = %+v", e)
 	}
 	// A routing rule that is not an alias (the OAuth engine's own rules) names no alias.
 	child.RoutingRuleID = ptr("internal-rule")
-	if e := s.toEntry(ctx, child, ""); e.Alias != nil {
+	if e := s.toEntry(ctx, child, "", nil); e.Alias != nil {
 		t.Fatalf("alias for an internal rule = %q", *e.Alias)
 	}
 }
@@ -107,7 +107,7 @@ func TestToEntryNeverLeaksEngineProvider(t *testing.T) {
 		Model: "codex/gpt-x", Status: "error", VirtualKeyID: ptr("sk-bf-internal"), RoutingRuleID: ptr("remora-oauth-codex"),
 		ErrorDetails: errDetails("bifrost: provider remora-oauth via cliproxyapi at 127.0.0.1:18317 refused key sk-bf-xyz"),
 	}
-	e := s.toEntry(context.Background(), row, "")
+	e := s.toEntry(context.Background(), row, "", nil)
 	if e.Provider != "codex" || e.Model != "gpt-x" {
 		t.Errorf("target = %s/%s, want codex/gpt-x", e.Provider, e.Model)
 	}

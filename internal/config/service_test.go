@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/47vigen/remora/internal/alias"
+	"github.com/47vigen/remora/internal/store"
 )
 
 // exportDoc exports w and parses the marshalled document, as `remora export` followed by `remora apply` does.
@@ -363,7 +364,7 @@ func TestApplyProviderKeysWithoutPrune(t *testing.T) {
 func TestApplyNothingSkipsTheBatch(t *testing.T) {
 	w := newWorld()
 	// As the reconciler's batch: the engine pass runs only after fn succeeded.
-	s := NewService(fakeProviders{w}, fakeAliases{w}, fakeKeys{w}, fakeAccountStrategies{w}, func(ctx context.Context, fn func(context.Context) error) error {
+	s := NewService(fakeProviders{w}, fakeAliases{w}, fakeKeys{w}, fakeAccountStrategies{w}, fakeBilling{w}, func(ctx context.Context, fn func(context.Context) error) error {
 		if err := fn(ctx); err != nil {
 			return err
 		}
@@ -596,5 +597,190 @@ func TestPlanPartialAliasAgainstStoredProviders(t *testing.T) {
 	}
 	if len(w.providers) != 2 || len(w.keys) != 1 || !reflect.DeepEqual(w.aliases["fast"].Members, members("up-b/m1", "up-a/m1")) {
 		t.Errorf("after apply: providers %v keys %v fast %+v", w.providers, w.keys, w.aliases["fast"])
+	}
+}
+
+func TestValidateBilling(t *testing.T) {
+	// Twice: named in both providers[].billing and billing.
+	twice := `
+providers:
+  - {name: up-a, kind: openai-compatible, base_url: http://up.test/v1, billing: free}
+billing:
+  - {provider: up-a, mode: metered}
+`
+	if _, err := Parse([]byte(twice)); err == nil || !strings.Contains(err.Error(), `billing for "up-a" is set twice`) {
+		t.Errorf("twice: err = %v", err)
+	}
+
+	// Fee on metered (and free).
+	for _, mode := range []string{"metered", "free"} {
+		doc := "billing:\n  - {provider: up-a, mode: " + mode + ", monthly_fee_usd: 10}\n"
+		if _, err := Parse([]byte(doc)); err == nil || !strings.Contains(err.Error(), "monthly_fee_usd applies to subscription billing only") {
+			t.Errorf("fee on %s: err = %v", mode, err)
+		}
+	}
+
+	// Surplus and invalid modes refused.
+	for _, doc := range []string{
+		"providers:\n  - {name: up-a, kind: openai-compatible, billing: surplus}\n",
+		"billing:\n  - {provider: up-a, mode: surplus}\n",
+		"billing:\n  - {provider: up-a, mode: bogus}\n",
+	} {
+		if _, err := Parse([]byte(doc)); err == nil {
+			t.Errorf("Parse(%q) accepted invalid mode", doc)
+		}
+	}
+
+	// Invalid price_as format refused.
+	for _, bad := range []string{"gpt-x1", "/gpt-x1", "openai/"} {
+		doc := "price_as:\n  - {provider: up-a, model: m1, price_as: " + bad + "}\n"
+		if _, err := Parse([]byte(doc)); err == nil || !strings.Contains(err.Error(), `price_as must be "<source>/<model>"`) {
+			t.Errorf("bad price_as %q: err = %v", bad, err)
+		}
+	}
+
+	// Unknown provider refused by Plan.
+	w := populated()
+	doc := mustParse(t, "billing:\n  - {provider: nope, mode: free}\n")
+	if _, err := w.service().Plan(context.Background(), doc, nil, false); err == nil || !strings.Contains(err.Error(), `provider "nope" is not a provider or a subscription provider`) {
+		t.Errorf("unknown provider: err = %v", err)
+	}
+}
+
+func TestPlanBilling(t *testing.T) {
+	w := populated()
+	doc, _ := exportDoc(t, w)
+	fee := 20.0
+	doc.Billing = []FileBilling{{Provider: "codex", Mode: "subscription", MonthlyFeeUSD: &fee}}
+
+	// Stored none, file codex fee 20 -> one change.
+	changes, err := w.service().Plan(context.Background(), doc, nil, true)
+	want := []Change{{Op: "update", Kind: "billing", Name: "codex", Fields: []string{"monthly_fee_usd"}}}
+	if err != nil || !reflect.DeepEqual(changes, want) {
+		t.Fatalf("stored none vs fee 20: %+v, %v; want %+v", changes, err, want)
+	}
+
+	// Equal -> none.
+	w.billings["codex"] = store.Billing{Provider: "codex", Mode: "subscription", MonthlyFeeUSD: &fee}
+	if changes, err := w.service().Plan(context.Background(), doc, nil, true); err != nil || len(changes) != 0 {
+		t.Errorf("equal: %+v, %v", changes, err)
+	}
+
+	// Prune -> reset.
+	doc.Billing = nil
+	changes, err = w.service().Plan(context.Background(), doc, nil, true)
+	if err != nil || !reflect.DeepEqual(changes, want) {
+		t.Errorf("prune resets: %+v, %v; want %+v", changes, err, want)
+	}
+	if changes, err := w.service().Plan(context.Background(), doc, nil, false); err != nil || len(changes) != 0 {
+		t.Errorf("without prune omitted provider is kept: %+v, %v", changes, err)
+	}
+
+	// providers[].billing free -> mode change.
+	doc.Providers[1].Billing = "free" // up-a
+	changes, err = w.service().Plan(context.Background(), doc, nil, false)
+	wantUpA := []Change{{Op: "update", Kind: "billing", Name: "up-a", Fields: []string{"mode"}}}
+	if err != nil || !reflect.DeepEqual(changes, wantUpA) {
+		t.Errorf("up-a free: %+v, %v; want %+v", changes, err, wantUpA)
+	}
+}
+
+func TestPlanPriceAs(t *testing.T) {
+	w := populated()
+	doc, _ := exportDoc(t, w)
+	doc.PriceAs = []FilePriceAs{{Provider: "up-a", Model: "m1", PriceAs: "openai/gpt-x1"}}
+
+	changes, err := w.service().Plan(context.Background(), doc, nil, true)
+	wantCreate := []Change{{Op: "create", Kind: "price_override", Name: "up-a/m1", Fields: []string{}}}
+	if err != nil || !reflect.DeepEqual(changes, wantCreate) {
+		t.Fatalf("create price_as: %+v, %v; want %+v", changes, err, wantCreate)
+	}
+
+	w.overrides[overrideKey{"up-a", "m1"}] = store.PriceOverride{Provider: "up-a", Model: "m1", PriceAs: "openai/gpt-x1"}
+	if changes, err := w.service().Plan(context.Background(), doc, nil, true); err != nil || len(changes) != 0 {
+		t.Errorf("equal price_as: %+v, %v", changes, err)
+	}
+
+	doc.PriceAs[0].PriceAs = "anthropic/claude-x"
+	changes, err = w.service().Plan(context.Background(), doc, nil, true)
+	wantUpdate := []Change{{Op: "update", Kind: "price_override", Name: "up-a/m1", Fields: []string{"price_as"}}}
+	if err != nil || !reflect.DeepEqual(changes, wantUpdate) {
+		t.Errorf("update price_as: %+v, %v; want %+v", changes, err, wantUpdate)
+	}
+
+	doc.PriceAs = nil
+	changes, err = w.service().Plan(context.Background(), doc, nil, true)
+	wantDelete := []Change{{Op: "delete", Kind: "price_override", Name: "up-a/m1", Fields: []string{}}}
+	if err != nil || !reflect.DeepEqual(changes, wantDelete) {
+		t.Errorf("prune price_as: %+v, %v; want %+v", changes, err, wantDelete)
+	}
+	if changes, err := w.service().Plan(context.Background(), doc, nil, false); err != nil || len(changes) != 0 {
+		t.Errorf("without prune omitted price_as is kept: %+v, %v", changes, err)
+	}
+}
+
+func TestApplyBillingInBatch(t *testing.T) {
+	w := populated()
+	doc, _ := exportDoc(t, w)
+	fee := 20.0
+	doc.Providers[1].Billing = "free"
+	doc.Billing = []FileBilling{{Provider: "codex", Mode: "subscription", MonthlyFeeUSD: &fee}}
+	doc.PriceAs = []FilePriceAs{{Provider: "up-a", Model: "m1", PriceAs: "openai/gpt-x1"}}
+	doc.Keys = doc.Keys[:2] // prune deletes "off" after billing & price_as writes
+	w.failOn = "delete key off"
+
+	if _, err := w.service().Apply(context.Background(), doc, nil, true); err == nil {
+		t.Fatal("Apply succeeded despite failure")
+	}
+	if len(w.billings) != 0 || len(w.overrides) != 0 {
+		t.Errorf("after failed apply: billings %+v, overrides %+v; want rolled back", w.billings, w.overrides)
+	}
+
+	w.failOn = ""
+	if _, err := w.service().Apply(context.Background(), doc, nil, true); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if got := w.billings["up-a"]; got.Mode != "free" || got.MonthlyFeeUSD != nil {
+		t.Errorf("up-a billing = %+v, want free", got)
+	}
+	if got := w.billings["codex"]; got.Mode != "subscription" || got.MonthlyFeeUSD == nil || *got.MonthlyFeeUSD != 20 {
+		t.Errorf("codex billing = %+v, want subscription/20", got)
+	}
+	if got := w.overrides[overrideKey{"up-a", "m1"}]; got.PriceAs != "openai/gpt-x1" {
+		t.Errorf("override = %+v", got)
+	}
+}
+
+func TestExportBilling(t *testing.T) {
+	w := populated()
+	fee := 20.0
+	w.billings["up-a"] = store.Billing{Provider: "up-a", Mode: "free"}
+	w.billings["codex"] = store.Billing{Provider: "codex", Mode: "subscription", MonthlyFeeUSD: &fee}
+	w.overrides[overrideKey{"up-a", "z-model"}] = store.PriceOverride{Provider: "up-a", Model: "z-model", PriceAs: "openai/gpt-x2"}
+	w.overrides[overrideKey{"openrouter", "a-model"}] = store.PriceOverride{Provider: "openrouter", Model: "a-model", PriceAs: "openai/gpt-x1"}
+
+	doc, b := exportDoc(t, w)
+	if doc.Providers[0].Name != "openrouter" || doc.Providers[0].Billing != "" {
+		t.Errorf("openrouter billing = %q, want empty", doc.Providers[0].Billing)
+	}
+	if doc.Providers[1].Name != "up-a" || doc.Providers[1].Billing != "free" {
+		t.Errorf("up-a billing = %q, want free", doc.Providers[1].Billing)
+	}
+	if len(doc.Billing) != 1 || doc.Billing[0].Provider != "codex" || doc.Billing[0].Mode != "subscription" ||
+		doc.Billing[0].MonthlyFeeUSD == nil || *doc.Billing[0].MonthlyFeeUSD != 20 {
+		t.Errorf("doc.Billing = %+v, want codex subscription/20 only", doc.Billing)
+	}
+	wantPA := []FilePriceAs{
+		{Provider: "openrouter", Model: "a-model", PriceAs: "openai/gpt-x1"},
+		{Provider: "up-a", Model: "z-model", PriceAs: "openai/gpt-x2"},
+	}
+	if !reflect.DeepEqual(doc.PriceAs, wantPA) {
+		t.Errorf("doc.PriceAs = %+v, want %+v", doc.PriceAs, wantPA)
+	}
+	if err := checkSchema(b); err != nil {
+		t.Errorf("schema: %v", err)
+	}
+	if changes, err := w.service().Plan(context.Background(), doc, nil, true); err != nil || len(changes) != 0 {
+		t.Errorf("round-trip plan = %+v, %v; want no changes", changes, err)
 	}
 }

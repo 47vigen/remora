@@ -123,6 +123,14 @@ func auditChanges(request, response any) map[string]any {
 		d["id"] = r.Id
 	case gen.SetAccountStrategyRequestObject:
 		d["provider"], d["strategy"] = r.Provider, r.Body.Strategy
+	case gen.SetBillingRequestObject:
+		if r.Body != nil {
+			d["items"] = r.Body.Items
+		}
+	case gen.SetPriceOverridesRequestObject:
+		if r.Body != nil {
+			d["items"] = r.Body.Items
+		}
 	case gen.RefreshQuotaRequestObject:
 		auditOptional(d, "account_id", r.Body.AccountId)
 		auditOptional(d, "provider", r.Body.Provider)

@@ -32,6 +32,8 @@ tags:
     description: Request logs, their fallback paths and the live stream.
   - name: stats
     description: Volume, errors, latency, tokens and cost over a time range.
+  - name: billing
+    description: Provider billing modes, subscription fees and model price overrides.
   - name: settings
     description: The admin password and API tokens.
   - name: config
@@ -990,6 +992,78 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /api/billing:
+    get:
+      tags: [billing]
+      operationId: getBilling
+      x-remora-scope: read
+      summary: List provider billing modes, subscription fees and monthly per-request cost history.
+      responses:
+        "200":
+          description: Billing configuration and last 12 months of per-request cost history.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingList"
+        default:
+          $ref: "#/components/responses/Error"
+    put:
+      tags: [billing]
+      operationId: setBilling
+      x-remora-scope: admin
+      summary: Replace provider billing mode and subscription fee overrides.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BillingUpdate"
+      responses:
+        "200":
+          description: Updated billing configuration and history.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingList"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /api/price-overrides:
+    get:
+      tags: [billing]
+      operationId: getPriceOverrides
+      x-remora-scope: read
+      summary: List model price overrides.
+      responses:
+        "200":
+          description: Stored model price overrides.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PriceOverrideList"
+        default:
+          $ref: "#/components/responses/Error"
+    put:
+      tags: [billing]
+      operationId: setPriceOverrides
+      x-remora-scope: admin
+      summary: Replace all model price overrides.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PriceOverrideUpdate"
+      responses:
+        "200":
+          description: Updated model price overrides.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PriceOverrideList"
+        default:
+          $ref: "#/components/responses/Error"
+
   /api/settings/password:
     put:
       tags: [settings]
@@ -1854,9 +1928,126 @@ components:
           type: integer
         total:
           type: integer
+    CostState:
+      type: string
+      enum: [exact, estimated, unpriced]
+    Unpriced:
+      type: object
+      required: [actual, equivalent]
+      properties:
+        actual:
+          type: integer
+        equivalent:
+          type: integer
+    BillingMode:
+      type: string
+      enum: [metered, subscription, free, surplus]
+    BillingItem:
+      type: object
+      required: [provider, mode, default, monthly_fee_usd]
+      properties:
+        provider:
+          type: string
+        mode:
+          $ref: "#/components/schemas/BillingMode"
+        default:
+          type: boolean
+        monthly_fee_usd:
+          type: [number, "null"]
+          format: double
+    BillingHistoryItem:
+      type: object
+      required: [month, provider, actual_cost_usd, equivalent_cost_usd, saving_usd, unpriced]
+      properties:
+        month:
+          type: string
+          description: UTC month as YYYY-MM.
+        provider:
+          type: string
+        actual_cost_usd:
+          type: number
+          format: double
+        equivalent_cost_usd:
+          type: number
+          format: double
+        saving_usd:
+          type: number
+          format: double
+        unpriced:
+          $ref: "#/components/schemas/Unpriced"
+    BillingList:
+      type: object
+      required: [items, history]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BillingItem"
+        history:
+          type: array
+          items:
+            $ref: "#/components/schemas/BillingHistoryItem"
+    BillingItemInput:
+      type: object
+      required: [provider, mode]
+      properties:
+        provider:
+          type: string
+        mode:
+          $ref: "#/components/schemas/BillingMode"
+        monthly_fee_usd:
+          type: [number, "null"]
+          format: double
+    BillingUpdate:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BillingItemInput"
+    PriceOverride:
+      type: object
+      required: [provider, model, price_as]
+      properties:
+        provider:
+          type: string
+        model:
+          type: string
+        price_as:
+          type: string
+    PriceOverrideList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PriceOverride"
+    PriceOverrideUpdate:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PriceOverride"
     LogEntry:
       type: object
-      required: [id, attempt, time, provider, model, status, tokens, stream]
+      required:
+        - id
+        - attempt
+        - time
+        - provider
+        - model
+        - status
+        - tokens
+        - actual_cost_usd
+        - equivalent_cost_usd
+        - saving_usd
+        - actual_state
+        - equivalent_state
+        - stream
       properties:
         id:
           type: string
@@ -1893,6 +2084,25 @@ components:
         cost_usd:
           type: number
           format: double
+          deprecated: true
+          description: Equal to actual_cost_usd.
+        actual_cost_usd:
+          type: [number, "null"]
+          format: double
+        equivalent_cost_usd:
+          type: [number, "null"]
+          format: double
+        saving_usd:
+          type: [number, "null"]
+          format: double
+        actual_state:
+          anyOf:
+            - $ref: "#/components/schemas/CostState"
+            - type: "null"
+        equivalent_state:
+          anyOf:
+            - $ref: "#/components/schemas/CostState"
+            - type: "null"
         stream:
           type: boolean
         error:
@@ -1927,7 +2137,19 @@ components:
 
     StatsSummary:
       type: object
-      required: [requests, errors, error_rate, prompt_tokens, completion_tokens, total_tokens, cost_usd]
+      required:
+        - requests
+        - errors
+        - error_rate
+        - prompt_tokens
+        - completion_tokens
+        - total_tokens
+        - cost_usd
+        - actual_cost_usd
+        - equivalent_cost_usd
+        - saving_usd
+        - fees_usd
+        - unpriced
       properties:
         requests:
           type: integer
@@ -1954,13 +2176,40 @@ components:
         cost_usd:
           type: number
           format: double
+          deprecated: true
+          description: Equal to actual_cost_usd.
+        actual_cost_usd:
+          type: number
+          format: double
+        equivalent_cost_usd:
+          type: number
+          format: double
+        saving_usd:
+          type: number
+          format: double
+        fees_usd:
+          type: number
+          format: double
+        unpriced:
+          $ref: "#/components/schemas/Unpriced"
     StatsPoint:
       type: object
       description: >-
         One time bucket of the series. The bucket size follows the range: a minute under 2 hours, 10 minutes under
         24 hours, an hour under 3 days, then 8 hours, a day, 3 days, a week and 30 days. Requests and errors count
         every attempt of a fallback chain; tokens and cost cover every finished attempt.
-      required: [time, requests, errors, prompt_tokens, completion_tokens, total_tokens, cost_usd]
+      required:
+        - time
+        - requests
+        - errors
+        - prompt_tokens
+        - completion_tokens
+        - total_tokens
+        - cost_usd
+        - actual_cost_usd
+        - equivalent_cost_usd
+        - saving_usd
+        - unpriced
       properties:
         time:
           type: string
@@ -1979,6 +2228,19 @@ components:
         cost_usd:
           type: number
           format: double
+          deprecated: true
+          description: Equal to actual_cost_usd.
+        actual_cost_usd:
+          type: number
+          format: double
+        equivalent_cost_usd:
+          type: number
+          format: double
+        saving_usd:
+          type: number
+          format: double
+        unpriced:
+          $ref: "#/components/schemas/Unpriced"
         latency_p50_ms:
           type: [number, "null"]
           format: double
@@ -2152,7 +2414,7 @@ components:
           enum: [create, update, delete]
         kind:
           type: string
-          enum: [provider, alias, key, account_strategy]
+          enum: [provider, alias, key, account_strategy, billing, price_override]
         name:
           type: string
         fields:

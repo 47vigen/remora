@@ -21,8 +21,13 @@ export function overviewTokensToCSV(groups: StatsGroup[]): CSVData {
 }
 
 export function overviewCostToCSV(groups: StatsGroup[]): CSVData {
-  const headers = ["Provider", "Cost (USD)"];
-  const rows = groups.map((g) => [g.name, g.summary.cost_usd]);
+  const headers = ["Provider", "actual_cost_usd", "equivalent_cost_usd", "saving_usd"];
+  const rows = groups.map((g) => [
+    g.name,
+    g.summary.actual_cost_usd,
+    g.summary.equivalent_cost_usd,
+    g.summary.saving_usd,
+  ]);
   return { headers, rows };
 }
 

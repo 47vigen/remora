@@ -80,7 +80,7 @@ func addRead(s *sdk.Server, c *gen.ClientWithResponses) {
 
 	add(s, &sdk.Tool{
 		Name:        "remora_stats",
-		Description: "Request, token and cost totals over a range, optionally grouped by key, alias, provider or model.",
+		Description: "Request, token and cost totals (actual, equivalent at list price, saving, unpriced count) over a range, optionally grouped by key, alias, provider or model.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, in StatsIn) (any, error) {
 		from, to, err := timeRange(in.From, in.To)

@@ -36,7 +36,7 @@ const (
 )
 
 // defaultModels are the ids the default GET /v1/models lists.
-var defaultModels = []string{"m1", "emb-1", "jev", "rr", "lu", "fb"} // rr, lu, fb: one model per strategy e2e, so their load counts stay apart
+var defaultModels = []string{"m1", "emb-1", "jev", "rr", "lu", "fb", "gpt-x1"} // rr, lu, fb: one model per strategy e2e, so their load counts stay apart
 
 // Defaults returns the default answer of every route this plan serves: OpenAI
 // chat (plain and streamed), Responses, embeddings and decisions, TypeSafe System One and
@@ -56,6 +56,7 @@ func Defaults() map[string]http.HandlerFunc {
 		RouteQuotaAntigravityManifest: fixed("text/yaml", DefaultQuotaAntigravityManifest),
 		RouteQuotaCodexUsage:          fixed("application/json", DefaultQuotaCodexUsage),
 		RouteQuotaClaudeUsage:         fixed("application/json", DefaultQuotaClaudeUsage),
+		RoutePricesCatalog:            fixed("application/json", defaultPricesCatalog),
 	}
 }
 
@@ -513,6 +514,9 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any, fail func(http.Re
 	}
 	return true
 }
+
+// defaultPricesCatalog serves a neutral price catalogue for e2e tests.
+const defaultPricesCatalog = `{"openai":{"id":"openai","name":"OpenAI","models":{"gpt-x1":{"id":"gpt-x1","cost":{"input":2,"output":8,"cache_read":0.5,"cache_write":2.5}}}}}`
 
 // writeTypeSafeError answers in TypeSafe's native error shape.
 func writeTypeSafeError(w http.ResponseWriter, status int, msg string) {

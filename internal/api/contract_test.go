@@ -114,13 +114,15 @@ func TestEveryResourceOperationExists(t *testing.T) {
 		"listLogs", "getLog", "streamLogs",
 		// stats
 		"getStats",
+		// billing
+		"getBilling", "setBilling", "getPriceOverrides", "setPriceOverrides",
 		// settings
 		"changePassword", "listApiTokens", "createApiToken", "deleteApiToken",
 		// config
 		"exportConfig", "planConfig", "applyConfig",
 	}
-	if len(want) != 52 {
-		t.Fatalf("expected list has %d ids, want 52", len(want))
+	if len(want) != 56 {
+		t.Fatalf("expected list has %d ids, want 56", len(want))
 	}
 	var got []string
 	for _, item := range doc.Paths.Map() {
@@ -132,5 +134,22 @@ func TestEveryResourceOperationExists(t *testing.T) {
 	sort.Strings(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("operationIds differ\n got: %v\nwant: %v", got, want)
+	}
+}
+
+func TestCostUSDDeprecatedInContract(t *testing.T) {
+	doc := loadSpec(t)
+	for _, name := range []string{"StatsSummary", "StatsPoint", "LogEntry"} {
+		ref := doc.Components.Schemas[name]
+		if ref == nil || ref.Value == nil {
+			t.Fatalf("schema %s missing", name)
+		}
+		prop := ref.Value.Properties["cost_usd"]
+		if prop == nil || prop.Value == nil {
+			t.Fatalf("%s.cost_usd missing", name)
+		}
+		if !prop.Value.Deprecated {
+			t.Errorf("%s.cost_usd is not marked deprecated", name)
+		}
 	}
 }

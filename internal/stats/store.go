@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	schemaVersion = 1
+	schemaVersion = 2
 	replayWindow  = 15 * time.Minute
 )
 
@@ -34,8 +34,13 @@ CREATE TABLE minute (
     prompt_tokens INTEGER NOT NULL,
     completion_tokens INTEGER NOT NULL,
     total_tokens INTEGER NOT NULL,
-    cost_usd REAL NOT NULL,
-    positive_cost_usd REAL NOT NULL,
+    cache_read_tokens INTEGER NOT NULL,
+    cache_write_tokens INTEGER NOT NULL,
+    actual_usd REAL NOT NULL,
+    equivalent_usd REAL NOT NULL,
+    saving_usd REAL NOT NULL,
+    unpriced_actual INTEGER NOT NULL,
+    unpriced_equivalent INTEGER NOT NULL,
     lat BLOB NOT NULL,
     PRIMARY KEY (bucket_unix_min, provider, model, vk_id, rule_id, key_id, fallback)
 ) WITHOUT ROWID;

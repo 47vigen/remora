@@ -16,6 +16,11 @@ const attempt = (over: Partial<LogEntry>): LogEntry => ({
   model: "x",
   status: "success",
   tokens: { prompt: 0, completion: 0, total: 0 },
+  actual_cost_usd: null,
+  equivalent_cost_usd: null,
+  saving_usd: null,
+  actual_state: null,
+  equivalent_state: null,
   stream: false,
   ...over,
 });
@@ -31,7 +36,11 @@ const log: Detail = {
     latency_ms: 950,
   }),
   tokens: { prompt: 1200, completion: 340, total: 1540 },
-  cost_usd: 0.004,
+  actual_cost_usd: 0.004,
+  equivalent_cost_usd: 0.01,
+  saving_usd: 0.006,
+  actual_state: "estimated",
+  equivalent_state: "exact",
   request: { messages: [{ role: "user", content: `می${ZWNJ}خواهم` }] },
   response: { choices: [{ message: { content: "سلام" } }] },
   fallback_path: [
@@ -48,7 +57,33 @@ test("the overview shows who served the request and that it fell back", () => {
   expect(within(dialog).getByText("fast")).toBeInTheDocument();
   expect(within(dialog).getByText("950ms")).toBeInTheDocument();
   expect(within(dialog).getByText("1.2K → 340")).toBeInTheDocument();
+  expect(within(dialog).getByText("Actual")).toBeInTheDocument();
   expect(within(dialog).getByText("$0.0040")).toBeInTheDocument();
+  expect(within(dialog).getByText("Estimated from list prices")).toBeInTheDocument();
+  expect(within(dialog).getByText("At list price")).toBeInTheDocument();
+  expect(within(dialog).getByText("$0.01")).toBeInTheDocument();
+  expect(within(dialog).getByText("Saved")).toBeInTheDocument();
+  expect(within(dialog).getByText("$0.0060")).toBeInTheDocument();
+});
+
+test("unpriced log detail shows Unpriced instead of $0", () => {
+  render(
+    <LogDetail
+      log={{
+        ...log,
+        actual_cost_usd: null,
+        equivalent_cost_usd: null,
+        saving_usd: null,
+        actual_state: "unpriced",
+        equivalent_state: "unpriced",
+      }}
+      isLoading={false}
+      onClose={() => {}}
+    />,
+  );
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getAllByText("Unpriced")).toHaveLength(2);
+  expect(within(dialog).queryByText("$0")).not.toBeInTheDocument();
 });
 
 test("the fallback path lists attempts in order and marks the served one", async () => {

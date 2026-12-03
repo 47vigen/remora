@@ -75,6 +75,24 @@ func TestToEngineTarget(t *testing.T) {
 	}
 }
 
+func TestFromEngineTargetInvertsToEngineTarget(t *testing.T) {
+	roundTrip := []alias.Target{
+		{Provider: "codex", Model: "m"},
+		{Provider: "up-a", Model: "m1"},
+		{Provider: "soniox", Model: "stt-x"},
+		{Provider: "openrouter", Model: "openai/gpt-x1"},
+	}
+	for _, want := range roundTrip {
+		eng := ToEngineTarget(want)
+		if got := FromEngineTarget(eng.Provider, eng.Model); got != want {
+			t.Errorf("FromEngineTarget(%q, %q) = %+v, want %+v", eng.Provider, eng.Model, got, want)
+		}
+	}
+	if got, want := FromEngineTarget("remora-oauth", "m"), (alias.Target{Provider: "oauth", Model: "m"}); got != want {
+		t.Errorf("FromEngineTarget(remora-oauth, m) = %+v, want %+v", got, want)
+	}
+}
+
 // withOAuth wires the harness's reconciler the way serve does.
 func (h *harness) withOAuth() {
 	h.rec.Internal = append(h.rec.Internal, OAuthProvider(oauthTestKey, "http://127.0.0.1:18317"))

@@ -31,7 +31,11 @@ export type LogSummary = {
   keyName?: string;
   latencyMs?: number;
   tokens: LogEntry["tokens"];
-  costUsd?: number;
+  actualCostUsd: number | null;
+  equivalentCostUsd: number | null;
+  savingUsd: number | null;
+  actualState: LogEntry["actual_state"];
+  equivalentState: LogEntry["equivalent_state"];
   stream: boolean;
   /** True when this attempt is a fallback of an earlier one. */
   fallback: boolean;
@@ -125,7 +129,11 @@ export function toLogSummary(e: LogEntry): LogSummary {
     keyName: e.key_name,
     latencyMs: e.latency_ms,
     tokens: e.tokens,
-    costUsd: e.cost_usd,
+    actualCostUsd: e.actual_cost_usd ?? null,
+    equivalentCostUsd: e.equivalent_cost_usd ?? null,
+    savingUsd: e.saving_usd ?? null,
+    actualState: e.actual_state ?? null,
+    equivalentState: e.equivalent_state ?? null,
     stream: e.stream,
     fallback: e.attempt > 1 || e.parent_id !== undefined,
     error: e.error,

@@ -9,7 +9,18 @@ import type {
 import { formatCost, formatLatency, formatTimestamp } from "../../../../lib/chart";
 import { formatCompactNumber } from "../../../../lib/numbers";
 
-export type Summary = { requests: string; errorRate: string; p50: string; p95: string; tokens: string; cost: string };
+export type Summary = {
+  requests: string;
+  errorRate: string;
+  p50: string;
+  p95: string;
+  tokens: string;
+  cost: string;
+  actualCost: number;
+  equivalentCost: number;
+  saving: number;
+  unpriced: StatsSummary["unpriced"];
+};
 
 const DASH = "—";
 
@@ -26,7 +37,11 @@ export function summarize(t: StatsSummary): Summary {
     p50: traffic ? latency(t.latency_p50_ms) : DASH,
     p95: traffic ? latency(t.latency_p95_ms) : DASH,
     tokens: formatCompactNumber(t.total_tokens, 1),
-    cost: formatCost(t.cost_usd),
+    cost: formatCost(t.actual_cost_usd),
+    actualCost: t.actual_cost_usd,
+    equivalentCost: t.equivalent_cost_usd,
+    saving: t.saving_usd,
+    unpriced: t.unpriced,
   };
 }
 
@@ -90,7 +105,7 @@ export function providerRows(groups: StatsGroup[]): ProviderRow[] {
       promptTokens: s.prompt_tokens,
       completionTokens: s.completion_tokens,
       totalTokens: s.total_tokens,
-      cost: s.cost_usd,
+      cost: s.actual_cost_usd,
       p50: s.latency_p50_ms ?? undefined,
       p95: s.latency_p95_ms ?? undefined,
     }))
@@ -117,7 +132,7 @@ export function seriesRows(series: StatsPoint[]): SeriesRow[] {
     label: formatTimestamp(p.time, size),
     promptTokens: p.prompt_tokens ?? 0,
     completionTokens: p.completion_tokens ?? 0,
-    cost: p.cost_usd ?? 0,
+    cost: p.actual_cost_usd ?? 0,
     p50: p.latency_p50_ms ?? undefined,
     p95: p.latency_p95_ms ?? undefined,
   }));
@@ -128,7 +143,9 @@ export type BreakdownRow = {
   requests: number;
   errorRate: number;
   totalTokens: number;
-  cost: number;
+  actualCost: number;
+  equivalentCost: number;
+  saving: number;
   p95?: number;
 };
 
@@ -140,7 +157,9 @@ export function breakdownRows(groups: StatsGroup[]): BreakdownRow[] {
       requests: s.requests,
       errorRate: s.requests > 0 ? s.errors / s.requests : 0,
       totalTokens: s.total_tokens,
-      cost: s.cost_usd,
+      actualCost: s.actual_cost_usd,
+      equivalentCost: s.equivalent_cost_usd,
+      saving: s.saving_usd,
       p95: s.latency_p95_ms ?? undefined,
     }))
     .sort((a, b) => b.requests - a.requests || a.name.localeCompare(b.name));

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/47vigen/remora/internal/engine/bifrost"
+	"github.com/47vigen/remora/internal/store"
 )
 
 const (
@@ -19,8 +20,16 @@ const (
 	feedFlush   = 250 * time.Millisecond
 )
 
+// CostSink prices terminal request log rows and persists them in the main store.
+type CostSink interface {
+	Price(bifrost.Log) store.RequestCost
+	RequestCosts(ctx context.Context, ids []string) (map[string]store.RequestCost, error)
+	RecordCosts(ctx context.Context, rows []store.RequestCost) error
+	PruneRequestCost(ctx context.Context, before time.Time) error
+}
+
 // StartFeed subscribes before the tail starts. Cancel ctx before waiting for the feed to finish.
-func StartFeed(ctx context.Context, s *Store, src bifrost.LogSource, tail *bifrost.Tail, pace time.Duration, rawDays int, log *slog.Logger) func() {
+func StartFeed(ctx context.Context, s *Store, src bifrost.LogSource, tail *bifrost.Tail, pace time.Duration, rawDays int, costs CostSink, log *slog.Logger) func() {
 	rows, unsubscribe := tail.Subscribe(ctx, feedBuffer, feedBacklog)
 	start := make(chan time.Time, 1)
 	done := make(chan Cursor, 1)
@@ -28,17 +37,17 @@ func StartFeed(ctx context.Context, s *Store, src bifrost.LogSource, tail *bifro
 	wg.Go(func() {
 		select {
 		case end := <-start:
-			if pos, ok := backfill(ctx, s, src, end, pace, log); ok {
+			if pos, ok := backfill(ctx, s, src, end, pace, costs, log); ok {
 				done <- pos
 			}
 		case <-ctx.Done():
 		}
 	})
-	wg.Go(func() { follow(ctx, s, tail, rows, unsubscribe, start, done, rawDays, log) })
+	wg.Go(func() { follow(ctx, s, tail, rows, unsubscribe, start, done, rawDays, costs, log) })
 	return wg.Wait
 }
 
-func follow(ctx context.Context, s *Store, tail *bifrost.Tail, rows <-chan bifrost.Log, unsubscribe func(), start chan<- time.Time, done <-chan Cursor, rawDays int, log *slog.Logger) {
+func follow(ctx context.Context, s *Store, tail *bifrost.Tail, rows <-chan bifrost.Log, unsubscribe func(), start chan<- time.Time, done <-chan Cursor, rawDays int, costs CostSink, log *slog.Logger) {
 	defer func() { unsubscribe() }()
 	flush := time.NewTicker(feedFlush)
 	defer flush.Stop()
@@ -61,6 +70,12 @@ func follow(ctx context.Context, s *Store, tail *bifrost.Tail, rows <-chan bifro
 			}
 			if err := s.prune(ctx, now, rawDays, before); err != nil && ctx.Err() == nil {
 				log.WarnContext(ctx, "pruning request stats failed", "err", err)
+			}
+			if costs != nil {
+				keepDays := max(0, rawDays) + 2
+				if err := costs.PruneRequestCost(ctx, now.UTC().AddDate(0, 0, -keepDays)); err != nil && ctx.Err() == nil {
+					log.WarnContext(ctx, "pruning request costs failed", "err", err)
+				}
 			}
 		case row, ok := <-rows:
 			if !ok {
@@ -87,13 +102,13 @@ func follow(ctx context.Context, s *Store, tail *bifrost.Tail, rows <-chan bifro
 		next := Cursor{Timestamp: settled.Truncate(time.Minute).Add(-time.Nanosecond)}
 		if ready && !dropped && !settled.IsZero() && next.Timestamp.After(pos.Timestamp) {
 			if !retryFeed(ctx, log, "checkpointing request stats failed", func() error {
-				return s.IngestPage(ctx, batch, feedCursor, next)
+				return commit(ctx, s, costs, batch, feedCursor, next)
 			}) {
 				return
 			}
 			pos = next
 		} else if len(batch) > 0 && !retryFeed(ctx, log, "ingesting request stats failed", func() error {
-			return s.Ingest(ctx, batch)
+			return commit(ctx, s, costs, batch, "", Cursor{})
 		}) {
 			return
 		}
@@ -103,7 +118,7 @@ func follow(ctx context.Context, s *Store, tail *bifrost.Tail, rows <-chan bifro
 }
 
 // backfill bridges the persisted cursor to the start of the first live window, inclusively so seen handles the seam.
-func backfill(ctx context.Context, s *Store, src bifrost.LogSource, end time.Time, pace time.Duration, log *slog.Logger) (Cursor, bool) {
+func backfill(ctx context.Context, s *Store, src bifrost.LogSource, end time.Time, pace time.Duration, costs CostSink, log *slog.Logger) (Cursor, bool) {
 	began := time.Now()
 	var pos Cursor
 	if !retryFeed(ctx, log, "reading request stats cursor failed", func() error {
@@ -157,7 +172,7 @@ func backfill(ctx context.Context, s *Store, src bifrost.LogSource, end time.Tim
 			if short && end.After(next.Timestamp) {
 				next = Cursor{Timestamp: end}
 			}
-			if err := s.IngestPage(ctx, batch, feedCursor, next); err != nil {
+			if err := commit(ctx, s, costs, batch, feedCursor, next); err != nil {
 				return err
 			}
 			total += len(batch)
@@ -217,6 +232,49 @@ func waitFeed(ctx context.Context, delay time.Duration) bool {
 	case <-timer.C:
 		return true
 	}
+}
+
+// commit replaces the three ingest call sites. Existing persisted request_cost rows are reused so a stats.db
+// rebuild never diverges from request_cost and cost_daily after a billing, override, or catalogue change. New rows
+// go to the main store first: RecordCosts is idempotent on log_id, so a retry after a rollup failure never
+// double-counts cost_daily.
+func commit(ctx context.Context, s *Store, costs CostSink, rows []bifrost.Log, cursor string, pos Cursor) error {
+	var existing map[string]store.RequestCost
+	if costs != nil {
+		ids := make([]string, 0, len(rows))
+		for _, r := range rows {
+			if terminal(r.Status) && r.ID != "" {
+				ids = append(ids, r.ID)
+			}
+		}
+		if len(ids) > 0 {
+			var err error
+			existing, err = costs.RequestCosts(ctx, ids)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	batch := make([]Row, 0, len(rows))
+	priced := make([]store.RequestCost, 0, len(rows))
+	for _, r := range rows {
+		row := Row{Log: r}
+		if terminal(r.Status) && costs != nil {
+			if saved, ok := existing[r.ID]; ok {
+				row.Cost = saved
+			} else {
+				row.Cost = costs.Price(r)
+				priced = append(priced, row.Cost)
+			}
+		}
+		batch = append(batch, row)
+	}
+	if costs != nil && len(priced) > 0 {
+		if err := costs.RecordCosts(ctx, priced); err != nil {
+			return err
+		}
+	}
+	return s.ingest(ctx, batch, cursor, pos)
 }
 
 // attributeKeyError is the hook for attributing per-key errors once the list supplies failed key IDs.

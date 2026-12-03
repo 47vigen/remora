@@ -43,3 +43,30 @@ test("shows the API timeout instead of stale figures", () => {
   expect(screen.getByRole("alert")).toHaveTextContent(message);
   expect(screen.queryByText("8K")).not.toBeInTheDocument();
 });
+
+test("cost card shows actual, list price, saved, and unpriced count", () => {
+  const { rerender } = render(
+    <StatCards.Root>
+      <StatCards.Cost actual={1.5} equivalent={4} saving={2.5} unpriced={{ actual: 2, equivalent: 0 }} />
+    </StatCards.Root>,
+  );
+  expect(screen.getByText("Actual", { selector: "dt" }).nextElementSibling).toHaveTextContent("$1.50");
+  expect(screen.getByText("At list price $4.00")).toBeInTheDocument();
+  expect(screen.getByText("Saved $2.50")).toBeInTheDocument();
+  expect(screen.getByText("2 requests unpriced")).toBeInTheDocument();
+
+  rerender(
+    <StatCards.Root>
+      <StatCards.Cost actual={0} equivalent={0} saving={0} unpriced={{ actual: 0, equivalent: 1 }} />
+    </StatCards.Root>,
+  );
+  expect(screen.getByText("1 request unpriced")).toBeInTheDocument();
+
+  rerender(
+    <StatCards.Root>
+      <StatCards.Cost actual={5} equivalent={3} saving={-2} unpriced={{ actual: 0, equivalent: 0 }} />
+    </StatCards.Root>,
+  );
+  expect(screen.getByText("Saved -$2.00")).toBeInTheDocument();
+  expect(screen.queryByText(/unpriced/)).not.toBeInTheDocument();
+});

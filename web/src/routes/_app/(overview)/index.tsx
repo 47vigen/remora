@@ -201,10 +201,12 @@ function OverviewPage() {
               value={summary.tokens}
               trend={<Sparkline values={series.map((p) => p.total_tokens)} />}
             />
-            <StatCards.Item
-              label="Cost"
-              value={summary.cost}
-              trend={<Sparkline values={series.map((p) => p.cost_usd)} />}
+            <StatCards.Cost
+              actual={summary.actualCost}
+              equivalent={summary.equivalentCost}
+              saving={summary.saving}
+              unpriced={summary.unpriced}
+              trend={<Sparkline values={series.map((p) => p.actual_cost_usd)} />}
             />
           </StatCards>
         ) : stats.isLoading ? (

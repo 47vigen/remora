@@ -2,6 +2,7 @@ package config
 
 import (
 	"log/slog"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +97,8 @@ func TestLoadOverrides(t *testing.T) {
 		SonioxSweepInterval: 10 * time.Minute,
 		QuotaInterval:       15 * time.Minute,
 		StatsBackfillPace:   800 * time.Millisecond,
+		PricesURL:           DefaultPricesURL,
+		PricesInterval:      DefaultPricesInterval,
 	}
 	if c != want {
 		t.Errorf("Load = %+v, want %+v", c, want)
@@ -250,5 +253,59 @@ func TestLoadLegacyQuotaBaseURLIgnored(t *testing.T) {
 	c, err := Load(envFrom(map[string]string{"REMORA_QUOTA_BASE_URL": "http://example.test"}))
 	if err != nil || c.QuotaBaseURL != "" {
 		t.Fatalf("legacy quota URL: %q, %v", c.QuotaBaseURL, err)
+	}
+}
+
+func TestPricesIntervalEnv(t *testing.T) {
+	lookupFrom := func(m map[string]string) func(string) (string, bool) {
+		return func(k string) (string, bool) {
+			v, ok := m[k]
+			return v, ok
+		}
+	}
+
+	c, err := LoadLookup(lookupFrom(map[string]string{}))
+	if err != nil {
+		t.Fatalf("unset: %v", err)
+	}
+	if c.PricesInterval != 24*time.Hour {
+		t.Errorf("unset PricesInterval = %v, want 24h", c.PricesInterval)
+	}
+	if c.PricesURL != DefaultPricesURL {
+		t.Errorf("unset PricesURL = %q, want %q", c.PricesURL, DefaultPricesURL)
+	}
+
+	c, err = LoadLookup(lookupFrom(map[string]string{
+		"REMORA_PRICES_INTERVAL": "2h",
+		"REMORA_PRICES_URL":      "",
+	}))
+	if err != nil {
+		t.Fatalf("2h + empty URL: %v", err)
+	}
+	if c.PricesInterval != 2*time.Hour {
+		t.Errorf("PricesInterval = %v, want 2h", c.PricesInterval)
+	}
+	if c.PricesURL != "" {
+		t.Errorf("PricesURL = %q, want empty string (off)", c.PricesURL)
+	}
+
+	for _, bad := range []string{"30m", "0", "-1h", "abc"} {
+		_, err := LoadLookup(lookupFrom(map[string]string{"REMORA_PRICES_INTERVAL": bad}))
+		if err == nil || !strings.Contains(err.Error(), "REMORA_PRICES_INTERVAL") {
+			t.Errorf("REMORA_PRICES_INTERVAL=%q: err = %v, want error naming REMORA_PRICES_INTERVAL", bad, err)
+		}
+	}
+
+	if _, err := LoadLookup(lookupFrom(map[string]string{"REMORA_PRICES_URL": "ftp://x.test"})); err == nil || !strings.Contains(err.Error(), "REMORA_PRICES_URL") {
+		t.Errorf("ftp prices URL: err = %v, want error naming REMORA_PRICES_URL", err)
+	}
+
+	t.Setenv("REMORA_PRICES_URL", "")
+	c, err = LoadLookup(os.LookupEnv)
+	if err != nil {
+		t.Fatalf("LoadLookup(os.LookupEnv): %v", err)
+	}
+	if c.PricesURL != "" {
+		t.Errorf("PricesURL with explicit empty env = %q, want empty (off)", c.PricesURL)
 	}
 }

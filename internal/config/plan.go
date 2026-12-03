@@ -9,6 +9,8 @@ import (
 	"slices"
 
 	"github.com/47vigen/remora/internal/alias"
+	"github.com/47vigen/remora/internal/engine/cliproxyapi"
+	"github.com/47vigen/remora/internal/store"
 )
 
 // ErrInvalid marks a document that cannot be planned against the store, such as a new resource whose secret is
@@ -16,7 +18,7 @@ import (
 var ErrInvalid = errors.New("remora.yaml")
 
 // Change is one difference between a document and the store. Op is "create", "update" or "delete"; Kind is
-// "provider", "alias", "key" or "account_strategy"; Fields lists the fields an update changes ("members", "allow", "keys", "base_url",
+// "provider", "alias", "key", "account_strategy", "billing" or "price_override"; Fields lists the fields an update changes ("members", "allow", "keys", "base_url",
 // ...) and is empty, not nil, for create and delete. Value is set only on a client key that Apply created with a
 // generated value, so that it can be shown once.
 type Change struct {
@@ -31,13 +33,14 @@ type Service struct {
 	a     Aliases
 	k     Keys
 	as    AccountStrategies // nil: account_strategies cannot be applied
+	b     Billing           // nil: billing and price_as cannot be applied
 	batch Batch
 }
 
-// NewService returns a Service over the provider, alias, client key and account strategy ports; Apply makes its
+// NewService returns a Service over the provider, alias, client key, account strategy and billing ports; Apply makes its
 // writes in one batch.
-func NewService(p Providers, a Aliases, k Keys, as AccountStrategies, batch Batch) *Service {
-	return &Service{p: p, a: a, k: k, as: as, batch: batch}
+func NewService(p Providers, a Aliases, k Keys, as AccountStrategies, b Billing, batch Batch) *Service {
+	return &Service{p: p, a: a, k: k, as: as, b: b, batch: batch}
 }
 
 // step is a planned change and the port calls that make it. run returns a generated client key value, if any.
@@ -63,8 +66,9 @@ func (s *Service) Plan(ctx context.Context, want File, sec Secrets, prune bool) 
 	return out, nil
 }
 
-// plan orders the steps: providers, aliases with members first, client keys, account strategies; then, with prune,
-// deletions in reverse: client keys, aliases with dependents first, providers.
+// plan orders the steps: providers, aliases with members first, client keys, account strategies, billing, price
+// overrides; then, with prune, deletions in reverse: price overrides, client keys, aliases with dependents first,
+// providers.
 func (s *Service) plan(ctx context.Context, want File, sec Secrets, prune bool) ([]step, error) {
 	if err := want.Validate(); err != nil {
 		return nil, err
@@ -90,6 +94,16 @@ func (s *Service) plan(ctx context.Context, want File, sec Secrets, prune bool) 
 		return nil, err
 	}
 	steps = append(steps, strategies...)
+	billings, err := s.billingSteps(ctx, want, prune)
+	if err != nil {
+		return nil, err
+	}
+	steps = append(steps, billings...)
+	overrides, err := s.priceOverrideSteps(ctx, want)
+	if err != nil {
+		return nil, err
+	}
+	steps = append(steps, overrides...)
 	if prune {
 		deletes, err := s.deleteSteps(ctx, want)
 		if err != nil {
@@ -433,10 +447,229 @@ func (s *Service) accountStrategySteps(ctx context.Context, want File, prune boo
 	return steps, nil
 }
 
-// deleteSteps deletes what the store has and want does not: client keys, then aliases (an alias before the aliases
-// it names), then providers.
+func defaultBillingMode(provider string) string {
+	if cliproxyapi.IsSubscription(provider) {
+		return "subscription"
+	}
+	return "metered"
+}
+
+func cloneFloat(v *float64) *float64 {
+	if v == nil {
+		return nil
+	}
+	return new(*v)
+}
+
+func floatPtrEqual(a, b *float64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func (s *Service) billingSteps(ctx context.Context, want File, prune bool) ([]step, error) {
+	hasProviderBilling := slices.ContainsFunc(want.Providers, func(p FileProvider) bool { return p.Billing != "" })
+	if s.b == nil {
+		if hasProviderBilling || len(want.Billing) > 0 {
+			return nil, fmt.Errorf("%w: billing cannot be applied here", ErrInvalid)
+		}
+		return nil, nil
+	}
+	known := map[string]bool{}
+	for _, p := range cliproxyapi.Providers() {
+		known[p.Name] = true
+	}
+	for _, wp := range want.Providers {
+		known[wp.Name] = true
+	}
+	if !prune {
+		storedProviders, err := s.p.List(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, sp := range storedProviders {
+			known[sp.Name] = true
+		}
+	}
+	for _, fb := range want.Billing {
+		if !known[fb.Provider] {
+			return nil, fmt.Errorf("%w: billing: provider %q is not a provider or a subscription provider", ErrInvalid, fb.Provider)
+		}
+	}
+
+	storedBillings, err := s.b.Billings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	have := make(map[string]store.Billing, len(known))
+	for p := range known {
+		have[p] = store.Billing{Provider: p, Mode: defaultBillingMode(p)}
+	}
+	for _, sb := range storedBillings {
+		if known[sb.Provider] {
+			have[sb.Provider] = sb
+		}
+	}
+
+	desired := map[string]store.Billing{}
+	for _, wp := range want.Providers {
+		if wp.Billing != "" {
+			desired[wp.Name] = store.Billing{Provider: wp.Name, Mode: wp.Billing}
+		}
+	}
+	for _, fb := range want.Billing {
+		desired[fb.Provider] = store.Billing{Provider: fb.Provider, Mode: fb.Mode, MonthlyFeeUSD: cloneFloat(fb.MonthlyFeeUSD)}
+	}
+
+	var steps []step
+	for _, provider := range slices.Sorted(maps.Keys(known)) {
+		cur := have[provider]
+		target, listed := desired[provider]
+		if !listed {
+			if !prune {
+				continue
+			}
+			target = store.Billing{Provider: provider, Mode: defaultBillingMode(provider)}
+		}
+		var fields []string
+		if cur.Mode != target.Mode {
+			fields = append(fields, "mode")
+		}
+		if !floatPtrEqual(cur.MonthlyFeeUSD, target.MonthlyFeeUSD) {
+			fields = append(fields, "monthly_fee_usd")
+		}
+		if len(fields) == 0 {
+			continue
+		}
+		steps = append(steps, step{Change{Op: "update", Kind: "billing", Name: provider, Fields: fields}, func(ctx context.Context) (string, error) {
+			return "", upsertBilling(ctx, s.b, target)
+		}})
+	}
+	return steps, nil
+}
+
+func upsertBilling(ctx context.Context, b Billing, target store.Billing) error {
+	rows, err := b.Billings(ctx)
+	if err != nil {
+		return err
+	}
+	out := make([]store.Billing, 0, len(rows)+1)
+	for _, r := range rows {
+		if r.Provider != target.Provider {
+			out = append(out, r)
+		}
+	}
+	if target.Mode != defaultBillingMode(target.Provider) || target.MonthlyFeeUSD != nil {
+		out = append(out, store.Billing{
+			Provider:      target.Provider,
+			Mode:          target.Mode,
+			MonthlyFeeUSD: cloneFloat(target.MonthlyFeeUSD),
+		})
+	}
+	slices.SortFunc(out, func(a, b store.Billing) int { return cmp.Compare(a.Provider, b.Provider) })
+	return b.SetBillings(ctx, out)
+}
+
+type priceOverrideKey struct{ provider, model string }
+
+func comparePriceOverride(a, b store.PriceOverride) int {
+	return cmp.Or(cmp.Compare(a.Provider, b.Provider), cmp.Compare(a.Model, b.Model))
+}
+
+func (s *Service) priceOverrideSteps(ctx context.Context, want File) ([]step, error) {
+	if s.b == nil {
+		if len(want.PriceAs) > 0 {
+			return nil, fmt.Errorf("%w: price_as cannot be applied here", ErrInvalid)
+		}
+		return nil, nil
+	}
+	have, err := s.b.PriceOverrides(ctx)
+	if err != nil {
+		return nil, err
+	}
+	stored := make(map[priceOverrideKey]store.PriceOverride, len(have))
+	for _, o := range have {
+		stored[priceOverrideKey{o.Provider, o.Model}] = o
+	}
+	wanted := slices.SortedFunc(slices.Values(want.PriceAs), func(a, b FilePriceAs) int {
+		return cmp.Or(cmp.Compare(a.Provider, b.Provider), cmp.Compare(a.Model, b.Model))
+	})
+	var steps []step
+	for _, pa := range wanted {
+		name := pa.Provider + "/" + pa.Model
+		item := store.PriceOverride{Provider: pa.Provider, Model: pa.Model, PriceAs: pa.PriceAs}
+		cur, exists := stored[priceOverrideKey{pa.Provider, pa.Model}]
+		if !exists {
+			steps = append(steps, created("price_override", name, func(ctx context.Context) (string, error) {
+				return "", upsertPriceOverride(ctx, s.b, item)
+			}))
+			continue
+		}
+		if cur.PriceAs == pa.PriceAs {
+			continue
+		}
+		steps = append(steps, step{Change{Op: "update", Kind: "price_override", Name: name, Fields: []string{"price_as"}}, func(ctx context.Context) (string, error) {
+			return "", upsertPriceOverride(ctx, s.b, item)
+		}})
+	}
+	return steps, nil
+}
+
+func upsertPriceOverride(ctx context.Context, b Billing, item store.PriceOverride) error {
+	rows, err := b.PriceOverrides(ctx)
+	if err != nil {
+		return err
+	}
+	out := make([]store.PriceOverride, 0, len(rows)+1)
+	for _, r := range rows {
+		if r.Provider != item.Provider || r.Model != item.Model {
+			out = append(out, r)
+		}
+	}
+	out = append(out, item)
+	slices.SortFunc(out, comparePriceOverride)
+	return b.SetPriceOverrides(ctx, out)
+}
+
+func deletePriceOverride(ctx context.Context, b Billing, provider, model string) error {
+	rows, err := b.PriceOverrides(ctx)
+	if err != nil {
+		return err
+	}
+	out := make([]store.PriceOverride, 0, len(rows))
+	for _, r := range rows {
+		if r.Provider != provider || r.Model != model {
+			out = append(out, r)
+		}
+	}
+	return b.SetPriceOverrides(ctx, out)
+}
+
+// deleteSteps deletes what the store has and want does not: price overrides, client keys, then aliases (an alias before
+// the aliases it names), then providers.
 func (s *Service) deleteSteps(ctx context.Context, want File) ([]step, error) {
 	var steps []step
+
+	if s.b != nil {
+		keepOverride := make(map[priceOverrideKey]bool, len(want.PriceAs))
+		for _, pa := range want.PriceAs {
+			keepOverride[priceOverrideKey{pa.Provider, pa.Model}] = true
+		}
+		overrides, err := s.b.PriceOverrides(ctx)
+		if err != nil {
+			return nil, err
+		}
+		slices.SortFunc(overrides, comparePriceOverride)
+		for _, o := range overrides {
+			if !keepOverride[priceOverrideKey{o.Provider, o.Model}] {
+				provider, model := o.Provider, o.Model
+				steps = append(steps, deleted("price_override", provider+"/"+model, func(ctx context.Context) error {
+					return deletePriceOverride(ctx, s.b, provider, model)
+				}))
+			}
+		}
+	}
 
 	keep := map[string]bool{}
 	for _, k := range want.Keys {

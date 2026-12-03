@@ -105,11 +105,37 @@ func (e AuditEntryPrincipal) Valid() bool {
 	}
 }
 
+// Defines values for BillingMode.
+const (
+	Free         BillingMode = "free"
+	Metered      BillingMode = "metered"
+	Subscription BillingMode = "subscription"
+	Surplus      BillingMode = "surplus"
+)
+
+// Valid indicates whether the value is a known member of the BillingMode enum.
+func (e BillingMode) Valid() bool {
+	switch e {
+	case Free:
+		return true
+	case Metered:
+		return true
+	case Subscription:
+		return true
+	case Surplus:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ChangeKind.
 const (
 	ChangeKindAccountStrategy ChangeKind = "account_strategy"
 	ChangeKindAlias           ChangeKind = "alias"
+	ChangeKindBilling         ChangeKind = "billing"
 	ChangeKindKey             ChangeKind = "key"
+	ChangeKindPriceOverride   ChangeKind = "price_override"
 	ChangeKindProvider        ChangeKind = "provider"
 )
 
@@ -120,7 +146,11 @@ func (e ChangeKind) Valid() bool {
 		return true
 	case ChangeKindAlias:
 		return true
+	case ChangeKindBilling:
+		return true
 	case ChangeKindKey:
+		return true
+	case ChangeKindPriceOverride:
 		return true
 	case ChangeKindProvider:
 		return true
@@ -144,6 +174,27 @@ func (e ChangeOp) Valid() bool {
 	case Delete:
 		return true
 	case Update:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CostState.
+const (
+	CostStateEstimated CostState = "estimated"
+	CostStateExact     CostState = "exact"
+	CostStateUnpriced  CostState = "unpriced"
+)
+
+// Valid indicates whether the value is a known member of the CostState enum.
+func (e CostState) Valid() bool {
+	switch e {
+	case CostStateEstimated:
+		return true
+	case CostStateExact:
+		return true
+	case CostStateUnpriced:
 		return true
 	default:
 		return false
@@ -601,6 +652,47 @@ type AuditList struct {
 	Total int          `json:"total"`
 }
 
+// BillingHistoryItem defines model for BillingHistoryItem.
+type BillingHistoryItem struct {
+	ActualCostUsd     float64 `json:"actual_cost_usd"`
+	EquivalentCostUsd float64 `json:"equivalent_cost_usd"`
+
+	// Month UTC month as YYYY-MM.
+	Month     string   `json:"month"`
+	Provider  string   `json:"provider"`
+	SavingUsd float64  `json:"saving_usd"`
+	Unpriced  Unpriced `json:"unpriced"`
+}
+
+// BillingItem defines model for BillingItem.
+type BillingItem struct {
+	Default       bool        `json:"default"`
+	Mode          BillingMode `json:"mode"`
+	MonthlyFeeUsd *float64    `json:"monthly_fee_usd"`
+	Provider      string      `json:"provider"`
+}
+
+// BillingItemInput defines model for BillingItemInput.
+type BillingItemInput struct {
+	Mode          BillingMode `json:"mode"`
+	MonthlyFeeUsd *float64    `json:"monthly_fee_usd"`
+	Provider      string      `json:"provider"`
+}
+
+// BillingList defines model for BillingList.
+type BillingList struct {
+	History []BillingHistoryItem `json:"history"`
+	Items   []BillingItem        `json:"items"`
+}
+
+// BillingMode defines model for BillingMode.
+type BillingMode string
+
+// BillingUpdate defines model for BillingUpdate.
+type BillingUpdate struct {
+	Items []BillingItemInput `json:"items"`
+}
+
 // ChainTarget defines model for ChainTarget.
 type ChainTarget struct {
 	CoolingUntil *time.Time `json:"cooling_until,omitempty"`
@@ -663,6 +755,9 @@ type CoolingList struct {
 	Items []Cooling `json:"items"`
 	Total int       `json:"total"`
 }
+
+// CostState defines model for CostState.
+type CostState string
 
 // EngineVersion defines model for EngineVersion.
 type EngineVersion struct {
@@ -751,10 +846,17 @@ type KeyUpdate struct {
 
 // LogDetail defines model for LogDetail.
 type LogDetail struct {
-	Alias   *string  `json:"alias,omitempty"`
-	Attempt int      `json:"attempt"`
-	CostUsd *float64 `json:"cost_usd,omitempty"`
-	Error   *string  `json:"error,omitempty"`
+	ActualCostUsd *float64   `json:"actual_cost_usd"`
+	ActualState   *CostState `json:"actual_state"`
+	Alias         *string    `json:"alias,omitempty"`
+	Attempt       int        `json:"attempt"`
+
+	// CostUsd Equal to actual_cost_usd.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	CostUsd           *float64   `json:"cost_usd,omitempty"`
+	EquivalentCostUsd *float64   `json:"equivalent_cost_usd"`
+	EquivalentState   *CostState `json:"equivalent_state"`
+	Error             *string    `json:"error,omitempty"`
 
 	// FallbackPath Every attempt of the request, root first, by attempt.
 	FallbackPath []LogEntry `json:"fallback_path"`
@@ -769,11 +871,12 @@ type LogDetail struct {
 	Model     string  `json:"model"`
 
 	// ParentId The id of the first attempt when this entry is a fallback.
-	ParentId *string         `json:"parent_id,omitempty"`
-	Provider string          `json:"provider"`
-	Request  *map[string]any `json:"request,omitempty"`
-	Response *map[string]any `json:"response,omitempty"`
-	Status   LogDetailStatus `json:"status"`
+	ParentId  *string         `json:"parent_id,omitempty"`
+	Provider  string          `json:"provider"`
+	Request   *map[string]any `json:"request,omitempty"`
+	Response  *map[string]any `json:"response,omitempty"`
+	SavingUsd *float64        `json:"saving_usd"`
+	Status    LogDetailStatus `json:"status"`
 
 	// StatusCode The recorded HTTP status code, when available.
 	StatusCode *int       `json:"status_code,omitempty"`
@@ -787,11 +890,18 @@ type LogDetailStatus string
 
 // LogEntry defines model for LogEntry.
 type LogEntry struct {
-	Alias   *string  `json:"alias,omitempty"`
-	Attempt int      `json:"attempt"`
-	CostUsd *float64 `json:"cost_usd,omitempty"`
-	Error   *string  `json:"error,omitempty"`
-	Id      string   `json:"id"`
+	ActualCostUsd *float64   `json:"actual_cost_usd"`
+	ActualState   *CostState `json:"actual_state"`
+	Alias         *string    `json:"alias,omitempty"`
+	Attempt       int        `json:"attempt"`
+
+	// CostUsd Equal to actual_cost_usd.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	CostUsd           *float64   `json:"cost_usd,omitempty"`
+	EquivalentCostUsd *float64   `json:"equivalent_cost_usd"`
+	EquivalentState   *CostState `json:"equivalent_state"`
+	Error             *string    `json:"error,omitempty"`
+	Id                string     `json:"id"`
 
 	// Key The client key id.
 	Key *string `json:"key,omitempty"`
@@ -802,9 +912,10 @@ type LogEntry struct {
 	Model     string  `json:"model"`
 
 	// ParentId The id of the first attempt when this entry is a fallback.
-	ParentId *string        `json:"parent_id,omitempty"`
-	Provider string         `json:"provider"`
-	Status   LogEntryStatus `json:"status"`
+	ParentId  *string        `json:"parent_id,omitempty"`
+	Provider  string         `json:"provider"`
+	SavingUsd *float64       `json:"saving_usd"`
+	Status    LogEntryStatus `json:"status"`
 
 	// StatusCode The recorded HTTP status code, when available.
 	StatusCode *int       `json:"status_code,omitempty"`
@@ -840,6 +951,23 @@ type PoolAccount struct {
 
 	// Reason "missing", "signed out", or the provider's message.
 	Reason string `json:"reason"`
+}
+
+// PriceOverride defines model for PriceOverride.
+type PriceOverride struct {
+	Model    string `json:"model"`
+	PriceAs  string `json:"price_as"`
+	Provider string `json:"provider"`
+}
+
+// PriceOverrideList defines model for PriceOverrideList.
+type PriceOverrideList struct {
+	Items []PriceOverride `json:"items"`
+}
+
+// PriceOverrideUpdate defines model for PriceOverrideUpdate.
+type PriceOverrideUpdate struct {
+	Items []PriceOverride `json:"items"`
 }
 
 // Provider defines model for Provider.
@@ -1006,9 +1134,14 @@ type StatsGroup struct {
 
 // StatsPoint One time bucket of the series. The bucket size follows the range: a minute under 2 hours, 10 minutes under 24 hours, an hour under 3 days, then 8 hours, a day, 3 days, a week and 30 days. Requests and errors count every attempt of a fallback chain; tokens and cost cover every finished attempt.
 type StatsPoint struct {
+	ActualCostUsd    float64 `json:"actual_cost_usd"`
 	CompletionTokens int     `json:"completion_tokens"`
-	CostUsd          float64 `json:"cost_usd"`
-	Errors           int     `json:"errors"`
+
+	// CostUsd Equal to actual_cost_usd.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	CostUsd           float64 `json:"cost_usd"`
+	EquivalentCostUsd float64 `json:"equivalent_cost_usd"`
+	Errors            int     `json:"errors"`
 
 	// LatencyP50Ms Approximate histogram percentile of successful attempts in the bucket. Null when unavailable.
 	LatencyP50Ms *float64 `json:"latency_p50_ms"`
@@ -1017,18 +1150,26 @@ type StatsPoint struct {
 	LatencyP95Ms *float64 `json:"latency_p95_ms"`
 	PromptTokens int      `json:"prompt_tokens"`
 	Requests     int      `json:"requests"`
+	SavingUsd    float64  `json:"saving_usd"`
 
 	// Time The start of the bucket.
 	Time        time.Time `json:"time"`
 	TotalTokens int       `json:"total_tokens"`
+	Unpriced    Unpriced  `json:"unpriced"`
 }
 
 // StatsSummary defines model for StatsSummary.
 type StatsSummary struct {
+	ActualCostUsd    float64 `json:"actual_cost_usd"`
 	CompletionTokens int     `json:"completion_tokens"`
-	CostUsd          float64 `json:"cost_usd"`
-	ErrorRate        float64 `json:"error_rate"`
-	Errors           int     `json:"errors"`
+
+	// CostUsd Equal to actual_cost_usd.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	CostUsd           float64 `json:"cost_usd"`
+	EquivalentCostUsd float64 `json:"equivalent_cost_usd"`
+	ErrorRate         float64 `json:"error_rate"`
+	Errors            int     `json:"errors"`
+	FeesUsd           float64 `json:"fees_usd"`
 
 	// LatencyP50Ms Approximate histogram percentile of successful attempts in the range. Null when unavailable.
 	LatencyP50Ms *float64 `json:"latency_p50_ms"`
@@ -1038,8 +1179,10 @@ type StatsSummary struct {
 	PromptTokens int      `json:"prompt_tokens"`
 
 	// Requests Log rows that finished, a fallback attempt counting as a request, as in `series` and the log list.
-	Requests    int `json:"requests"`
-	TotalTokens int `json:"total_tokens"`
+	Requests    int      `json:"requests"`
+	SavingUsd   float64  `json:"saving_usd"`
+	TotalTokens int      `json:"total_tokens"`
+	Unpriced    Unpriced `json:"unpriced"`
 }
 
 // TokenUsage defines model for TokenUsage.
@@ -1047,6 +1190,12 @@ type TokenUsage struct {
 	Completion int `json:"completion"`
 	Prompt     int `json:"prompt"`
 	Total      int `json:"total"`
+}
+
+// Unpriced defines model for Unpriced.
+type Unpriced struct {
+	Actual     int `json:"actual"`
+	Equivalent int `json:"equivalent"`
 }
 
 // VersionResponse defines model for VersionResponse.
@@ -1326,6 +1475,9 @@ type UpdateAliasJSONRequestBody = Alias
 // LoginJSONRequestBody defines body for Login for application/json ContentType.
 type LoginJSONRequestBody = LoginRequest
 
+// SetBillingJSONRequestBody defines body for SetBilling for application/json ContentType.
+type SetBillingJSONRequestBody = BillingUpdate
+
 // ApplyConfigJSONRequestBody defines body for ApplyConfig for application/json ContentType.
 type ApplyConfigJSONRequestBody = ConfigRequest
 
@@ -1337,6 +1489,9 @@ type CreateKeyJSONRequestBody = KeyCreate
 
 // UpdateKeyJSONRequestBody defines body for UpdateKey for application/json ContentType.
 type UpdateKeyJSONRequestBody = KeyUpdate
+
+// SetPriceOverridesJSONRequestBody defines body for SetPriceOverrides for application/json ContentType.
+type SetPriceOverridesJSONRequestBody = PriceOverrideUpdate
 
 // CreateProviderJSONRequestBody defines body for CreateProvider for application/json ContentType.
 type CreateProviderJSONRequestBody = Provider
@@ -1629,6 +1784,25 @@ type ClientInterface interface {
 	// Corresponds with GET /api/auth/session (the `GetSession` operationId).
 	GetSession(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetBilling List provider billing modes, subscription fees and monthly per-request cost history.
+	//
+	// Corresponds with GET /api/billing (the `GetBilling` operationId).
+	GetBilling(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetBillingWithBody Replace provider billing mode and subscription fee overrides.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /api/billing (the `SetBilling` operationId).
+	SetBillingWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetBilling Replace provider billing mode and subscription fee overrides.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /api/billing (the `SetBilling` operationId).
+	SetBilling(ctx context.Context, body SetBillingJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ApplyConfigWithBody Make the store match a `remora.yaml` document.
 	//
 	// Takes any type of body and a specified content type.
@@ -1729,6 +1903,25 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /api/logs/{id} (the `GetLog` operationId).
 	GetLog(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetPriceOverrides List model price overrides.
+	//
+	// Corresponds with GET /api/price-overrides (the `GetPriceOverrides` operationId).
+	GetPriceOverrides(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetPriceOverridesWithBody Replace all model price overrides.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /api/price-overrides (the `SetPriceOverrides` operationId).
+	SetPriceOverridesWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetPriceOverrides Replace all model price overrides.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /api/price-overrides (the `SetPriceOverrides` operationId).
+	SetPriceOverrides(ctx context.Context, body SetPriceOverridesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListProviders List providers.
 	//
@@ -2379,6 +2572,55 @@ func (c *Client) GetSession(ctx context.Context, reqEditors ...RequestEditorFn) 
 	return c.Client.Do(req)
 }
 
+// GetBilling List provider billing modes, subscription fees and monthly per-request cost history.
+//
+// Corresponds with GET /api/billing (the `GetBilling` operationId).
+func (c *Client) GetBilling(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetBillingRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetBillingWithBody Replace provider billing mode and subscription fee overrides.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /api/billing (the `SetBilling` operationId).
+func (c *Client) SetBillingWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetBillingRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetBilling Replace provider billing mode and subscription fee overrides.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /api/billing (the `SetBilling` operationId).
+func (c *Client) SetBilling(ctx context.Context, body SetBillingJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetBillingRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // ApplyConfigWithBody Make the store match a `remora.yaml` document.
 //
 // Takes any type of body and a specified content type.
@@ -2640,6 +2882,55 @@ func (c *Client) ListLogs(ctx context.Context, params *ListLogsParams, reqEditor
 // Corresponds with GET /api/logs/{id} (the `GetLog` operationId).
 func (c *Client) GetLog(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetLogRequest(c.Server, id)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetPriceOverrides List model price overrides.
+//
+// Corresponds with GET /api/price-overrides (the `GetPriceOverrides` operationId).
+func (c *Client) GetPriceOverrides(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetPriceOverridesRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetPriceOverridesWithBody Replace all model price overrides.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /api/price-overrides (the `SetPriceOverrides` operationId).
+func (c *Client) SetPriceOverridesWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetPriceOverridesRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetPriceOverrides Replace all model price overrides.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /api/price-overrides (the `SetPriceOverrides` operationId).
+func (c *Client) SetPriceOverrides(ctx context.Context, body SetPriceOverridesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetPriceOverridesRequest(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -4007,6 +4298,73 @@ func NewGetSessionRequest(server string) (*http.Request, error) {
 	return req, nil
 }
 
+// NewGetBillingRequest constructs an http.Request for the GetBilling method
+func NewGetBillingRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/billing"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewSetBillingRequest calls the generic SetBilling builder with application/json body
+func NewSetBillingRequest(server string, body SetBillingJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetBillingRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewSetBillingRequestWithBody constructs an http.Request for the SetBilling method, with any body, and a specified content type
+func NewSetBillingRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/billing"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewApplyConfigRequest calls the generic ApplyConfig builder with application/json body
 func NewApplyConfigRequest(server string, body ApplyConfigJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -4717,6 +5075,73 @@ func NewGetLogRequest(server string, id string) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewGetPriceOverridesRequest constructs an http.Request for the GetPriceOverrides method
+func NewGetPriceOverridesRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/price-overrides"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewSetPriceOverridesRequest calls the generic SetPriceOverrides builder with application/json body
+func NewSetPriceOverridesRequest(server string, body SetPriceOverridesJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetPriceOverridesRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewSetPriceOverridesRequestWithBody constructs an http.Request for the SetPriceOverrides method, with any body, and a specified content type
+func NewSetPriceOverridesRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/price-overrides"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -5819,6 +6244,27 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /api/auth/session (the `GetSession` operationId).
 	GetSessionWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetSessionResponse, error)
 
+	// GetBillingWithResponse List provider billing modes, subscription fees and monthly per-request cost history.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/billing (the `GetBilling` operationId).
+	GetBillingWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetBillingResponse, error)
+
+	// SetBillingWithBodyWithResponse Replace provider billing mode and subscription fee overrides.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/billing (the `SetBilling` operationId).
+	SetBillingWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetBillingResponse, error)
+
+	// SetBillingWithResponse Replace provider billing mode and subscription fee overrides.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/billing (the `SetBilling` operationId).
+	SetBillingWithResponse(ctx context.Context, body SetBillingJSONRequestBody, reqEditors ...RequestEditorFn) (*SetBillingResponse, error)
+
 	// ApplyConfigWithBodyWithResponse Make the store match a `remora.yaml` document.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -5937,6 +6383,27 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /api/logs/{id} (the `GetLog` operationId).
 	GetLogWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*GetLogResponse, error)
+
+	// GetPriceOverridesWithResponse List model price overrides.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/price-overrides (the `GetPriceOverrides` operationId).
+	GetPriceOverridesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetPriceOverridesResponse, error)
+
+	// SetPriceOverridesWithBodyWithResponse Replace all model price overrides.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/price-overrides (the `SetPriceOverrides` operationId).
+	SetPriceOverridesWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetPriceOverridesResponse, error)
+
+	// SetPriceOverridesWithResponse Replace all model price overrides.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/price-overrides (the `SetPriceOverrides` operationId).
+	SetPriceOverridesWithResponse(ctx context.Context, body SetPriceOverridesJSONRequestBody, reqEditors ...RequestEditorFn) (*SetPriceOverridesResponse, error)
 
 	// ListProvidersWithResponse List providers.
 	//
@@ -7154,6 +7621,102 @@ func (r GetSessionResponse) ContentType() string {
 	return ""
 }
 
+type GetBillingResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *BillingList
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetBillingResponse) GetJSON200() *BillingList {
+	return r.JSON200
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r GetBillingResponse) GetJSONDefault() *Error {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r GetBillingResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetBillingResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetBillingResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetBillingResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SetBillingResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *BillingList
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r SetBillingResponse) GetJSON200() *BillingList {
+	return r.JSON200
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r SetBillingResponse) GetJSONDefault() *Error {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r SetBillingResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetBillingResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetBillingResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetBillingResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ApplyConfigResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -7800,6 +8363,102 @@ func (r GetLogResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r GetLogResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetPriceOverridesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PriceOverrideList
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetPriceOverridesResponse) GetJSON200() *PriceOverrideList {
+	return r.JSON200
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r GetPriceOverridesResponse) GetJSONDefault() *Error {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r GetPriceOverridesResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetPriceOverridesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetPriceOverridesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetPriceOverridesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SetPriceOverridesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PriceOverrideList
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r SetPriceOverridesResponse) GetJSON200() *PriceOverrideList {
+	return r.JSON200
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r SetPriceOverridesResponse) GetJSONDefault() *Error {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r SetPriceOverridesResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetPriceOverridesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetPriceOverridesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetPriceOverridesResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -8945,6 +9604,45 @@ func (c *ClientWithResponses) GetSessionWithResponse(ctx context.Context, reqEdi
 	return ParseGetSessionResponse(rsp)
 }
 
+// GetBillingWithResponse List provider billing modes, subscription fees and monthly per-request cost history.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/billing (the `GetBilling` operationId).
+func (c *ClientWithResponses) GetBillingWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetBillingResponse, error) {
+	rsp, err := c.GetBilling(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetBillingResponse(rsp)
+}
+
+// SetBillingWithBodyWithResponse Replace provider billing mode and subscription fee overrides.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/billing (the `SetBilling` operationId).
+func (c *ClientWithResponses) SetBillingWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetBillingResponse, error) {
+	rsp, err := c.SetBillingWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetBillingResponse(rsp)
+}
+
+// SetBillingWithResponse Replace provider billing mode and subscription fee overrides.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/billing (the `SetBilling` operationId).
+func (c *ClientWithResponses) SetBillingWithResponse(ctx context.Context, body SetBillingJSONRequestBody, reqEditors ...RequestEditorFn) (*SetBillingResponse, error) {
+	rsp, err := c.SetBilling(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetBillingResponse(rsp)
+}
+
 // ApplyConfigWithBodyWithResponse Make the store match a `remora.yaml` document.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -9164,6 +9862,45 @@ func (c *ClientWithResponses) GetLogWithResponse(ctx context.Context, id string,
 		return nil, err
 	}
 	return ParseGetLogResponse(rsp)
+}
+
+// GetPriceOverridesWithResponse List model price overrides.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/price-overrides (the `GetPriceOverrides` operationId).
+func (c *ClientWithResponses) GetPriceOverridesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetPriceOverridesResponse, error) {
+	rsp, err := c.GetPriceOverrides(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetPriceOverridesResponse(rsp)
+}
+
+// SetPriceOverridesWithBodyWithResponse Replace all model price overrides.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/price-overrides (the `SetPriceOverrides` operationId).
+func (c *ClientWithResponses) SetPriceOverridesWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetPriceOverridesResponse, error) {
+	rsp, err := c.SetPriceOverridesWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetPriceOverridesResponse(rsp)
+}
+
+// SetPriceOverridesWithResponse Replace all model price overrides.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/price-overrides (the `SetPriceOverrides` operationId).
+func (c *ClientWithResponses) SetPriceOverridesWithResponse(ctx context.Context, body SetPriceOverridesJSONRequestBody, reqEditors ...RequestEditorFn) (*SetPriceOverridesResponse, error) {
+	rsp, err := c.SetPriceOverrides(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetPriceOverridesResponse(rsp)
 }
 
 // ListProvidersWithResponse List providers.
@@ -10189,6 +10926,72 @@ func ParseGetSessionResponse(rsp *http.Response) (*GetSessionResponse, error) {
 	return response, nil
 }
 
+// ParseGetBillingResponse parses an HTTP response from a GetBillingWithResponse call
+func ParseGetBillingResponse(rsp *http.Response) (*GetBillingResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetBillingResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest BillingList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSetBillingResponse parses an HTTP response from a SetBillingWithResponse call
+func ParseSetBillingResponse(rsp *http.Response) (*SetBillingResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetBillingResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest BillingList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseApplyConfigResponse parses an HTTP response from a ApplyConfigWithResponse call
 func ParseApplyConfigResponse(rsp *http.Response) (*ApplyConfigResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -10642,6 +11445,72 @@ func ParseGetLogResponse(rsp *http.Response) (*GetLogResponse, error) {
 			return nil, err
 		}
 		response.JSON504 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetPriceOverridesResponse parses an HTTP response from a GetPriceOverridesWithResponse call
+func ParseGetPriceOverridesResponse(rsp *http.Response) (*GetPriceOverridesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetPriceOverridesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PriceOverrideList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Error
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSetPriceOverridesResponse parses an HTTP response from a SetPriceOverridesWithResponse call
+func ParseSetPriceOverridesResponse(rsp *http.Response) (*SetPriceOverridesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetPriceOverridesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PriceOverrideList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Error
@@ -11225,6 +12094,12 @@ type ServerInterface interface {
 	// GetSession Report how the caller is authenticated; 401 when it is not.
 	// (GET /api/auth/session)
 	GetSession(w http.ResponseWriter, r *http.Request)
+	// GetBilling List provider billing modes, subscription fees and monthly per-request cost history.
+	// (GET /api/billing)
+	GetBilling(w http.ResponseWriter, r *http.Request)
+	// SetBilling Replace provider billing mode and subscription fee overrides.
+	// (PUT /api/billing)
+	SetBilling(w http.ResponseWriter, r *http.Request)
 	// ApplyConfig Make the store match a `remora.yaml` document.
 	// (POST /api/config/apply)
 	ApplyConfig(w http.ResponseWriter, r *http.Request)
@@ -11264,6 +12139,12 @@ type ServerInterface interface {
 	// GetLog Get one log entry with its bodies and fallback path.
 	// (GET /api/logs/{id})
 	GetLog(w http.ResponseWriter, r *http.Request, id string)
+	// GetPriceOverrides List model price overrides.
+	// (GET /api/price-overrides)
+	GetPriceOverrides(w http.ResponseWriter, r *http.Request)
+	// SetPriceOverrides Replace all model price overrides.
+	// (PUT /api/price-overrides)
+	SetPriceOverrides(w http.ResponseWriter, r *http.Request)
 	// ListProviders List providers.
 	// (GET /api/providers)
 	ListProviders(w http.ResponseWriter, r *http.Request, params ListProvidersParams)
@@ -11967,6 +12848,34 @@ func (siw *ServerInterfaceWrapper) GetSession(w http.ResponseWriter, r *http.Req
 	handler.ServeHTTP(w, r)
 }
 
+// GetBilling operation middleware
+func (siw *ServerInterfaceWrapper) GetBilling(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetBilling(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SetBilling operation middleware
+func (siw *ServerInterfaceWrapper) SetBilling(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetBilling(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ApplyConfig operation middleware
 func (siw *ServerInterfaceWrapper) ApplyConfig(w http.ResponseWriter, r *http.Request) {
 
@@ -12455,6 +13364,34 @@ func (siw *ServerInterfaceWrapper) GetLog(w http.ResponseWriter, r *http.Request
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetLog(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetPriceOverrides operation middleware
+func (siw *ServerInterfaceWrapper) GetPriceOverrides(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetPriceOverrides(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SetPriceOverrides operation middleware
+func (siw *ServerInterfaceWrapper) SetPriceOverrides(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetPriceOverrides(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -13207,6 +14144,10 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/logs", wrapper.ListLogs)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/logs/{id}", wrapper.GetLog)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/stats", wrapper.GetStats)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/billing", wrapper.GetBilling)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/billing", wrapper.SetBilling)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/price-overrides", wrapper.GetPriceOverrides)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/price-overrides", wrapper.SetPriceOverrides)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/settings/password", wrapper.ChangePassword)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/settings/tokens", wrapper.ListApiTokens)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/settings/tokens", wrapper.CreateApiToken)
@@ -14108,6 +15049,83 @@ func (response GetSessiondefaultJSONResponse) VisitGetSessionResponse(w http.Res
 	return err
 }
 
+type GetBillingRequestObject struct {
+}
+
+type GetBillingResponseObject interface {
+	VisitGetBillingResponse(w http.ResponseWriter) error
+}
+
+type GetBilling200JSONResponse BillingList
+
+func (response GetBilling200JSONResponse) VisitGetBillingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBillingdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response GetBillingdefaultJSONResponse) VisitGetBillingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetBillingRequestObject struct {
+	Body *SetBillingJSONRequestBody
+}
+
+type SetBillingResponseObject interface {
+	VisitSetBillingResponse(w http.ResponseWriter) error
+}
+
+type SetBilling200JSONResponse BillingList
+
+func (response SetBilling200JSONResponse) VisitSetBillingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetBillingdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response SetBillingdefaultJSONResponse) VisitSetBillingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ApplyConfigRequestObject struct {
 	Body *ApplyConfigJSONRequestBody
 }
@@ -14674,6 +15692,83 @@ type GetLogdefaultJSONResponse struct {
 }
 
 func (response GetLogdefaultJSONResponse) VisitGetLogResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPriceOverridesRequestObject struct {
+}
+
+type GetPriceOverridesResponseObject interface {
+	VisitGetPriceOverridesResponse(w http.ResponseWriter) error
+}
+
+type GetPriceOverrides200JSONResponse PriceOverrideList
+
+func (response GetPriceOverrides200JSONResponse) VisitGetPriceOverridesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPriceOverridesdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response GetPriceOverridesdefaultJSONResponse) VisitGetPriceOverridesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetPriceOverridesRequestObject struct {
+	Body *SetPriceOverridesJSONRequestBody
+}
+
+type SetPriceOverridesResponseObject interface {
+	VisitSetPriceOverridesResponse(w http.ResponseWriter) error
+}
+
+type SetPriceOverrides200JSONResponse PriceOverrideList
+
+func (response SetPriceOverrides200JSONResponse) VisitSetPriceOverridesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetPriceOverridesdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response SetPriceOverridesdefaultJSONResponse) VisitSetPriceOverridesResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -15353,6 +16448,12 @@ type StrictServerInterface interface {
 	// GetSession Report how the caller is authenticated; 401 when it is not.
 	// (GET /api/auth/session)
 	GetSession(ctx context.Context, request GetSessionRequestObject) (GetSessionResponseObject, error)
+	// GetBilling List provider billing modes, subscription fees and monthly per-request cost history.
+	// (GET /api/billing)
+	GetBilling(ctx context.Context, request GetBillingRequestObject) (GetBillingResponseObject, error)
+	// SetBilling Replace provider billing mode and subscription fee overrides.
+	// (PUT /api/billing)
+	SetBilling(ctx context.Context, request SetBillingRequestObject) (SetBillingResponseObject, error)
 	// ApplyConfig Make the store match a `remora.yaml` document.
 	// (POST /api/config/apply)
 	ApplyConfig(ctx context.Context, request ApplyConfigRequestObject) (ApplyConfigResponseObject, error)
@@ -15392,6 +16493,12 @@ type StrictServerInterface interface {
 	// GetLog Get one log entry with its bodies and fallback path.
 	// (GET /api/logs/{id})
 	GetLog(ctx context.Context, request GetLogRequestObject) (GetLogResponseObject, error)
+	// GetPriceOverrides List model price overrides.
+	// (GET /api/price-overrides)
+	GetPriceOverrides(ctx context.Context, request GetPriceOverridesRequestObject) (GetPriceOverridesResponseObject, error)
+	// SetPriceOverrides Replace all model price overrides.
+	// (PUT /api/price-overrides)
+	SetPriceOverrides(ctx context.Context, request SetPriceOverridesRequestObject) (SetPriceOverridesResponseObject, error)
 	// ListProviders List providers.
 	// (GET /api/providers)
 	ListProviders(ctx context.Context, request ListProvidersRequestObject) (ListProvidersResponseObject, error)
@@ -16126,6 +17233,61 @@ func (sh *strictHandler) GetSession(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// GetBilling operation middleware
+func (sh *strictHandler) GetBilling(w http.ResponseWriter, r *http.Request) {
+	var request GetBillingRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetBilling(ctx, request.(GetBillingRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetBilling")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetBillingResponseObject); ok {
+		if err := validResponse.VisitGetBillingResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SetBilling operation middleware
+func (sh *strictHandler) SetBilling(w http.ResponseWriter, r *http.Request) {
+	var request SetBillingRequestObject
+
+	var body SetBillingJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SetBilling(ctx, request.(SetBillingRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SetBilling")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SetBillingResponseObject); ok {
+		if err := validResponse.VisitSetBillingResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ApplyConfig operation middleware
 func (sh *strictHandler) ApplyConfig(w http.ResponseWriter, r *http.Request) {
 	var request ApplyConfigRequestObject
@@ -16476,6 +17638,61 @@ func (sh *strictHandler) GetLog(w http.ResponseWriter, r *http.Request, id strin
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetLogResponseObject); ok {
 		if err := validResponse.VisitGetLogResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetPriceOverrides operation middleware
+func (sh *strictHandler) GetPriceOverrides(w http.ResponseWriter, r *http.Request) {
+	var request GetPriceOverridesRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetPriceOverrides(ctx, request.(GetPriceOverridesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetPriceOverrides")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetPriceOverridesResponseObject); ok {
+		if err := validResponse.VisitGetPriceOverridesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SetPriceOverrides operation middleware
+func (sh *strictHandler) SetPriceOverrides(w http.ResponseWriter, r *http.Request) {
+	var request SetPriceOverridesRequestObject
+
+	var body SetPriceOverridesJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SetPriceOverrides(ctx, request.(SetPriceOverridesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SetPriceOverrides")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SetPriceOverridesResponseObject); ok {
+		if err := validResponse.VisitSetPriceOverridesResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

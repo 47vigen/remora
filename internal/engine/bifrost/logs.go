@@ -3,6 +3,7 @@ package bifrost
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -112,11 +113,41 @@ type Log struct {
 	Params        json.RawMessage `json:"params,omitempty"`
 }
 
-// TokenUsage is a row's token counts.
+// TokenUsage is a row's token counts and optional cache and cost details.
 type TokenUsage struct {
-	PromptTokens     int64 `json:"prompt_tokens"`
-	CompletionTokens int64 `json:"completion_tokens"`
-	TotalTokens      int64 `json:"total_tokens"`
+	PromptTokens        int64 `json:"prompt_tokens"`
+	CompletionTokens    int64 `json:"completion_tokens"`
+	TotalTokens         int64 `json:"total_tokens"`
+	PromptTokensDetails *struct {
+		CachedReadTokens  int64 `json:"cached_read_tokens"`
+		CachedWriteTokens int64 `json:"cached_write_tokens"`
+	} `json:"prompt_tokens_details,omitempty"`
+	Cost *struct {
+		InputCost  float64 `json:"input_cost"`
+		OutputCost float64 `json:"output_cost"`
+		TotalCost  float64 `json:"total_cost"`
+	} `json:"cost,omitempty"`
+}
+
+// Cache returns the prompt's cached read and cached write token counts. Nil-safe.
+func (u *TokenUsage) Cache() (read, write int64) {
+	if u == nil || u.PromptTokensDetails == nil {
+		return 0, 0
+	}
+	return u.PromptTokensDetails.CachedReadTokens, u.PromptTokensDetails.CachedWriteTokens
+}
+
+// UpstreamCharge returns the upstream's own reported charge: a positive finite total_cost with zero input_cost and
+// output_cost. Engine-calculated costs always populate input/output parts. Nil-safe.
+func (u *TokenUsage) UpstreamCharge() (usd float64, ok bool) {
+	if u == nil || u.Cost == nil {
+		return 0, false
+	}
+	c := u.Cost
+	if c.InputCost != 0 || c.OutputCost != 0 || !(c.TotalCost > 0) || math.IsInf(c.TotalCost, 0) {
+		return 0, false
+	}
+	return c.TotalCost, true
 }
 
 // LogStats is GET /api/logs/stats over a filter, counted per log row: Completed is the rows that finished and

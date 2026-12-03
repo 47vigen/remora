@@ -12,6 +12,7 @@ import (
 
 	"github.com/47vigen/remora/internal/alias"
 	"github.com/47vigen/remora/internal/engine/cliproxyapi"
+	"github.com/47vigen/remora/internal/store"
 )
 
 var (
@@ -28,32 +29,38 @@ type world struct {
 	keys      map[string]Key // by id
 	values    map[string]string
 	strats    map[string]alias.Strategy // stored account strategies
+	billings  map[string]store.Billing
+	overrides map[overrideKey]store.PriceOverride
 	nextID    int
 	log       []string
 	failOn    string
 	nudged    int // Reconcile calls
 }
 
+type overrideKey struct{ provider, model string }
+
 func newWorld() *world {
 	return &world{
 		providers: map[string]Provider{}, aliases: map[string]alias.Alias{}, keys: map[string]Key{}, values: map[string]string{},
-		strats: map[string]alias.Strategy{},
+		strats: map[string]alias.Strategy{}, billings: map[string]store.Billing{}, overrides: map[overrideKey]store.PriceOverride{},
 	}
 }
 
 func (w *world) service() *Service {
-	return NewService(fakeProviders{w}, fakeAliases{w}, fakeKeys{w}, fakeAccountStrategies{w}, w.batch)
+	return NewService(fakeProviders{w}, fakeAliases{w}, fakeKeys{w}, fakeAccountStrategies{w}, fakeBilling{w}, w.batch)
 }
 
 // batch restores the providers, aliases and keys when fn fails; the log keeps every write made.
 func (w *world) batch(ctx context.Context, fn func(context.Context) error) error {
 	w.mu.Lock()
 	p, a, k, v, st := maps.Clone(w.providers), maps.Clone(w.aliases), maps.Clone(w.keys), maps.Clone(w.values), maps.Clone(w.strats)
+	b, ov := maps.Clone(w.billings), maps.Clone(w.overrides)
 	w.mu.Unlock()
 	err := fn(ctx)
 	if err != nil {
 		w.mu.Lock()
 		w.providers, w.aliases, w.keys, w.values, w.strats = p, a, k, v, st
+		w.billings, w.overrides = b, ov
 		w.mu.Unlock()
 	}
 	return err
@@ -163,6 +170,12 @@ func (f fakeProviders) Delete(_ context.Context, name string) error {
 		return err
 	}
 	delete(f.w.providers, name)
+	delete(f.w.billings, name)
+	for k := range f.w.overrides {
+		if k.provider == name {
+			delete(f.w.overrides, k)
+		}
+	}
 	return nil
 }
 
@@ -259,6 +272,48 @@ func (f fakeAccountStrategies) Reconcile(context.Context) error {
 	f.w.mu.Lock()
 	defer f.w.mu.Unlock()
 	f.w.nudged++
+	return nil
+}
+
+type fakeBilling struct{ w *world }
+
+func (f fakeBilling) Billings(context.Context) ([]store.Billing, error) {
+	f.w.mu.Lock()
+	defer f.w.mu.Unlock()
+	return slices.SortedFunc(maps.Values(f.w.billings), func(a, b store.Billing) int { return cmp.Compare(a.Provider, b.Provider) }), nil
+}
+
+func (f fakeBilling) SetBillings(_ context.Context, items []store.Billing) error {
+	f.w.mu.Lock()
+	defer f.w.mu.Unlock()
+	if err := f.w.write("set billings"); err != nil {
+		return err
+	}
+	f.w.billings = map[string]store.Billing{}
+	for _, it := range items {
+		f.w.billings[it.Provider] = it
+	}
+	return nil
+}
+
+func (f fakeBilling) PriceOverrides(context.Context) ([]store.PriceOverride, error) {
+	f.w.mu.Lock()
+	defer f.w.mu.Unlock()
+	return slices.SortedFunc(maps.Values(f.w.overrides), func(a, b store.PriceOverride) int {
+		return cmp.Or(cmp.Compare(a.Provider, b.Provider), cmp.Compare(a.Model, b.Model))
+	}), nil
+}
+
+func (f fakeBilling) SetPriceOverrides(_ context.Context, items []store.PriceOverride) error {
+	f.w.mu.Lock()
+	defer f.w.mu.Unlock()
+	if err := f.w.write("set price_overrides"); err != nil {
+		return err
+	}
+	f.w.overrides = map[overrideKey]store.PriceOverride{}
+	for _, it := range items {
+		f.w.overrides[overrideKey{it.Provider, it.Model}] = it
+	}
 	return nil
 }
 

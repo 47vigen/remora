@@ -28,6 +28,8 @@ services:
       # Quota checks go to the fakes through the real engine; no background polling keeps runs deterministic.
       REMORA_TEST_QUOTA_BASE_URL: http://fakes:9090/u/quota
       REMORA_QUOTA_INTERVAL: "0"
+      # Price catalogue goes to the fakes so e2e never dials the public catalogue.
+      REMORA_PRICES_URL: http://fakes:9090/u/prices/api.json
     # Whatever the engine does on its own with a fixture token (a model probe, a token refresh) is refused locally
     # and never reaches a provider.
     extra_hosts:

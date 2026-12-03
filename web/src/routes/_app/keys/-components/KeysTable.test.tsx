@@ -15,6 +15,11 @@ const summary = (requests: number): StatsGroup["summary"] => ({
   completion_tokens: 0,
   total_tokens: 0,
   cost_usd: 0,
+  actual_cost_usd: 0,
+  equivalent_cost_usd: 0,
+  saving_usd: 0,
+  fees_usd: 0,
+  unpriced: { actual: 0, equivalent: 0 },
 });
 const k1: Key = {
   id: "k1",

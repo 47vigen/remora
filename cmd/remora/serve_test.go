@@ -221,3 +221,40 @@ func TestSelfMemoryLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestServeSetsCostSinceOnce(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "remora.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	t1 := time.Date(2026, 12, 3, 10, 0, 0, 123456789, time.UTC)
+	t2 := t1.Add(24 * time.Hour)
+
+	got1, err := ensureCostSince(ctx, st, func() time.Time { return t1 })
+	if err != nil {
+		t.Fatalf("first ensureCostSince: %v", err)
+	}
+	if !got1.Equal(t1) {
+		t.Fatalf("first cost_since = %v, want %v", got1, t1)
+	}
+
+	raw, ok, err := st.Setting(ctx, "cost_since")
+	if err != nil || !ok {
+		t.Fatalf("Setting(cost_since) = (%q, %v, %v), want stored value", raw, ok, err)
+	}
+
+	got2, err := ensureCostSince(ctx, st, func() time.Time { return t2 })
+	if err != nil {
+		t.Fatalf("second ensureCostSince: %v", err)
+	}
+	if !got2.Equal(t1) {
+		t.Fatalf("second cost_since = %v, want original %v (must not overwrite)", got2, t1)
+	}
+	raw2, _, err := st.Setting(ctx, "cost_since")
+	if err != nil || raw2 != raw {
+		t.Fatalf("stored cost_since changed from %q to %q (err=%v)", raw, raw2, err)
+	}
+}

@@ -18,7 +18,10 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/47vigen/remora/internal/api/gen"
+	"github.com/47vigen/remora/internal/cost"
 	"github.com/47vigen/remora/internal/engine/bifrost"
+	"github.com/47vigen/remora/internal/prices"
+	"github.com/47vigen/remora/internal/store"
 )
 
 // tailSource is the front-door log a test Tail polls: rows in the order added, newest last.
@@ -342,4 +345,39 @@ func TestStreamLogsRejectsForeignOrigin(t *testing.T) {
 		t.Fatalf("same origin = %d, %v", code, err)
 	}
 	_ = c.CloseNow()
+}
+
+func TestLiveLogEntryPricedInline(t *testing.T) {
+	env := newLiveEnv(t, 0, 0)
+	cat := prices.NewCatalog([]store.CatalogEntry{{Source: "openai", Model: "gpt-x1", Input: 2, Output: 8}})
+	env.server.d.Pricer = cost.New(cost.Deps{Catalog: func() *prices.Catalog { return cat }})
+
+	c := env.dial(t, "")
+	env.src.add(
+		bifrost.Log{
+			ID: "live-ok", Provider: "up-a", Model: "gpt-x1", Status: "success",
+			TokenUsage: &bifrost.TokenUsage{PromptTokens: 1000, CompletionTokens: 100, TotalTokens: 1100},
+		},
+		bifrost.Log{
+			ID: "live-proc", Provider: "up-a", Model: "gpt-x1", Status: "processing",
+		},
+	)
+
+	e1 := readEntry(t, c)
+	if e1.Id != "live-ok" || e1.ActualCostUsd == nil || *e1.ActualCostUsd != 0.0028 ||
+		e1.EquivalentCostUsd == nil || *e1.EquivalentCostUsd != 0.0028 ||
+		e1.SavingUsd == nil || *e1.SavingUsd != 0 ||
+		e1.ActualState == nil || *e1.ActualState != gen.CostStateEstimated ||
+		e1.EquivalentState == nil || *e1.EquivalentState != gen.CostStateExact ||
+		e1.CostUsd == nil || *e1.CostUsd != 0.0028 {
+		t.Errorf("live terminal entry = %+v", e1)
+	}
+
+	e2 := env.server.toEntry(t.Context(), bifrost.Log{
+		ID: "live-proc", Provider: "up-a", Model: "gpt-x1", Status: "processing",
+	}, "", nil)
+	if e2.Id != "live-proc" || e2.ActualCostUsd != nil || e2.EquivalentCostUsd != nil ||
+		e2.SavingUsd != nil || e2.ActualState != nil || e2.EquivalentState != nil || e2.CostUsd != nil {
+		t.Errorf("processing entry = %+v, want null cost fields", e2)
+	}
 }

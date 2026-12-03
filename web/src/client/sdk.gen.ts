@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { ApplyConfigData, ApplyConfigErrors, ApplyConfigResponses, CancelAccountLoginData, CancelAccountLoginErrors, CancelAccountLoginResponses, ChangePasswordData, ChangePasswordErrors, ChangePasswordResponses, CompileAliasData, CompileAliasErrors, CompileAliasResponses, CompleteAccountLoginData, CompleteAccountLoginErrors, CompleteAccountLoginResponses, CreateAliasData, CreateAliasErrors, CreateAliasResponses, CreateApiTokenData, CreateApiTokenErrors, CreateApiTokenResponses, CreateKeyData, CreateKeyErrors, CreateKeyResponses, CreateProviderData, CreateProviderErrors, CreateProviderResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountResponses, DeleteAliasData, DeleteAliasErrors, DeleteAliasResponses, DeleteApiTokenData, DeleteApiTokenErrors, DeleteApiTokenResponses, DeleteKeyData, DeleteKeyErrors, DeleteKeyResponses, DeleteProviderData, DeleteProviderErrors, DeleteProviderResponses, ExportConfigData, ExportConfigErrors, ExportConfigResponses, GetAccountLoginData, GetAccountLoginErrors, GetAccountLoginResponses, GetAccountPoolData, GetAccountPoolErrors, GetAccountPoolResponses, GetAliasChainData, GetAliasChainErrors, GetAliasChainResponses, GetAliasData, GetAliasErrors, GetAliasResponses, GetHealthData, GetHealthErrors, GetHealthResponses, GetKeyData, GetKeyErrors, GetKeyResponses, GetKeyUsageData, GetKeyUsageErrors, GetKeyUsageResponses, GetLogData, GetLogErrors, GetLogResponses, GetProviderData, GetProviderErrors, GetProviderModelsData, GetProviderModelsErrors, GetProviderModelsResponses, GetProviderResponses, GetQuotaData, GetQuotaErrors, GetQuotaResponses, GetSessionData, GetSessionErrors, GetSessionResponses, GetStatsData, GetStatsErrors, GetStatsResponses, GetVersionData, GetVersionErrors, GetVersionResponses, ImportAccountData, ImportAccountErrors, ImportAccountResponses, ListAccountsData, ListAccountsErrors, ListAccountsResponses, ListAccountStrategiesData, ListAccountStrategiesErrors, ListAccountStrategiesResponses, ListAliasesData, ListAliasesErrors, ListAliasesResponses, ListApiTokensData, ListApiTokensErrors, ListApiTokensResponses, ListAuditData, ListAuditErrors, ListAuditResponses, ListCoolingData, ListCoolingErrors, ListCoolingResponses, ListKeysData, ListKeysErrors, ListKeysResponses, ListLogsData, ListLogsErrors, ListLogsResponses, ListProvidersData, ListProvidersErrors, ListProvidersResponses, LoginData, LoginErrors, LoginResponses, LogoutData, LogoutErrors, LogoutResponses, PlanConfigData, PlanConfigErrors, PlanConfigResponses, RefreshQuotaData, RefreshQuotaErrors, RefreshQuotaResponses, ResetAccountCooldownData, ResetAccountCooldownErrors, ResetAccountCooldownResponses, SetAccountStrategyData, SetAccountStrategyErrors, SetAccountStrategyResponses, StartAccountLoginData, StartAccountLoginErrors, StartAccountLoginResponses, TestProviderData, TestProviderErrors, TestProviderResponses, UpdateAccountData, UpdateAccountErrors, UpdateAccountResponses, UpdateAliasData, UpdateAliasErrors, UpdateAliasResponses, UpdateKeyData, UpdateKeyErrors, UpdateKeyResponses, UpdateProviderData, UpdateProviderErrors, UpdateProviderResponses } from './types.gen';
+import type { ApplyConfigData, ApplyConfigErrors, ApplyConfigResponses, CancelAccountLoginData, CancelAccountLoginErrors, CancelAccountLoginResponses, ChangePasswordData, ChangePasswordErrors, ChangePasswordResponses, CompileAliasData, CompileAliasErrors, CompileAliasResponses, CompleteAccountLoginData, CompleteAccountLoginErrors, CompleteAccountLoginResponses, CreateAliasData, CreateAliasErrors, CreateAliasResponses, CreateApiTokenData, CreateApiTokenErrors, CreateApiTokenResponses, CreateKeyData, CreateKeyErrors, CreateKeyResponses, CreateProviderData, CreateProviderErrors, CreateProviderResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountResponses, DeleteAliasData, DeleteAliasErrors, DeleteAliasResponses, DeleteApiTokenData, DeleteApiTokenErrors, DeleteApiTokenResponses, DeleteKeyData, DeleteKeyErrors, DeleteKeyResponses, DeleteProviderData, DeleteProviderErrors, DeleteProviderResponses, ExportConfigData, ExportConfigErrors, ExportConfigResponses, GetAccountLoginData, GetAccountLoginErrors, GetAccountLoginResponses, GetAccountPoolData, GetAccountPoolErrors, GetAccountPoolResponses, GetAliasChainData, GetAliasChainErrors, GetAliasChainResponses, GetAliasData, GetAliasErrors, GetAliasResponses, GetBillingData, GetBillingErrors, GetBillingResponses, GetHealthData, GetHealthErrors, GetHealthResponses, GetKeyData, GetKeyErrors, GetKeyResponses, GetKeyUsageData, GetKeyUsageErrors, GetKeyUsageResponses, GetLogData, GetLogErrors, GetLogResponses, GetPriceOverridesData, GetPriceOverridesErrors, GetPriceOverridesResponses, GetProviderData, GetProviderErrors, GetProviderModelsData, GetProviderModelsErrors, GetProviderModelsResponses, GetProviderResponses, GetQuotaData, GetQuotaErrors, GetQuotaResponses, GetSessionData, GetSessionErrors, GetSessionResponses, GetStatsData, GetStatsErrors, GetStatsResponses, GetVersionData, GetVersionErrors, GetVersionResponses, ImportAccountData, ImportAccountErrors, ImportAccountResponses, ListAccountsData, ListAccountsErrors, ListAccountsResponses, ListAccountStrategiesData, ListAccountStrategiesErrors, ListAccountStrategiesResponses, ListAliasesData, ListAliasesErrors, ListAliasesResponses, ListApiTokensData, ListApiTokensErrors, ListApiTokensResponses, ListAuditData, ListAuditErrors, ListAuditResponses, ListCoolingData, ListCoolingErrors, ListCoolingResponses, ListKeysData, ListKeysErrors, ListKeysResponses, ListLogsData, ListLogsErrors, ListLogsResponses, ListProvidersData, ListProvidersErrors, ListProvidersResponses, LoginData, LoginErrors, LoginResponses, LogoutData, LogoutErrors, LogoutResponses, PlanConfigData, PlanConfigErrors, PlanConfigResponses, RefreshQuotaData, RefreshQuotaErrors, RefreshQuotaResponses, ResetAccountCooldownData, ResetAccountCooldownErrors, ResetAccountCooldownResponses, SetAccountStrategyData, SetAccountStrategyErrors, SetAccountStrategyResponses, SetBillingData, SetBillingErrors, SetBillingResponses, SetPriceOverridesData, SetPriceOverridesErrors, SetPriceOverridesResponses, StartAccountLoginData, StartAccountLoginErrors, StartAccountLoginResponses, TestProviderData, TestProviderErrors, TestProviderResponses, UpdateAccountData, UpdateAccountErrors, UpdateAccountResponses, UpdateAliasData, UpdateAliasErrors, UpdateAliasResponses, UpdateKeyData, UpdateKeyErrors, UpdateKeyResponses, UpdateProviderData, UpdateProviderErrors, UpdateProviderResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -631,6 +631,66 @@ export const getStats = <ThrowOnError extends boolean = false>(options?: Options
         }, { scheme: 'bearer', type: 'http' }],
     url: '/api/stats',
     ...options
+});
+
+/**
+ * List provider billing modes, subscription fees and monthly per-request cost history.
+ */
+export const getBilling = <ThrowOnError extends boolean = false>(options?: Options<GetBillingData, ThrowOnError>): RequestResult<GetBillingResponses, GetBillingErrors, ThrowOnError> => (options?.client ?? client).get<GetBillingResponses, GetBillingErrors, ThrowOnError>({
+    security: [{
+            in: 'cookie',
+            name: 'remora_session',
+            type: 'apiKey'
+        }, { scheme: 'bearer', type: 'http' }],
+    url: '/api/billing',
+    ...options
+});
+
+/**
+ * Replace provider billing mode and subscription fee overrides.
+ */
+export const setBilling = <ThrowOnError extends boolean = false>(options: Options<SetBillingData, ThrowOnError>): RequestResult<SetBillingResponses, SetBillingErrors, ThrowOnError> => (options.client ?? client).put<SetBillingResponses, SetBillingErrors, ThrowOnError>({
+    security: [{
+            in: 'cookie',
+            name: 'remora_session',
+            type: 'apiKey'
+        }, { scheme: 'bearer', type: 'http' }],
+    url: '/api/billing',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * List model price overrides.
+ */
+export const getPriceOverrides = <ThrowOnError extends boolean = false>(options?: Options<GetPriceOverridesData, ThrowOnError>): RequestResult<GetPriceOverridesResponses, GetPriceOverridesErrors, ThrowOnError> => (options?.client ?? client).get<GetPriceOverridesResponses, GetPriceOverridesErrors, ThrowOnError>({
+    security: [{
+            in: 'cookie',
+            name: 'remora_session',
+            type: 'apiKey'
+        }, { scheme: 'bearer', type: 'http' }],
+    url: '/api/price-overrides',
+    ...options
+});
+
+/**
+ * Replace all model price overrides.
+ */
+export const setPriceOverrides = <ThrowOnError extends boolean = false>(options: Options<SetPriceOverridesData, ThrowOnError>): RequestResult<SetPriceOverridesResponses, SetPriceOverridesErrors, ThrowOnError> => (options.client ?? client).put<SetPriceOverridesResponses, SetPriceOverridesErrors, ThrowOnError>({
+    security: [{
+            in: 'cookie',
+            name: 'remora_session',
+            type: 'apiKey'
+        }, { scheme: 'bearer', type: 'http' }],
+    url: '/api/price-overrides',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
 });
 
 /**

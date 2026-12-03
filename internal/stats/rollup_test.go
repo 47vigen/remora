@@ -1,6 +1,7 @@
 package stats
 
 import (
+	"database/sql"
 	"math"
 	"math/rand/v2"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/47vigen/remora/internal/engine/bifrost"
+	"github.com/47vigen/remora/internal/store"
 )
 
 var epoch = time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
@@ -35,16 +37,23 @@ func TestRollupMatchesRaw(t *testing.T) {
 	s := openTestStore(t, filepath.Join(t.TempDir(), "stats.db"))
 	from, to := epoch, epoch.Add(59*time.Minute+59*time.Second)
 	rng := rand.New(rand.NewPCG(3, 5)) // #nosec G404 -- deterministic test data.
-	rows := make([]bifrost.Log, 1000)
+	rows := make([]Row, 1000)
 	for i := range rows {
-		rows[i] = bifrost.Log{
-			ID: strconv.Itoa(i), Timestamp: epoch.Add(time.Duration(rng.IntN(5400)-900) * time.Second),
-			Provider: []string{"a", "b"}[rng.IntN(2)], Model: []string{"only-a", "shared", ""}[rng.IntN(3)],
-			VirtualKeyID: new([]string{"v1", "v2"}[rng.IntN(2)]), RoutingRuleID: new("r"), SelectedKeyID: "k",
-			FallbackIndex: rng.IntN(3), ParentRequestID: new("root"),
-			Status:     []string{"success", "success", "error", "cancelled", "processing", "unknown"}[rng.IntN(6)],
-			Cost:       new(float64(rng.IntN(15)-4) / 1024),
-			TokenUsage: &bifrost.TokenUsage{PromptTokens: int64(rng.IntN(50)), CompletionTokens: 5, TotalTokens: 7},
+		actual := float64(rng.IntN(15)) / 1024
+		equiv := actual + float64(rng.IntN(5))/1024
+		rows[i] = Row{
+			Log: bifrost.Log{
+				ID: strconv.Itoa(i), Timestamp: epoch.Add(time.Duration(rng.IntN(5400)-900) * time.Second),
+				Provider: []string{"a", "b"}[rng.IntN(2)], Model: []string{"only-a", "shared", ""}[rng.IntN(3)],
+				VirtualKeyID: new([]string{"v1", "v2"}[rng.IntN(2)]), RoutingRuleID: new("r"), SelectedKeyID: "k",
+				FallbackIndex: rng.IntN(3), ParentRequestID: new("root"),
+				Status:     []string{"success", "success", "error", "cancelled", "processing", "unknown"}[rng.IntN(6)],
+				TokenUsage: &bifrost.TokenUsage{PromptTokens: int64(rng.IntN(50)), CompletionTokens: 5, TotalTokens: 7},
+			},
+			Cost: store.RequestCost{
+				ActualUSD:     new(actual),
+				EquivalentUSD: new(equiv),
+			},
 		}
 		if rng.IntN(8) != 0 {
 			rows[i].Latency = new(10 * math.Pow(1.2, rng.Float64()*52))
@@ -59,10 +68,10 @@ func TestRollupMatchesRaw(t *testing.T) {
 		func(d Dimensions) bool { return d.Provider == "a" },
 		func(d Dimensions) bool { return d.Model == "shared" && d.SelectedKeyID == "k" && d.FallbackIndex != 0 })
 	must(t, err)
-	base := func(r bifrost.Log) bool { return *r.VirtualKeyID == "v1" }
+	base := func(r Row) bool { return *r.VirtualKeyID == "v1" }
 	compareRaw(t, result.Summary, rows, from, to, base, false)
-	compareRaw(t, result.Groups[0], rows, from, to, func(r bifrost.Log) bool { return base(r) && r.Provider == "a" }, false)
-	compareRaw(t, result.Groups[1], rows, from, to, func(r bifrost.Log) bool {
+	compareRaw(t, result.Groups[0], rows, from, to, func(r Row) bool { return base(r) && r.Provider == "a" }, false)
+	compareRaw(t, result.Groups[1], rows, from, to, func(r Row) bool {
 		return base(r) && r.Model == "shared" && r.SelectedKeyID == "k" && r.FallbackIndex != 0
 	}, false)
 	if len(result.Series) != 6 {
@@ -94,7 +103,7 @@ func minTime(a, b time.Time) time.Time {
 	return b
 }
 
-func compareRaw(t *testing.T, got Summary, rows []bifrost.Log, from, to time.Time, filter func(bifrost.Log) bool, series bool) {
+func compareRaw(t *testing.T, got Summary, rows []Row, from, to time.Time, filter func(Row) bool, series bool) {
 	t.Helper()
 	var want Summary
 	var success int
@@ -122,9 +131,20 @@ func compareRaw(t *testing.T, got Summary, rows []bifrost.Log, from, to time.Tim
 		want.PromptTokens += r.TokenUsage.PromptTokens
 		want.CompletionTokens += r.TokenUsage.CompletionTokens
 		want.TotalTokens += r.TokenUsage.TotalTokens
-		if !series || *r.Cost > 0 {
-			want.CostUSD += *r.Cost
+		cr, cw := r.TokenUsage.Cache()
+		want.CacheReadTokens += cr
+		want.CacheWriteTokens += cw
+		if r.Cost.ActualUSD != nil {
+			want.ActualUSD += *r.Cost.ActualUSD
+		} else {
+			want.UnpricedActual++
 		}
+		if r.Cost.EquivalentUSD != nil {
+			want.EquivalentUSD += *r.Cost.EquivalentUSD
+		} else {
+			want.UnpricedEquivalent++
+		}
+		want.SavingUSD += r.Cost.Saving()
 	}
 	slices.Sort(latency)
 	for _, q := range []struct {
@@ -144,6 +164,13 @@ func compareRaw(t *testing.T, got Summary, rows []bifrost.Log, from, to time.Tim
 		}
 	}
 	got.LatencyP50Ms, got.LatencyP95Ms = nil, nil
+	if math.Abs(got.ActualUSD-want.ActualUSD) > 1e-9 ||
+		math.Abs(got.EquivalentUSD-want.EquivalentUSD) > 1e-9 ||
+		math.Abs(got.SavingUSD-want.SavingUSD) > 1e-9 {
+		t.Fatalf("rollup costs = %+v, raw = %+v", got, want)
+	}
+	got.ActualUSD, got.EquivalentUSD, got.SavingUSD = 0, 0, 0
+	want.ActualUSD, want.EquivalentUSD, want.SavingUSD = 0, 0, 0
 	if got != want {
 		t.Fatalf("rollup = %+v, raw = %+v", got, want)
 	}
@@ -151,12 +178,12 @@ func compareRaw(t *testing.T, got Summary, rows []bifrost.Log, from, to time.Tim
 
 func TestRollupLatencyEncoding(t *testing.T) {
 	s := openTestStore(t, filepath.Join(t.TempDir(), "stats.db"))
-	rows := make([]bifrost.Log, 201)
+	rows := make([]Row, 201)
 	for i := range rows {
-		rows[i] = bifrost.Log{
+		rows[i] = Row{Log: bifrost.Log{
 			ID: strconv.Itoa(i), Timestamp: epoch.Add(time.Duration(i/200) * time.Minute),
 			Status: "success", Latency: new(10.0),
-		}
+		}}
 	}
 	rows[200].Latency = new(99.0)
 	must(t, s.Ingest(t.Context(), rows))
@@ -173,9 +200,9 @@ func TestRollupExactlyOnce(t *testing.T) {
 	s := openTestStore(t, path)
 	now := time.Now().UTC()
 	stamp := now.AddDate(0, 0, -7).Truncate(time.Minute)
-	rows := []bifrost.Log{
-		{ID: "root", Timestamp: stamp, Status: "processing"},
-		{ID: "fallback", ParentRequestID: new("root"), FallbackIndex: 1, Timestamp: stamp, Status: "success"},
+	rows := []Row{
+		{Log: bifrost.Log{ID: "root", Timestamp: stamp, Status: "processing"}},
+		{Log: bifrost.Log{ID: "fallback", ParentRequestID: new("root"), FallbackIndex: 1, Timestamp: stamp, Status: "success"}},
 	}
 	must(t, s.Ingest(ctx, rows))
 	rows[0].Status = "error"
@@ -193,13 +220,13 @@ func TestRollupExactlyOnce(t *testing.T) {
 	must(t, s.Ingest(ctx, rows))
 	res, err := s.Query(ctx, stamp, stamp, 60, nil)
 	must(t, err)
-	if res.Summary != (Summary{Requests: 2, Errors: 1}) {
+	if res.Summary != (Summary{Requests: 2, Errors: 1, UnpricedActual: 2, UnpricedEquivalent: 2}) {
 		t.Fatalf("summary after reopen/replay = %+v", res.Summary)
 	}
 
 	_, err = s.db.ExecContext(ctx, `CREATE TRIGGER reject BEFORE UPDATE ON minute BEGIN SELECT RAISE(ABORT, 'reject'); END`)
 	must(t, err)
-	rows = []bifrost.Log{{ID: "new", Timestamp: stamp, Status: "error"}}
+	rows = []Row{{Log: bifrost.Log{ID: "new", Timestamp: stamp, Status: "error"}}}
 	if err := s.IngestPage(ctx, rows, "backfill", Cursor{Timestamp: stamp, ID: "new"}); err == nil {
 		t.Fatal("expected ingest to fail")
 	}
@@ -213,7 +240,7 @@ func TestRollupExactlyOnce(t *testing.T) {
 	must(t, s.Ingest(ctx, rows))
 	res, err = s.Query(ctx, stamp, stamp, 0, nil)
 	must(t, err)
-	if res.Summary != (Summary{Requests: 3, Errors: 2}) {
+	if res.Summary != (Summary{Requests: 3, Errors: 2, UnpricedActual: 3, UnpricedEquivalent: 3}) {
 		t.Fatalf("retry after rollback = %+v", res.Summary)
 	}
 }
@@ -223,10 +250,10 @@ func TestRollupPrune(t *testing.T) {
 	s := openTestStore(t, filepath.Join(t.TempDir(), "stats.db"))
 	const day = 24 * time.Hour
 	old := epoch.Add(-11 * day)
-	rows := []bifrost.Log{
-		{ID: "expired", Timestamp: old, Status: "success"},
-		{ID: "extended", Timestamp: epoch.Add(-10 * day), Status: "success"},
-		{ID: "floor", Timestamp: epoch.Add(-8 * day), Status: "success"},
+	rows := []Row{
+		{Log: bifrost.Log{ID: "expired", Timestamp: old, Status: "success"}},
+		{Log: bifrost.Log{ID: "extended", Timestamp: epoch.Add(-10 * day), Status: "success"}},
+		{Log: bifrost.Log{ID: "floor", Timestamp: epoch.Add(-8 * day), Status: "success"}},
 	}
 	must(t, s.Ingest(ctx, rows))
 	_, err := s.db.ExecContext(ctx, "UPDATE seen SET ts = CASE id WHEN 'expired' THEN ? ELSE ? END",
@@ -255,7 +282,7 @@ func TestRollupSchemaRebuild(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "stats ?.db")
 	s := openTestStore(t, path)
-	rows := []bifrost.Log{{ID: "row", Timestamp: epoch, Status: "success"}}
+	rows := []Row{{Log: bifrost.Log{ID: "row", Timestamp: epoch, Status: "success"}}}
 	must(t, s.IngestPage(ctx, rows, "backfill", Cursor{Timestamp: epoch, ID: "row"}))
 	_, err := s.db.ExecContext(ctx, "CREATE TABLE obsolete (foo); PRAGMA user_version = 42")
 	must(t, err)
@@ -288,19 +315,183 @@ func TestRollupSchemaRebuild(t *testing.T) {
 	}
 }
 
+func TestSchemaBumpRebuilds(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "stats-v1.db")
+	db, err := sql.Open("sqlite", path)
+	must(t, err)
+	_, err = db.ExecContext(ctx, `
+CREATE TABLE minute (
+    bucket_unix_min INTEGER NOT NULL,
+    provider TEXT NOT NULL, model TEXT NOT NULL, vk_id TEXT NOT NULL, rule_id TEXT NOT NULL, key_id TEXT NOT NULL, fallback INTEGER NOT NULL,
+    requests INTEGER NOT NULL, errors INTEGER NOT NULL, cancelled INTEGER NOT NULL,
+    prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL,
+    cost_usd REAL NOT NULL, positive_cost_usd REAL NOT NULL, lat BLOB NOT NULL,
+    PRIMARY KEY (bucket_unix_min, provider, model, vk_id, rule_id, key_id, fallback)
+) WITHOUT ROWID;
+CREATE TABLE seen (id TEXT PRIMARY KEY, ts INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE cursor (name TEXT PRIMARY KEY, ts TEXT NOT NULL, id TEXT NOT NULL) WITHOUT ROWID;
+INSERT INTO minute VALUES (1, 'p', 'm', '', '', '', 0, 5, 0, 0, 10, 5, 15, 1.0, 1.0, X'');
+INSERT INTO seen VALUES ('old-row', 100);
+INSERT INTO cursor VALUES ('request-log', '2026-01-01T00:00:00Z', 'old-row');
+PRAGMA user_version = 1;`)
+	must(t, err)
+	must(t, db.Close())
+
+	s := openTestStore(t, path)
+	var version, minutes, seen int
+	must(t, s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
+	must(t, s.db.QueryRowContext(ctx, "SELECT count(*) FROM minute").Scan(&minutes))
+	must(t, s.db.QueryRowContext(ctx, "SELECT count(*) FROM seen").Scan(&seen))
+	if version != 2 || minutes != 0 || seen != 0 {
+		t.Fatalf("v1 rebuild: version=%d minutes=%d seen=%d, want 2/0/0", version, minutes, seen)
+	}
+	pos, err := s.Cursor(ctx, feedCursor)
+	must(t, err)
+	if pos != (Cursor{}) {
+		t.Fatalf("v1 rebuild kept cursor %+v", pos)
+	}
+}
+
+func TestIngestCostSums(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t, filepath.Join(t.TempDir(), "stats.db"))
+	rows := []Row{
+		{
+			Log: bifrost.Log{
+				ID: "1", Timestamp: epoch, Provider: "up-a", Model: "gpt-x1", Status: "success",
+				TokenUsage: &bifrost.TokenUsage{
+					PromptTokens: 1000, CompletionTokens: 200, TotalTokens: 1200,
+					PromptTokensDetails: &struct {
+						CachedReadTokens  int64 `json:"cached_read_tokens"`
+						CachedWriteTokens int64 `json:"cached_write_tokens"`
+					}{CachedReadTokens: 100, CachedWriteTokens: 20},
+				},
+			},
+			Cost: store.RequestCost{
+				ActualUSD: new(1.0), EquivalentUSD: new(3.0),
+				ActualState: "exact", EquivalentState: "exact",
+			},
+		},
+		{
+			Log: bifrost.Log{
+				ID: "2", Timestamp: epoch, Provider: "up-a", Model: "gpt-x1", Status: "success",
+				TokenUsage: &bifrost.TokenUsage{
+					PromptTokens: 500, CompletionTokens: 100, TotalTokens: 600,
+					PromptTokensDetails: &struct {
+						CachedReadTokens  int64 `json:"cached_read_tokens"`
+						CachedWriteTokens int64 `json:"cached_write_tokens"`
+					}{CachedReadTokens: 50, CachedWriteTokens: 10},
+				},
+			},
+			Cost: store.RequestCost{
+				ActualUSD: nil, EquivalentUSD: new(2.0),
+				ActualState: "unpriced", EquivalentState: "exact",
+			},
+		},
+		{
+			Log: bifrost.Log{
+				ID: "3", Timestamp: epoch, Provider: "up-a", Model: "gpt-x1", Status: "success",
+				TokenUsage: &bifrost.TokenUsage{PromptTokens: 300, CompletionTokens: 50, TotalTokens: 350},
+			},
+			Cost: store.RequestCost{
+				ActualUSD: new(0.5), EquivalentUSD: nil,
+				ActualState: "estimated", EquivalentState: "unpriced",
+			},
+		},
+	}
+	must(t, s.Ingest(ctx, rows))
+
+	res, err := s.Query(ctx, epoch, epoch, 60, nil)
+	must(t, err)
+	got := res.Summary
+	if got.Requests != 3 ||
+		math.Abs(got.ActualUSD-1.5) > 1e-12 ||
+		math.Abs(got.EquivalentUSD-5.0) > 1e-12 ||
+		math.Abs(got.SavingUSD-2.0) > 1e-12 ||
+		got.UnpricedActual != 1 || got.UnpricedEquivalent != 1 ||
+		got.CacheReadTokens != 150 || got.CacheWriteTokens != 30 {
+		t.Fatalf("summary = %+v", got)
+	}
+	if len(res.Series) != 1 || res.Series[0].Summary != got {
+		t.Fatalf("series[0] = %+v, want %+v", res.Series, got)
+	}
+}
+
+func TestTokenMix(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t, filepath.Join(t.TempDir(), "stats.db"))
+	rows := []Row{
+		{
+			Log: bifrost.Log{
+				ID: "1", Timestamp: epoch, Provider: "up-a", Model: "m1", RoutingRuleID: new("r1"), Status: "success",
+				TokenUsage: &bifrost.TokenUsage{
+					PromptTokens: 1000, CompletionTokens: 200, TotalTokens: 1200,
+					PromptTokensDetails: &struct {
+						CachedReadTokens  int64 `json:"cached_read_tokens"`
+						CachedWriteTokens int64 `json:"cached_write_tokens"`
+					}{CachedReadTokens: 600, CachedWriteTokens: 100},
+				},
+			},
+		},
+		{
+			Log: bifrost.Log{
+				ID: "2", Timestamp: epoch.Add(time.Minute), Provider: "up-a", Model: "m1", RoutingRuleID: new("r1"), Status: "success",
+				TokenUsage: &bifrost.TokenUsage{
+					PromptTokens: 500, CompletionTokens: 100, TotalTokens: 600,
+					PromptTokensDetails: &struct {
+						CachedReadTokens  int64 `json:"cached_read_tokens"`
+						CachedWriteTokens int64 `json:"cached_write_tokens"`
+					}{CachedReadTokens: 200, CachedWriteTokens: 0},
+				},
+			},
+		},
+		{
+			Log: bifrost.Log{
+				ID: "3", Timestamp: epoch, Provider: "up-a", Model: "m1", RoutingRuleID: new("r2"), Status: "success",
+				TokenUsage: &bifrost.TokenUsage{
+					PromptTokens: 900, CompletionTokens: 400, TotalTokens: 1300,
+					PromptTokensDetails: &struct {
+						CachedReadTokens  int64 `json:"cached_read_tokens"`
+						CachedWriteTokens int64 `json:"cached_write_tokens"`
+					}{CachedReadTokens: 100, CachedWriteTokens: 50},
+				},
+			},
+		},
+	}
+	must(t, s.Ingest(ctx, rows))
+
+	gotR1, err := s.TokenMix(ctx, epoch, epoch.Add(time.Minute), func(d Dimensions) bool { return d.RoutingRuleID == "r1" })
+	must(t, err)
+	wantR1 := Mix{Requests: 2, Input: 600, Output: 300, CacheRead: 800}
+	if gotR1 != wantR1 {
+		t.Fatalf("TokenMix(r1) = %+v, want %+v", gotR1, wantR1)
+	}
+
+	gotAll, err := s.TokenMix(ctx, epoch, epoch.Add(time.Minute), nil)
+	must(t, err)
+	wantAll := Mix{Requests: 3, Input: 1350, Output: 700, CacheRead: 900}
+	if gotAll != wantAll {
+		t.Fatalf("TokenMix(all) = %+v, want %+v", gotAll, wantAll)
+	}
+}
+
 func BenchmarkRollupQuery7d(b *testing.B) {
 	s := openTestStore(b, filepath.Join(b.TempDir(), "stats.db"))
 	const days, minutesPerDay, rowsPerMinute = 7, 24 * 60, 35
 	providers, models, keys := []string{"a", "b", "c"}, []string{"m1", "m2", "m3"}, []string{"v1", "v2"}
 	usage := &bifrost.TokenUsage{PromptTokens: 20, CompletionTokens: 10, TotalTokens: 30}
-	rows := make([]bifrost.Log, minutesPerDay*rowsPerMinute)
+	rows := make([]Row, minutesPerDay*rowsPerMinute)
 	for day := range days {
 		for i := range rows {
 			d := i % 6
-			rows[i] = bifrost.Log{
-				ID: strconv.Itoa(day*len(rows) + i), Timestamp: epoch.Add(time.Duration(day*minutesPerDay+i/rowsPerMinute) * time.Minute),
-				Provider: providers[d/2], Model: models[d%3], VirtualKeyID: &keys[d%2], SelectedKeyID: keys[d%2],
-				Status: "success", Latency: new(float64(100 + (i%35)*40)), TokenUsage: usage, Cost: new(.002),
+			rows[i] = Row{
+				Log: bifrost.Log{
+					ID: strconv.Itoa(day*len(rows) + i), Timestamp: epoch.Add(time.Duration(day*minutesPerDay+i/rowsPerMinute) * time.Minute),
+					Provider: providers[d/2], Model: models[d%3], VirtualKeyID: &keys[d%2], SelectedKeyID: keys[d%2],
+					Status: "success", Latency: new(float64(100 + (i%35)*40)), TokenUsage: usage,
+				},
+				Cost: store.RequestCost{ActualUSD: new(.002), EquivalentUSD: new(.004)},
 			}
 		}
 		must(b, s.Ingest(b.Context(), rows))
