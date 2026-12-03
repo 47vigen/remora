@@ -256,6 +256,35 @@ last 60 seconds, counted in memory (a restart resets it). Ties go to the declare
 - **Upgrading.** Aliases stored with `round-robin` before this version picked a member at random; they were migrated
   to `random`, which keeps that behaviour. `round-robin` now rotates.
 
+## Key routing
+
+An API-key provider with multiple keys selects among its **live** keys using `key_strategy` (default `random`), set
+on the provider in the console, through the management API, or in `remora.yaml`. A key is **live** when it is enabled,
+has no disabled reason, and is not cooling. Each key takes an optional non-negative `priority` number; `priority` and
+`fill-first` honour it, while the other four strategies treat every key alike. "Busy" means requests started on a key
+in the last 60 seconds, counted in memory (a restart resets it).
+
+| strategy | how a key is chosen |
+|---|---|
+| `priority` | Highest priority first; equal priorities take turns. |
+| `fill-first` | One key at a time: highest priority, then by name. |
+| `round-robin` | Keys take turns. |
+| `random` | A random key (the default). |
+| `p2c` | Two random keys; the less busy one serves. |
+| `least-used` | The least busy key. |
+
+- **Ties and sessions.** Under `fill-first`, ties go to the key name. A request carrying a session header stays on its
+  bound key while that key is live; the strategy decides first turns and rebinds. WebSocket and realtime routes always
+  use `random`.
+- **Per-key failures and disabling.** When a key fails for a reason of its own (such as 401, 403, or quota), another
+  live key finishes the same request when possible. A `401` disables the key until its value is edited or it is
+  re-enabled (in the console or via `POST /api/providers/{name}/keys/{key}/enable`).
+- **Key cooling.** A `403`, a quota failure, or a `429` with a wait (`Retry-After`) cools the key at once (for that
+  wait, or `REMORA_COOLING_DEFAULT`). Repeated `429` answers without a wait cool the key after
+  `REMORA_COOLING_429_COUNT` hits within `REMORA_COOLING_429_WINDOW` for `REMORA_COOLING_DEFAULT`. A provider's last
+  live key is never cooled; its failure goes to its alias member instead. Key cooldowns live in memory only and reset
+  on restart.
+
 ## MCP
 
 remora serves its management tools over the Model Context Protocol, so Claude Code or any MCP client can operate it:
