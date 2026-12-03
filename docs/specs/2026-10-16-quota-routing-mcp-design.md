@@ -36,8 +36,13 @@ charts, and strategies that are near-duplicates of each other.
   have no known quota endpoint: they show cooldowns only.
 - Using quota numbers to steer routing (the engine already cools an account on a quota error, with the reset time).
 - Weighted strategies, cost-, latency- or quota-scored strategies, OmniRoute's `auto` and `fusion`.
+
+  > Amended 2026-12-03 (docs/specs/2026-12-03-cost-surplus-keys-design.md): `cost` is added. It was ruled out for lack of price data; remora now has it.
+
 - Session affinity at alias level (a conversation may move between alias members under a spreading strategy;
   account-level affinity is the engine's and stays on).
+
+  > Amended 2026-12-03: `cost` keeps a conversation on its member. Spreading strategies are unchanged.
 - MCP resources, prompts, sampling, elicitation, OAuth, per-tool scopes, a chat tool, tools generated from OpenAPI.
 - Creating or deleting API tokens, or changing the admin password, through MCP.
 
@@ -45,6 +50,8 @@ charts, and strategies that are near-duplicates of each other.
 
 - **Spending quota to measure quota.** No probe that sends an inference request.
 - **Load on upstreams.** No burst at startup, no parallel polling, no polling faster than five minutes.
+
+  > Amended 2026-12-03: kept. Every new poll runs at 5 minutes or slower.
 - **A number that lies.** An unknown value is shown as unknown, never as 0 % or 100 %.
 - **Strategy names that mean nothing.** Every accepted strategy behaves as documented at that level; where two names
   behave the same, the documentation says so.
