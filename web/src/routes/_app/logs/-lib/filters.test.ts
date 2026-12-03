@@ -100,6 +100,11 @@ test("toLogSummary maps an entry and marks fallbacks", () => {
     latency_ms: 120,
     tokens: { prompt: 10, completion: 5, total: 15 },
     cost_usd: 0.001,
+    actual_cost_usd: 0.001,
+    equivalent_cost_usd: 0.001,
+    saving_usd: 0,
+    actual_state: "estimated",
+    equivalent_state: "exact",
     stream: true,
   };
   expect(toLogSummary(e)).toEqual({

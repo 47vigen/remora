@@ -1854,9 +1854,33 @@ components:
           type: integer
         total:
           type: integer
+    CostState:
+      type: string
+      enum: [exact, estimated, unpriced]
+    Unpriced:
+      type: object
+      required: [actual, equivalent]
+      properties:
+        actual:
+          type: integer
+        equivalent:
+          type: integer
     LogEntry:
       type: object
-      required: [id, attempt, time, provider, model, status, tokens, stream]
+      required:
+        - id
+        - attempt
+        - time
+        - provider
+        - model
+        - status
+        - tokens
+        - actual_cost_usd
+        - equivalent_cost_usd
+        - saving_usd
+        - actual_state
+        - equivalent_state
+        - stream
       properties:
         id:
           type: string
@@ -1893,6 +1917,25 @@ components:
         cost_usd:
           type: number
           format: double
+          deprecated: true
+          description: Equal to actual_cost_usd.
+        actual_cost_usd:
+          type: [number, "null"]
+          format: double
+        equivalent_cost_usd:
+          type: [number, "null"]
+          format: double
+        saving_usd:
+          type: [number, "null"]
+          format: double
+        actual_state:
+          anyOf:
+            - $ref: "#/components/schemas/CostState"
+            - type: "null"
+        equivalent_state:
+          anyOf:
+            - $ref: "#/components/schemas/CostState"
+            - type: "null"
         stream:
           type: boolean
         error:
@@ -1927,7 +1970,19 @@ components:
 
     StatsSummary:
       type: object
-      required: [requests, errors, error_rate, prompt_tokens, completion_tokens, total_tokens, cost_usd]
+      required:
+        - requests
+        - errors
+        - error_rate
+        - prompt_tokens
+        - completion_tokens
+        - total_tokens
+        - cost_usd
+        - actual_cost_usd
+        - equivalent_cost_usd
+        - saving_usd
+        - fees_usd
+        - unpriced
       properties:
         requests:
           type: integer
@@ -1954,13 +2009,40 @@ components:
         cost_usd:
           type: number
           format: double
+          deprecated: true
+          description: Equal to actual_cost_usd.
+        actual_cost_usd:
+          type: number
+          format: double
+        equivalent_cost_usd:
+          type: number
+          format: double
+        saving_usd:
+          type: number
+          format: double
+        fees_usd:
+          type: number
+          format: double
+        unpriced:
+          $ref: "#/components/schemas/Unpriced"
     StatsPoint:
       type: object
       description: >-
         One time bucket of the series. The bucket size follows the range: a minute under 2 hours, 10 minutes under
         24 hours, an hour under 3 days, then 8 hours, a day, 3 days, a week and 30 days. Requests and errors count
         every attempt of a fallback chain; tokens and cost cover every finished attempt.
-      required: [time, requests, errors, prompt_tokens, completion_tokens, total_tokens, cost_usd]
+      required:
+        - time
+        - requests
+        - errors
+        - prompt_tokens
+        - completion_tokens
+        - total_tokens
+        - cost_usd
+        - actual_cost_usd
+        - equivalent_cost_usd
+        - saving_usd
+        - unpriced
       properties:
         time:
           type: string
@@ -1979,6 +2061,19 @@ components:
         cost_usd:
           type: number
           format: double
+          deprecated: true
+          description: Equal to actual_cost_usd.
+        actual_cost_usd:
+          type: number
+          format: double
+        equivalent_cost_usd:
+          type: number
+          format: double
+        saving_usd:
+          type: number
+          format: double
+        unpriced:
+          $ref: "#/components/schemas/Unpriced"
         latency_p50_ms:
           type: [number, "null"]
           format: double

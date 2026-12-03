@@ -12,6 +12,7 @@ import (
 
 	"github.com/47vigen/remora/internal/api/gen"
 	"github.com/47vigen/remora/internal/engine/bifrost"
+	"github.com/47vigen/remora/internal/store"
 )
 
 // maxPathAttempts bounds how many fallback attempts of one request the detail reads.
@@ -62,20 +63,33 @@ func (s *Server) ListLogs(ctx context.Context, req gen.ListLogsRequestObject) (g
 	// A fallback attempt carries no routing rule of its own; it takes its request's alias when the request is on the
 	// same page.
 	aliases := map[string]string{}
+	ids := make([]string, 0, len(page.Logs))
 	for _, l := range page.Logs {
+		ids = append(ids, l.ID)
 		if l.ParentRequestID == nil {
 			aliases[l.ID] = s.ruleAlias(ctx, l.RoutingRuleID)
 		}
+	}
+	costs, err := s.requestCosts(ctx, ids)
+	if err != nil {
+		return nil, err
 	}
 	items := make([]gen.LogEntry, len(page.Logs))
 	var g errgroup.Group
 	g.SetLimit(statusLookups)
 	for i, l := range page.Logs {
-		items[i] = s.toEntry(ctx, l, aliases[deref(l.ParentRequestID)])
+		items[i] = s.toEntry(ctx, l, aliases[deref(l.ParentRequestID)], costs)
 		g.Go(func() error { s.fillStatusCode(ctx, l, &items[i]); return nil })
 	}
 	_ = g.Wait()
 	return gen.ListLogs200JSONResponse{Items: items, Total: int(page.Total)}, nil
+}
+
+func (s *Server) requestCosts(ctx context.Context, ids []string) (map[string]store.RequestCost, error) {
+	if s.d.Costs == nil || len(ids) == 0 {
+		return nil, nil
+	}
+	return s.d.Costs.RequestCosts(ctx, ids)
 }
 
 // fillStatusCode enriches failed summary rows, which usually omit error details.
@@ -114,17 +128,28 @@ func (s *Server) GetLog(ctx context.Context, req gen.GetLogRequestObject) (gen.G
 		return nil, err
 	}
 	rootAlias := s.ruleAlias(ctx, root.RoutingRuleID)
-	e := s.toEntry(ctx, l, rootAlias)
+	ids := make([]string, 0, len(path)+1)
+	ids = append(ids, l.ID)
+	for _, a := range path {
+		ids = append(ids, a.ID)
+	}
+	costs, err := s.requestCosts(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	e := s.toEntry(ctx, l, rootAlias, costs)
 	d := gen.GetLog200JSONResponse{
 		Id: e.Id, ParentId: e.ParentId, Attempt: e.Attempt, Time: e.Time, Key: e.Key, KeyName: e.KeyName, Alias: e.Alias,
 		Provider: e.Provider, Model: e.Model, Status: gen.LogDetailStatus(e.Status), StatusCode: e.StatusCode, LatencyMs: e.LatencyMs,
-		Tokens: e.Tokens, CostUsd: e.CostUsd, Stream: e.Stream, Error: e.Error,
+		Tokens: e.Tokens, CostUsd: e.CostUsd, ActualCostUsd: e.ActualCostUsd, EquivalentCostUsd: e.EquivalentCostUsd,
+		SavingUsd: e.SavingUsd, ActualState: e.ActualState, EquivalentState: e.EquivalentState,
+		Stream: e.Stream, Error: e.Error,
 		Request:      bodies(map[string]json.RawMessage{"messages": l.InputHistory, "params": l.Params}),
 		Response:     bodies(map[string]json.RawMessage{"message": l.OutputMessage}),
 		FallbackPath: make([]gen.LogEntry, 0, len(path)),
 	}
 	for _, a := range path {
-		d.FallbackPath = append(d.FallbackPath, s.toEntry(ctx, a, rootAlias))
+		d.FallbackPath = append(d.FallbackPath, s.toEntry(ctx, a, rootAlias, costs))
 	}
 	return d, nil
 }

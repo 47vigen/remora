@@ -16,6 +16,11 @@ const attempt = (over: Partial<LogEntry>): LogEntry => ({
   model: "x",
   status: "success",
   tokens: { prompt: 0, completion: 0, total: 0 },
+  actual_cost_usd: null,
+  equivalent_cost_usd: null,
+  saving_usd: null,
+  actual_state: null,
+  equivalent_state: null,
   stream: false,
   ...over,
 });

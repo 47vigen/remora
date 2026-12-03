@@ -15,6 +15,7 @@ import (
 	"github.com/47vigen/remora/internal/engine/bifrost"
 	"github.com/47vigen/remora/internal/proxy"
 	"github.com/47vigen/remora/internal/reconcile"
+	"github.com/47vigen/remora/internal/store"
 )
 
 // LogSource reads the front door's request log; *bifrost.Client satisfies it.
@@ -89,12 +90,43 @@ func (s *Server) ruleAlias(ctx context.Context, rule *string) string {
 
 // toEntry maps a front-door log row to remora's names: the client key by its virtual key, the alias by its routing
 // rule (rootAlias, the alias of the request's first attempt, when the row has none), the provider and model as the
-// user knows them, and the error text scrubbed of engine names.
-func (s *Server) toEntry(ctx context.Context, l bifrost.Log, rootAlias string) gen.LogEntry {
+// user knows them, the cost from costs or inline Pricer (nil for processing rows), and the error text scrubbed of
+// engine names.
+func (s *Server) toEntry(ctx context.Context, l bifrost.Log, rootAlias string, costs map[string]store.RequestCost) gen.LogEntry {
 	t := s.d.Names.Target(ctx, l.Provider, l.Model)
 	e := gen.LogEntry{
 		Id: l.ID, Attempt: l.FallbackIndex, Time: l.Timestamp, Provider: t.Provider, Model: t.Model,
-		Status: gen.LogEntryStatus(l.Status), Stream: l.Stream, CostUsd: l.Cost,
+		Status: gen.LogEntryStatus(l.Status), Stream: l.Stream,
+	}
+	if l.Status == "success" || l.Status == "error" || l.Status == "cancelled" {
+		rc, ok := costs[l.ID]
+		if !ok && s.d.Pricer != nil {
+			rc = s.d.Pricer.Price(l)
+			ok = true
+		}
+		if ok {
+			if rc.ActualUSD != nil {
+				v := finite(*rc.ActualUSD)
+				e.ActualCostUsd = &v
+				e.CostUsd = &v
+			}
+			if rc.EquivalentUSD != nil {
+				v := finite(*rc.EquivalentUSD)
+				e.EquivalentCostUsd = &v
+			}
+			if rc.ActualUSD != nil && rc.EquivalentUSD != nil {
+				v := finite(rc.Saving())
+				e.SavingUsd = &v
+			}
+			if rc.ActualState != "" {
+				st := gen.CostState(rc.ActualState)
+				e.ActualState = &st
+			}
+			if rc.EquivalentState != "" {
+				st := gen.CostState(rc.EquivalentState)
+				e.EquivalentState = &st
+			}
+		}
 	}
 	if l.ParentRequestID != nil && *l.ParentRequestID != "" {
 		e.ParentId = new(*l.ParentRequestID)

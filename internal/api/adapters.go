@@ -812,3 +812,12 @@ func engineProvider(name string) string {
 	}
 	return name
 }
+
+// NewCosts exposes st's cost repositories to the management API.
+func NewCosts(st *store.Store) Costs { return costsAdapter{st: st} }
+
+type costsAdapter struct{ st *store.Store }
+
+func (a costsAdapter) RequestCosts(ctx context.Context, ids []string) (map[string]store.RequestCost, error) {
+	return a.st.RequestCosts(ctx, ids)
+}

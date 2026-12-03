@@ -303,6 +303,8 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 		Names:     api.NewNames(st),
 		Logs:      fd,
 		Stats:     statsSrc,
+		Costs:     api.NewCosts(st),
+		Pricer:    pricer,
 		Quota:     api.NewQuota(accts, qs),
 		Tail:      liveTail,
 		Audit:     st,

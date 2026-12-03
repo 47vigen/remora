@@ -7,8 +7,11 @@ import (
 	"github.com/47vigen/remora/internal/accounts"
 	"github.com/47vigen/remora/internal/alias"
 	"github.com/47vigen/remora/internal/config"
+	"github.com/47vigen/remora/internal/cost"
+	"github.com/47vigen/remora/internal/engine/bifrost"
 	"github.com/47vigen/remora/internal/quota"
 	"github.com/47vigen/remora/internal/stats"
+	"github.com/47vigen/remora/internal/store"
 )
 
 // Ports: one small interface per resource. Handlers talk only to these, so they are tested with in-memory fakes;
@@ -124,3 +127,17 @@ type StatsSource interface {
 }
 
 var _ StatsSource = (*stats.Store)(nil)
+
+// Costs reads stored per-request cost rows.
+type Costs interface {
+	RequestCosts(ctx context.Context, ids []string) (map[string]store.RequestCost, error)
+}
+
+// Pricer prices terminal log rows and reports effective billing modes.
+type Pricer interface {
+	Price(row bifrost.Log) store.RequestCost
+	Mode(provider string) (cost.Mode, *float64)
+	Refresh(ctx context.Context) error
+}
+
+var _ Pricer = (*cost.Pricer)(nil)

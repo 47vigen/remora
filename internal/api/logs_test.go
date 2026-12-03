@@ -2,13 +2,19 @@ package api
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/47vigen/remora/internal/api/gen"
+	"github.com/47vigen/remora/internal/cost"
 	"github.com/47vigen/remora/internal/engine/bifrost"
+	"github.com/47vigen/remora/internal/prices"
+	"github.com/47vigen/remora/internal/store"
 )
 
 type logEntryJSON struct {
@@ -256,4 +262,93 @@ func TestGetLogBodies(t *testing.T) {
 		}
 	}
 	assertNoEngineWords(t, "detail", raw)
+}
+
+func TestLogEntryJoinsRequestCost(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "remora.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	ts := time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC)
+	if err := st.RecordCosts(ctx, []store.RequestCost{{
+		LogID: "stored", At: ts, Provider: "up-a", Model: "gpt-x1",
+		ActualUSD: new(0.0123), EquivalentUSD: new(0.02),
+		ActualState: string(cost.StateExact), EquivalentState: string(cost.StateExact),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	cat := prices.NewCatalog([]store.CatalogEntry{{Source: "openai", Model: "gpt-x1", Input: 2, Output: 8}})
+	pricer := cost.New(cost.Deps{Catalog: func() *prices.Catalog { return cat }})
+
+	env := newTestEnv(t)
+	env.server.now = func() time.Time { return ts.Add(time.Minute) }
+	env.server.d.Costs = NewCosts(st)
+	env.server.d.Pricer = pricer
+
+	usage := &bifrost.TokenUsage{PromptTokens: 1000, CompletionTokens: 100, TotalTokens: 1100}
+	env.logs.add(
+		bifrost.Log{ID: "stored", Timestamp: ts, Provider: "up-a", Model: "gpt-x1", Status: "success", TokenUsage: usage},
+		bifrost.Log{ID: "inline", Timestamp: ts.Add(-time.Second), Provider: "up-a", Model: "gpt-x1", Status: "success", TokenUsage: usage},
+		bifrost.Log{ID: "proc", Timestamp: ts.Add(-2 * time.Second), Provider: "up-a", Model: "gpt-x1", Status: "processing"},
+	)
+
+	code, body := env.do(t, env.client, http.MethodGet, "/api/logs", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/logs = %d %s", code, body)
+	}
+	var page gen.LogList
+	decode(t, body, &page)
+	if len(page.Items) != 3 {
+		t.Fatalf("items = %d, want 3", len(page.Items))
+	}
+
+	byID := map[string]gen.LogEntry{}
+	for _, item := range page.Items {
+		byID[item.Id] = item
+	}
+
+	// Stored row uses stored request_cost.
+	sEntry := byID["stored"]
+	if sEntry.ActualCostUsd == nil || math.Abs(*sEntry.ActualCostUsd-0.0123) > 1e-9 ||
+		sEntry.EquivalentCostUsd == nil || math.Abs(*sEntry.EquivalentCostUsd-0.02) > 1e-9 ||
+		sEntry.SavingUsd == nil || math.Abs(*sEntry.SavingUsd-0.0077) > 1e-9 ||
+		sEntry.ActualState == nil || *sEntry.ActualState != gen.CostStateExact ||
+		sEntry.EquivalentState == nil || *sEntry.EquivalentState != gen.CostStateExact ||
+		sEntry.CostUsd == nil || math.Abs(*sEntry.CostUsd-0.0123) > 1e-9 {
+		t.Errorf("stored entry = %+v", sEntry)
+	}
+
+	// Missing row priced inline.
+	iEntry := byID["inline"]
+	if iEntry.ActualCostUsd == nil || math.Abs(*iEntry.ActualCostUsd-0.0028) > 1e-9 ||
+		iEntry.EquivalentCostUsd == nil || math.Abs(*iEntry.EquivalentCostUsd-0.0028) > 1e-9 ||
+		iEntry.SavingUsd == nil || math.Abs(*iEntry.SavingUsd) > 1e-9 ||
+		iEntry.ActualState == nil || *iEntry.ActualState != gen.CostStateEstimated ||
+		iEntry.EquivalentState == nil || *iEntry.EquivalentState != gen.CostStateExact ||
+		iEntry.CostUsd == nil || math.Abs(*iEntry.CostUsd-0.0028) > 1e-9 {
+		t.Errorf("inline entry = %+v", iEntry)
+	}
+
+	// Processing row gets null numbers and states.
+	pEntry := byID["proc"]
+	if pEntry.ActualCostUsd != nil || pEntry.EquivalentCostUsd != nil || pEntry.SavingUsd != nil ||
+		pEntry.ActualState != nil || pEntry.EquivalentState != nil || pEntry.CostUsd != nil {
+		t.Errorf("processing entry = %+v, want all cost fields nil", pEntry)
+	}
+
+	// Detail endpoint carries the same fields.
+	code, body = env.do(t, env.client, http.MethodGet, "/api/logs/stored", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/logs/stored = %d %s", code, body)
+	}
+	var detail gen.LogDetail
+	decode(t, body, &detail)
+	if detail.ActualCostUsd == nil || math.Abs(*detail.ActualCostUsd-0.0123) > 1e-9 ||
+		detail.ActualState == nil || *detail.ActualState != gen.CostStateExact {
+		t.Errorf("detail stored = %+v", detail)
+	}
 }

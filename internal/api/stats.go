@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/47vigen/remora/internal/api/gen"
+	"github.com/47vigen/remora/internal/cost"
 	"github.com/47vigen/remora/internal/engine/bifrost"
 	"github.com/47vigen/remora/internal/engine/cliproxyapi"
 	"github.com/47vigen/remora/internal/stats"
@@ -41,15 +42,35 @@ func statsBucketSize(start, end *time.Time) int64 {
 }
 
 func summary(st stats.Summary) gen.StatsSummary {
+	actual := finite(st.ActualUSD)
 	out := gen.StatsSummary{
 		Requests: int(st.Requests), Errors: int(st.Errors), PromptTokens: int(st.PromptTokens),
-		CompletionTokens: int(st.CompletionTokens), TotalTokens: int(st.TotalTokens), CostUsd: finite(st.ActualUSD),
+		CompletionTokens: int(st.CompletionTokens), TotalTokens: int(st.TotalTokens),
+		CostUsd: actual, ActualCostUsd: actual, EquivalentCostUsd: finite(st.EquivalentUSD),
+		SavingUsd:    finite(st.SavingUSD),
+		Unpriced:     gen.Unpriced{Actual: int(st.UnpricedActual), Equivalent: int(st.UnpricedEquivalent)},
 		LatencyP50Ms: st.LatencyP50Ms, LatencyP95Ms: st.LatencyP95Ms,
 	}
 	if st.Requests > 0 {
 		out.ErrorRate = float64(st.Errors) / float64(st.Requests)
 	}
 	return out
+}
+
+func addFees(s *gen.StatsSummary, fees float64) {
+	if fees == 0 {
+		return
+	}
+	s.FeesUsd += fees
+	s.ActualCostUsd += fees
+	s.SavingUsd -= fees
+	s.CostUsd = s.ActualCostUsd
+}
+
+// statsScope tells fee proration which filters narrowed the stats query.
+type statsScope struct {
+	provider string
+	filtered bool // true when narrowed by key, alias, or model
 }
 
 // finite maps NaN and infinities to 0, which JSON cannot carry.
@@ -67,7 +88,7 @@ type group struct {
 	label  *string
 }
 
-func (s *Server) stats(ctx context.Context, from, to time.Time, filter func(stats.Dimensions) bool, groupBy string, groupsOnly bool) (gen.Stats, error) {
+func (s *Server) stats(ctx context.Context, from, to time.Time, filter func(stats.Dimensions) bool, scope statsScope, groupBy string, groupsOnly bool) (gen.Stats, error) {
 	out := emptyStats(from, to)
 	members, err := s.groups(ctx, from, to, filter, groupBy)
 	if err != nil {
@@ -87,13 +108,71 @@ func (s *Server) stats(ctx context.Context, from, to time.Time, filter func(stat
 	if err != nil {
 		return gen.Stats{}, err
 	}
+	days := to.Sub(from).Hours() / 24
 	if !groupsOnly {
 		out.Summary = summary(res.Summary)
+		if !scope.filtered && s.d.Pricer != nil && days > 0 {
+			fees, err := s.summaryFees(ctx, scope.provider, days)
+			if err != nil {
+				return gen.Stats{}, err
+			}
+			addFees(&out.Summary, fees)
+		}
 		out.Series = series(res.Series)
 	}
+	byProvider := gen.GetStatsParamsGroupBy(groupBy) == gen.GetStatsParamsGroupByProvider
 	for i, m := range members {
 		if st := res.Groups[i]; st.Requests > 0 {
-			out.Groups = append(out.Groups, gen.StatsGroup{Name: m.name, Label: m.label, Summary: summary(st)})
+			gs := summary(st)
+			if byProvider && !scope.filtered && (scope.provider == "" || scope.provider == m.name) {
+				addFees(&gs, s.proratedFee(m.name, days))
+			}
+			out.Groups = append(out.Groups, gen.StatsGroup{Name: m.name, Label: m.label, Summary: gs})
+		}
+	}
+	return out, nil
+}
+
+func (s *Server) proratedFee(provider string, days float64) float64 {
+	if s.d.Pricer == nil || days <= 0 {
+		return 0
+	}
+	mode, fee := s.d.Pricer.Mode(provider)
+	if mode != cost.ModeSubscription || fee == nil || *fee <= 0 {
+		return 0
+	}
+	return finite(*fee * days / 30)
+}
+
+func (s *Server) summaryFees(ctx context.Context, providerFilter string, days float64) (float64, error) {
+	if providerFilter != "" {
+		return s.proratedFee(providerFilter, days), nil
+	}
+	names, err := s.feeProviderNames(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var total float64
+	for _, name := range names {
+		total += s.proratedFee(name, days)
+	}
+	return total, nil
+}
+
+func (s *Server) feeProviderNames(ctx context.Context) ([]string, error) {
+	var out []string
+	if s.d.Providers != nil {
+		ps, err := s.d.Providers.List(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range ps {
+			out = append(out, p.Name)
+		}
+	}
+	for _, p := range cliproxyapi.Providers() {
+		if !slices.Contains(out, p.Name) {
+			out = append(out, p.Name)
 		}
 	}
 	return out, nil
@@ -102,9 +181,13 @@ func (s *Server) stats(ctx context.Context, from, to time.Time, filter func(stat
 func series(points []stats.Point) []gen.StatsPoint {
 	out := make([]gen.StatsPoint, len(points))
 	for i, p := range points {
+		actual := finite(p.ActualUSD)
 		out[i] = gen.StatsPoint{
 			Time: p.Time, Requests: int(p.Requests), Errors: int(p.Errors), PromptTokens: int(p.PromptTokens),
-			CompletionTokens: int(p.CompletionTokens), TotalTokens: int(p.TotalTokens), CostUsd: finite(p.ActualUSD),
+			CompletionTokens: int(p.CompletionTokens), TotalTokens: int(p.TotalTokens),
+			CostUsd: actual, ActualCostUsd: actual, EquivalentCostUsd: finite(p.EquivalentUSD),
+			SavingUsd:    finite(p.SavingUSD),
+			Unpriced:     gen.Unpriced{Actual: int(p.UnpricedActual), Equivalent: int(p.UnpricedEquivalent)},
 			LatencyP50Ms: p.LatencyP50Ms, LatencyP95Ms: p.LatencyP95Ms,
 		}
 	}
@@ -247,7 +330,11 @@ func (s *Server) GetStats(ctx context.Context, req gen.GetStatsRequestObject) (g
 		return (len(f.VirtualKeyIDs) == 0 || slices.Contains(f.VirtualKeyIDs, d.VirtualKeyID)) &&
 			(len(f.RoutingRuleIDs) == 0 || slices.Contains(f.RoutingRuleIDs, d.RoutingRuleID)) && provider(d)
 	}
-	out, err := s.stats(ctx, start, end, filter, string(deref(p.GroupBy)), deref(p.GroupsOnly))
+	scope := statsScope{
+		provider: deref(p.Provider),
+		filtered: deref(p.Key) != "" || deref(p.Alias) != "",
+	}
+	out, err := s.stats(ctx, start, end, filter, scope, string(deref(p.GroupBy)), deref(p.GroupsOnly))
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +361,7 @@ func (s *Server) GetKeyUsage(ctx context.Context, req gen.GetKeyUsageRequestObje
 	if !ok {
 		return gen.GetKeyUsage200JSONResponse(emptyStats(start, end)), nil
 	}
-	out, err := s.stats(ctx, start, end, func(d stats.Dimensions) bool { return d.VirtualKeyID == vk }, "", false)
+	out, err := s.stats(ctx, start, end, func(d stats.Dimensions) bool { return d.VirtualKeyID == vk }, statsScope{filtered: true}, "", false)
 	if err != nil {
 		return nil, err
 	}

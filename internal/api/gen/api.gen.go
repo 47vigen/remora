@@ -150,6 +150,27 @@ func (e ChangeOp) Valid() bool {
 	}
 }
 
+// Defines values for CostState.
+const (
+	CostStateEstimated CostState = "estimated"
+	CostStateExact     CostState = "exact"
+	CostStateUnpriced  CostState = "unpriced"
+)
+
+// Valid indicates whether the value is a known member of the CostState enum.
+func (e CostState) Valid() bool {
+	switch e {
+	case CostStateEstimated:
+		return true
+	case CostStateExact:
+		return true
+	case CostStateUnpriced:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for HealthEngines.
 const (
 	HealthEnginesError HealthEngines = "error"
@@ -664,6 +685,9 @@ type CoolingList struct {
 	Total int       `json:"total"`
 }
 
+// CostState defines model for CostState.
+type CostState string
+
 // EngineVersion defines model for EngineVersion.
 type EngineVersion struct {
 	Name    string `json:"name"`
@@ -751,10 +775,17 @@ type KeyUpdate struct {
 
 // LogDetail defines model for LogDetail.
 type LogDetail struct {
-	Alias   *string  `json:"alias,omitempty"`
-	Attempt int      `json:"attempt"`
-	CostUsd *float64 `json:"cost_usd,omitempty"`
-	Error   *string  `json:"error,omitempty"`
+	ActualCostUsd *float64   `json:"actual_cost_usd"`
+	ActualState   *CostState `json:"actual_state"`
+	Alias         *string    `json:"alias,omitempty"`
+	Attempt       int        `json:"attempt"`
+
+	// CostUsd Equal to actual_cost_usd.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	CostUsd           *float64   `json:"cost_usd,omitempty"`
+	EquivalentCostUsd *float64   `json:"equivalent_cost_usd"`
+	EquivalentState   *CostState `json:"equivalent_state"`
+	Error             *string    `json:"error,omitempty"`
 
 	// FallbackPath Every attempt of the request, root first, by attempt.
 	FallbackPath []LogEntry `json:"fallback_path"`
@@ -769,11 +800,12 @@ type LogDetail struct {
 	Model     string  `json:"model"`
 
 	// ParentId The id of the first attempt when this entry is a fallback.
-	ParentId *string         `json:"parent_id,omitempty"`
-	Provider string          `json:"provider"`
-	Request  *map[string]any `json:"request,omitempty"`
-	Response *map[string]any `json:"response,omitempty"`
-	Status   LogDetailStatus `json:"status"`
+	ParentId  *string         `json:"parent_id,omitempty"`
+	Provider  string          `json:"provider"`
+	Request   *map[string]any `json:"request,omitempty"`
+	Response  *map[string]any `json:"response,omitempty"`
+	SavingUsd *float64        `json:"saving_usd"`
+	Status    LogDetailStatus `json:"status"`
 
 	// StatusCode The recorded HTTP status code, when available.
 	StatusCode *int       `json:"status_code,omitempty"`
@@ -787,11 +819,18 @@ type LogDetailStatus string
 
 // LogEntry defines model for LogEntry.
 type LogEntry struct {
-	Alias   *string  `json:"alias,omitempty"`
-	Attempt int      `json:"attempt"`
-	CostUsd *float64 `json:"cost_usd,omitempty"`
-	Error   *string  `json:"error,omitempty"`
-	Id      string   `json:"id"`
+	ActualCostUsd *float64   `json:"actual_cost_usd"`
+	ActualState   *CostState `json:"actual_state"`
+	Alias         *string    `json:"alias,omitempty"`
+	Attempt       int        `json:"attempt"`
+
+	// CostUsd Equal to actual_cost_usd.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	CostUsd           *float64   `json:"cost_usd,omitempty"`
+	EquivalentCostUsd *float64   `json:"equivalent_cost_usd"`
+	EquivalentState   *CostState `json:"equivalent_state"`
+	Error             *string    `json:"error,omitempty"`
+	Id                string     `json:"id"`
 
 	// Key The client key id.
 	Key *string `json:"key,omitempty"`
@@ -802,9 +841,10 @@ type LogEntry struct {
 	Model     string  `json:"model"`
 
 	// ParentId The id of the first attempt when this entry is a fallback.
-	ParentId *string        `json:"parent_id,omitempty"`
-	Provider string         `json:"provider"`
-	Status   LogEntryStatus `json:"status"`
+	ParentId  *string        `json:"parent_id,omitempty"`
+	Provider  string         `json:"provider"`
+	SavingUsd *float64       `json:"saving_usd"`
+	Status    LogEntryStatus `json:"status"`
 
 	// StatusCode The recorded HTTP status code, when available.
 	StatusCode *int       `json:"status_code,omitempty"`
@@ -1006,9 +1046,14 @@ type StatsGroup struct {
 
 // StatsPoint One time bucket of the series. The bucket size follows the range: a minute under 2 hours, 10 minutes under 24 hours, an hour under 3 days, then 8 hours, a day, 3 days, a week and 30 days. Requests and errors count every attempt of a fallback chain; tokens and cost cover every finished attempt.
 type StatsPoint struct {
+	ActualCostUsd    float64 `json:"actual_cost_usd"`
 	CompletionTokens int     `json:"completion_tokens"`
-	CostUsd          float64 `json:"cost_usd"`
-	Errors           int     `json:"errors"`
+
+	// CostUsd Equal to actual_cost_usd.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	CostUsd           float64 `json:"cost_usd"`
+	EquivalentCostUsd float64 `json:"equivalent_cost_usd"`
+	Errors            int     `json:"errors"`
 
 	// LatencyP50Ms Approximate histogram percentile of successful attempts in the bucket. Null when unavailable.
 	LatencyP50Ms *float64 `json:"latency_p50_ms"`
@@ -1017,18 +1062,26 @@ type StatsPoint struct {
 	LatencyP95Ms *float64 `json:"latency_p95_ms"`
 	PromptTokens int      `json:"prompt_tokens"`
 	Requests     int      `json:"requests"`
+	SavingUsd    float64  `json:"saving_usd"`
 
 	// Time The start of the bucket.
 	Time        time.Time `json:"time"`
 	TotalTokens int       `json:"total_tokens"`
+	Unpriced    Unpriced  `json:"unpriced"`
 }
 
 // StatsSummary defines model for StatsSummary.
 type StatsSummary struct {
+	ActualCostUsd    float64 `json:"actual_cost_usd"`
 	CompletionTokens int     `json:"completion_tokens"`
-	CostUsd          float64 `json:"cost_usd"`
-	ErrorRate        float64 `json:"error_rate"`
-	Errors           int     `json:"errors"`
+
+	// CostUsd Equal to actual_cost_usd.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	CostUsd           float64 `json:"cost_usd"`
+	EquivalentCostUsd float64 `json:"equivalent_cost_usd"`
+	ErrorRate         float64 `json:"error_rate"`
+	Errors            int     `json:"errors"`
+	FeesUsd           float64 `json:"fees_usd"`
 
 	// LatencyP50Ms Approximate histogram percentile of successful attempts in the range. Null when unavailable.
 	LatencyP50Ms *float64 `json:"latency_p50_ms"`
@@ -1038,8 +1091,10 @@ type StatsSummary struct {
 	PromptTokens int      `json:"prompt_tokens"`
 
 	// Requests Log rows that finished, a fallback attempt counting as a request, as in `series` and the log list.
-	Requests    int `json:"requests"`
-	TotalTokens int `json:"total_tokens"`
+	Requests    int      `json:"requests"`
+	SavingUsd   float64  `json:"saving_usd"`
+	TotalTokens int      `json:"total_tokens"`
+	Unpriced    Unpriced `json:"unpriced"`
 }
 
 // TokenUsage defines model for TokenUsage.
@@ -1047,6 +1102,12 @@ type TokenUsage struct {
 	Completion int `json:"completion"`
 	Prompt     int `json:"prompt"`
 	Total      int `json:"total"`
+}
+
+// Unpriced defines model for Unpriced.
+type Unpriced struct {
+	Actual     int `json:"actual"`
+	Equivalent int `json:"equivalent"`
 }
 
 // VersionResponse defines model for VersionResponse.

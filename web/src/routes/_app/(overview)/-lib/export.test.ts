@@ -13,6 +13,11 @@ const group: StatsGroup = {
     completion_tokens: 20,
     total_tokens: 120,
     cost_usd: 0.5,
+    actual_cost_usd: 0.5,
+    equivalent_cost_usd: 0.5,
+    saving_usd: 0,
+    fees_usd: 0,
+    unpriced: { actual: 0, equivalent: 0 },
   },
 };
 

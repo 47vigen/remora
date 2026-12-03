@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/47vigen/remora/internal/alias"
+	"github.com/47vigen/remora/internal/cost"
 	"github.com/47vigen/remora/internal/engine/bifrost"
 	"github.com/47vigen/remora/internal/stats"
 	"github.com/47vigen/remora/internal/store"
@@ -519,4 +521,208 @@ func TestStatsGroupByModelMergesRenamedProvider(t *testing.T) {
 		s.Groups[0].Summary["requests"] != 4.0 || s.Groups[0].Summary["errors"] != 1.0 {
 		t.Fatalf("groups = %s", raw)
 	}
+}
+
+func TestStatsCostFields(t *testing.T) {
+	ts := time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC)
+	env := newTestEnv(t)
+	rollup := openStats(t)
+	if err := rollup.Ingest(t.Context(), []stats.Row{
+		{
+			Log:  bifrost.Log{ID: "r1", Timestamp: ts, Status: "success"},
+			Cost: store.RequestCost{ActualUSD: new(1.0), EquivalentUSD: new(3.0)},
+		},
+		{
+			Log:  bifrost.Log{ID: "r2", Timestamp: ts, Status: "success"},
+			Cost: store.RequestCost{ActualUSD: nil, EquivalentUSD: new(1.0)},
+		},
+		{
+			Log:  bifrost.Log{ID: "r3", Timestamp: ts, Status: "success"},
+			Cost: store.RequestCost{ActualUSD: new(0.5), EquivalentUSD: nil},
+		},
+		{
+			Log:  bifrost.Log{ID: "r4", Timestamp: ts, Status: "success"},
+			Cost: store.RequestCost{ActualUSD: nil, EquivalentUSD: new(0.0)},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	env.server.d.Stats = rollup
+	env.server.now = func() time.Time { return ts.Add(30 * time.Second) }
+
+	s, raw := getStats(t, env, "/api/stats?from="+ts.Format(time.RFC3339))
+	for k, want := range map[string]float64{
+		"actual_cost_usd":     1.5,
+		"equivalent_cost_usd": 4.0,
+		"saving_usd":          2.0,
+		"fees_usd":            0.0,
+		"cost_usd":            1.5,
+	} {
+		if got, ok := s.Summary[k].(float64); !ok || math.Abs(got-want) > 1e-9 {
+			t.Errorf("summary.%s = %v, want %v (body: %s)", k, s.Summary[k], want, raw)
+		}
+	}
+	unpriced, ok := s.Summary["unpriced"].(map[string]any)
+	if !ok || unpriced["actual"] != 2.0 || unpriced["equivalent"] != 1.0 {
+		t.Fatalf("summary.unpriced = %v, want {actual:2, equivalent:1}", s.Summary["unpriced"])
+	}
+	if len(s.Series) != 1 {
+		t.Fatalf("series len = %d, want 1", len(s.Series))
+	}
+	pt := s.Series[0]
+	if pt["actual_cost_usd"] != 1.5 || pt["equivalent_cost_usd"] != 4.0 || pt["saving_usd"] != 2.0 || pt["cost_usd"] != 1.5 {
+		t.Errorf("series[0] cost fields = %+v", pt)
+	}
+	ptUnpriced, ok := pt["unpriced"].(map[string]any)
+	if !ok || ptUnpriced["actual"] != 2.0 || ptUnpriced["equivalent"] != 1.0 {
+		t.Errorf("series[0].unpriced = %v, want {actual:2, equivalent:1}", pt["unpriced"])
+	}
+}
+
+func TestStatsSubscriptionFee(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC)
+	from := now.Add(-72 * time.Hour)
+	at := now.Add(-time.Hour)
+
+	env := newTestEnv(t)
+	if _, err := env.providers.Create(ctx, Provider{Name: "up-a", Kind: "openai-compatible", BaseURL: "http://up.test/v1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.aliases.Put(ctx, alias.Alias{Name: "fast", Kind: alias.KindChat, Members: []alias.Member{{Ref: "up-a/m1"}}}, true); err != nil {
+		t.Fatal(err)
+	}
+	k, _, err := env.keys.Create(ctx, "svc", nil, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.names.keys = map[string]string{k.ID: "vk1"}
+	env.names.rules = map[string]string{"fast": "r1"}
+
+	rollup := openStats(t)
+	if err := rollup.Ingest(ctx, []stats.Row{
+		{
+			Log: bifrost.Log{
+				ID: "c1", Timestamp: at, Status: "success", Provider: "fd-codex", Model: "codex/gpt-x1",
+				VirtualKeyID: new("vk1"), RoutingRuleID: new("r1"),
+			},
+			Cost: store.RequestCost{ActualUSD: new(0.0), EquivalentUSD: new(5.0)},
+		},
+		{
+			Log: bifrost.Log{
+				ID: "u1", Timestamp: at, Status: "success", Provider: "fd-up-a", Model: "m1",
+				VirtualKeyID: new("vk1"), RoutingRuleID: new("r1"),
+			},
+			Cost: store.RequestCost{ActualUSD: new(1.0), EquivalentUSD: new(2.0)},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	env.names.targets = map[[2]string]alias.Target{
+		{"fd-codex", "codex/gpt-x1"}: {Provider: "codex", Model: "gpt-x1"},
+		{"fd-up-a", "m1"}:            {Provider: "up-a", Model: "m1"},
+	}
+	env.server.d.Stats = rollup
+	env.server.now = func() time.Time { return now }
+
+	var billings []store.Billing
+	billings = []store.Billing{{Provider: "codex", Mode: string(cost.ModeSubscription), MonthlyFeeUSD: new(30.0)}}
+	pricer := cost.New(cost.Deps{
+		Providers: func(context.Context) ([]store.Provider, error) {
+			return []store.Provider{{Name: "up-a", Kind: store.KindOpenAICompatible}}, nil
+		},
+		Billings: func(context.Context) ([]store.Billing, error) { return billings, nil },
+	})
+	if err := pricer.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	env.server.d.Pricer = pricer
+
+	qRange := "from=" + from.Format(time.RFC3339) + "&to=" + now.Format(time.RFC3339)
+	assertFloat := func(label string, got any, want float64) {
+		t.Helper()
+		v, ok := got.(float64)
+		if !ok || math.Abs(v-want) > 1e-9 {
+			t.Errorf("%s = %v, want %v", label, got, want)
+		}
+	}
+
+	// Unfiltered + group_by=provider: summary and codex group include prorated fee 3.0; series does not.
+	s, _ := getStats(t, env, "/api/stats?"+qRange+"&group_by=provider")
+	assertFloat("summary.fees_usd", s.Summary["fees_usd"], 3.0)
+	assertFloat("summary.actual_cost_usd", s.Summary["actual_cost_usd"], 4.0)
+	assertFloat("summary.cost_usd", s.Summary["cost_usd"], 4.0)
+	assertFloat("summary.equivalent_cost_usd", s.Summary["equivalent_cost_usd"], 7.0)
+	assertFloat("summary.saving_usd", s.Summary["saving_usd"], 3.0)
+
+	var seriesActual, seriesSaving float64
+	for _, pt := range s.Series {
+		seriesActual += pt["actual_cost_usd"].(float64)
+		seriesSaving += pt["saving_usd"].(float64)
+	}
+	assertFloat("series sum actual_cost_usd", seriesActual, 1.0)
+	assertFloat("series sum saving_usd", seriesSaving, 6.0)
+
+	byGroup := map[string]map[string]any{}
+	for _, g := range s.Groups {
+		byGroup[g.Name] = g.Summary
+	}
+	assertFloat("codex.fees_usd", byGroup["codex"]["fees_usd"], 3.0)
+	assertFloat("codex.actual_cost_usd", byGroup["codex"]["actual_cost_usd"], 3.0)
+	assertFloat("codex.saving_usd", byGroup["codex"]["saving_usd"], 2.0)
+	assertFloat("up-a.fees_usd", byGroup["up-a"]["fees_usd"], 0.0)
+	assertFloat("up-a.actual_cost_usd", byGroup["up-a"]["actual_cost_usd"], 1.0)
+	assertFloat("up-a.saving_usd", byGroup["up-a"]["saving_usd"], 1.0)
+
+	// Alias, key and model groups never include fees.
+	for _, gb := range []string{"alias", "key", "model"} {
+		sg, _ := getStats(t, env, "/api/stats?"+qRange+"&group_by="+gb)
+		for _, g := range sg.Groups {
+			assertFloat(gb+"."+g.Name+".fees_usd", g.Summary["fees_usd"], 0.0)
+		}
+	}
+
+	// Key filter -> no fee on summary or key usage.
+	sk, _ := getStats(t, env, "/api/stats?"+qRange+"&key="+k.ID)
+	assertFloat("key filter fees_usd", sk.Summary["fees_usd"], 0.0)
+	assertFloat("key filter actual_cost_usd", sk.Summary["actual_cost_usd"], 1.0)
+	assertFloat("key filter saving_usd", sk.Summary["saving_usd"], 6.0)
+
+	sku, _ := getStats(t, env, "/api/keys/"+k.ID+"/usage?"+qRange)
+	assertFloat("key usage fees_usd", sku.Summary["fees_usd"], 0.0)
+
+	// Provider filter up-a -> no codex fee.
+	su, _ := getStats(t, env, "/api/stats?"+qRange+"&provider=up-a")
+	assertFloat("provider up-a fees_usd", su.Summary["fees_usd"], 0.0)
+	assertFloat("provider up-a actual_cost_usd", su.Summary["actual_cost_usd"], 1.0)
+
+	// Provider filter codex -> codex fee included.
+	sc, _ := getStats(t, env, "/api/stats?"+qRange+"&provider=codex")
+	assertFloat("provider codex fees_usd", sc.Summary["fees_usd"], 3.0)
+	assertFloat("provider codex actual_cost_usd", sc.Summary["actual_cost_usd"], 3.0)
+	assertFloat("provider codex saving_usd", sc.Summary["saving_usd"], 2.0)
+
+	// up-a overridden to subscription with fee 10 -> prorated 1.0 too.
+	billings = []store.Billing{
+		{Provider: "codex", Mode: string(cost.ModeSubscription), MonthlyFeeUSD: new(30.0)},
+		{Provider: "up-a", Mode: string(cost.ModeSubscription), MonthlyFeeUSD: new(10.0)},
+	}
+	if err := pricer.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sBoth, _ := getStats(t, env, "/api/stats?"+qRange+"&group_by=provider")
+	assertFloat("both fees_usd", sBoth.Summary["fees_usd"], 4.0)
+	assertFloat("both actual_cost_usd", sBoth.Summary["actual_cost_usd"], 5.0)
+	assertFloat("both saving_usd", sBoth.Summary["saving_usd"], 2.0)
+
+	// codex overridden to metered -> no codex fee.
+	billings = []store.Billing{
+		{Provider: "codex", Mode: string(cost.ModeMetered)},
+		{Provider: "up-a", Mode: string(cost.ModeSubscription), MonthlyFeeUSD: new(10.0)},
+	}
+	if err := pricer.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sMetered, _ := getStats(t, env, "/api/stats?"+qRange)
+	assertFloat("codex metered fees_usd", sMetered.Summary["fees_usd"], 1.0)
 }

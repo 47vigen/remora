@@ -371,6 +371,13 @@ export type TokenUsage = {
     total: number;
 };
 
+export type CostState = 'exact' | 'estimated' | 'unpriced';
+
+export type Unpriced = {
+    actual: number;
+    equivalent: number;
+};
+
 export type LogEntry = {
     id: string;
     /**
@@ -397,7 +404,17 @@ export type LogEntry = {
     status_code?: number;
     latency_ms?: number;
     tokens: TokenUsage;
+    /**
+     * Equal to actual_cost_usd.
+     *
+     * @deprecated
+     */
     cost_usd?: number;
+    actual_cost_usd: number | null;
+    equivalent_cost_usd: number | null;
+    saving_usd: number | null;
+    actual_state: CostState | null;
+    equivalent_state: CostState | null;
     stream: boolean;
     error?: string;
 };
@@ -438,7 +455,17 @@ export type StatsSummary = {
     prompt_tokens: number;
     completion_tokens: number;
     total_tokens: number;
+    /**
+     * Equal to actual_cost_usd.
+     *
+     * @deprecated
+     */
     cost_usd: number;
+    actual_cost_usd: number;
+    equivalent_cost_usd: number;
+    saving_usd: number;
+    fees_usd: number;
+    unpriced: Unpriced;
 };
 
 /**
@@ -454,7 +481,16 @@ export type StatsPoint = {
     prompt_tokens: number;
     completion_tokens: number;
     total_tokens: number;
+    /**
+     * Equal to actual_cost_usd.
+     *
+     * @deprecated
+     */
     cost_usd: number;
+    actual_cost_usd: number;
+    equivalent_cost_usd: number;
+    saving_usd: number;
+    unpriced: Unpriced;
     /**
      * Approximate histogram percentile of successful attempts in the bucket. Null when unavailable.
      */

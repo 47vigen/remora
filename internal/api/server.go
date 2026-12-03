@@ -27,6 +27,8 @@ type Deps struct {
 	System    System
 	Names     EngineNames
 	Stats     StatsSource   // the local request rollup
+	Costs     Costs         // stored per-request costs, optional
+	Pricer    Pricer        // inline pricer and effective billing modes, optional
 	Logs      LogSource     // the front door's request log
 	Quota     Quotas        // subscription accounts' quota, through NewQuota
 	Tail      *bifrost.Tail // the one poller following it, fanned out to live log viewers

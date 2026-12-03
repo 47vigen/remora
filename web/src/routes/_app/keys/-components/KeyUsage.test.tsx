@@ -15,6 +15,11 @@ test("shows the last day's totals and links to the key's logs", () => {
         completion_tokens: 500,
         total_tokens: 1500,
         cost_usd: 0.004,
+        actual_cost_usd: 0.004,
+        equivalent_cost_usd: 0.004,
+        saving_usd: 0,
+        fees_usd: 0,
+        unpriced: { actual: 0, equivalent: 0 },
       }}
     />,
   );

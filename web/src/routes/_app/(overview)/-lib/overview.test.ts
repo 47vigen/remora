@@ -11,6 +11,11 @@ const base: StatsSummary = {
   completion_tokens: 300_000,
   total_tokens: 1_500_000,
   cost_usd: 1.234,
+  actual_cost_usd: 1.234,
+  equivalent_cost_usd: 1.234,
+  saving_usd: 0,
+  fees_usd: 0,
+  unpriced: { actual: 0, equivalent: 0 },
 };
 
 test("summarize", () => {
