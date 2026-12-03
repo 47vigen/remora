@@ -1623,3 +1623,188 @@ func TestSync_KindChangeInPlace(t *testing.T) {
 		t.Errorf("rules after = %+v, want unchanged %+v", rulesAfter, rulesBefore)
 	}
 }
+
+func TestSync_CostAliasRulesFollowRank(t *testing.T) {
+	h := newHarness(t)
+	var got map[string]alias.Chain
+	h.rec.Publish = func(c map[string]alias.Chain) { got = c }
+	h.rec.Rank = func(_ alias.Alias, refs []string) ([]string, []int64) {
+		if !slices.Equal(refs, []string{"up-a/m1", "up-b/m1", "up-c/m1"}) {
+			t.Errorf("Rank refs = %v", refs)
+		}
+		return []string{"up-c/m1", "up-a/m1", "up-b/m1"}, []int64{1, 2, -1}
+	}
+	h.write(t, putAll(upABC, spreading("cheap", alias.StrategyCost, "up-a/m1", "up-b/m1", "up-c/m1")))
+	h.sync(t)
+
+	ordered := []string{"up-c/m1", "up-a/m1", "up-b/m1"}
+	def := h.eng.RulesNamed(RuleName("cheap"))
+	if len(def) != 1 || def[0].CEL != DefaultRuleCEL("cheap", ordered) ||
+		def[0].Target != route("up-c/m1") || !reflect.DeepEqual(def[0].Fallbacks, routes("up-a/m1", "up-b/m1")) {
+		t.Fatalf("default rule = %+v", def)
+	}
+	ms := h.memberRules(t, "cheap", 3)
+	// Member rule 1 (up-c/m1): fallbacks in cost order [up-a/m1, up-b/m1].
+	if ms[0].CEL != MemberRuleCEL("cheap", "up-c/m1") || ms[0].Target != route("up-c/m1") ||
+		!reflect.DeepEqual(ms[0].Fallbacks, routes("up-a/m1", "up-b/m1")) {
+		t.Errorf("member rule 1 = %+v", ms[0])
+	}
+	// Member rule 2 (up-a/m1): fallbacks in cost order [up-c/m1, up-b/m1] (NOT rotation [up-b/m1, up-c/m1]).
+	if ms[1].CEL != MemberRuleCEL("cheap", "up-a/m1") || ms[1].Target != route("up-a/m1") ||
+		!reflect.DeepEqual(ms[1].Fallbacks, routes("up-c/m1", "up-b/m1")) {
+		t.Errorf("member rule 2 = %+v", ms[1])
+	}
+	// Member rule 3 (up-b/m1): fallbacks in cost order [up-c/m1, up-a/m1].
+	if ms[2].CEL != MemberRuleCEL("cheap", "up-b/m1") || ms[2].Target != route("up-b/m1") ||
+		!reflect.DeepEqual(ms[2].Fallbacks, routes("up-c/m1", "up-a/m1")) {
+		t.Errorf("member rule 3 = %+v", ms[2])
+	}
+	wantChain := alias.Chain{Strategy: alias.StrategyCost, Members: ordered, Prices: []int64{1, 2, -1}}
+	if !reflect.DeepEqual(got["cheap"], wantChain) {
+		t.Errorf("published = %+v, want %+v", got["cheap"], wantChain)
+	}
+}
+
+func TestSync_CostAliasNilRankIsDeclared(t *testing.T) {
+	h := newHarness(t)
+	var got map[string]alias.Chain
+	h.rec.Publish = func(c map[string]alias.Chain) { got = c }
+	h.write(t, putAll(upABC, spreading("cheap", alias.StrategyCost, "up-a/m1", "up-b/m1", "up-c/m1")))
+	h.sync(t)
+
+	refs := []string{"up-a/m1", "up-b/m1", "up-c/m1"}
+	def := h.eng.RulesNamed(RuleName("cheap"))
+	if len(def) != 1 || def[0].CEL != DefaultRuleCEL("cheap", refs) ||
+		def[0].Target != route("up-a/m1") || !reflect.DeepEqual(def[0].Fallbacks, routes("up-b/m1", "up-c/m1")) {
+		t.Fatalf("default rule = %+v", def)
+	}
+	ms := h.memberRules(t, "cheap", 3)
+	if ms[1].Target != route("up-b/m1") || !reflect.DeepEqual(ms[1].Fallbacks, routes("up-a/m1", "up-c/m1")) {
+		t.Errorf("member rule 2 = %+v, want fallbacks [up-a/m1, up-c/m1]", ms[1])
+	}
+	wantChain := alias.Chain{Strategy: alias.StrategyCost, Members: refs, Prices: []int64{-1, -1, -1}}
+	if !reflect.DeepEqual(got["cheap"], wantChain) {
+		t.Errorf("published = %+v, want %+v", got["cheap"], wantChain)
+	}
+}
+
+func TestSync_CostAliasReorderUpdatesOnlyChangedRules(t *testing.T) {
+	h := newHarness(t)
+	order := []string{"up-a/m1", "up-b/m1", "up-c/m1"}
+	prices := []int64{10, 20, 30}
+	h.rec.Rank = func(_ alias.Alias, _ []string) ([]string, []int64) {
+		return slices.Clone(order), slices.Clone(prices)
+	}
+	h.write(t, putAll(upABC,
+		spreading("cheap", alias.StrategyCost, "up-a/m1", "up-b/m1", "up-c/m1"),
+		chat("steady", "up-a/m2"),
+	))
+	h.sync(t)
+
+	// Same order -> no UpdateRoutingRule.
+	h.eng.Mutations()
+	h.sync(t)
+	if got := ops(h.eng.Mutations()); len(got) != 0 {
+		t.Fatalf("same order made mutations %q, want none", got)
+	}
+
+	// Reorder cost alias -> cost rules updated, steady alias untouched.
+	order = []string{"up-b/m1", "up-a/m1", "up-c/m1"}
+	prices = []int64{5, 20, 30}
+	h.sync(t)
+	gotOps := ops(h.eng.Mutations())
+	if len(gotOps) == 0 {
+		t.Fatal("reorder produced no mutations, want rule updates")
+	}
+	for _, op := range gotOps {
+		if strings.Contains(op, RuleName("steady")) {
+			t.Errorf("unchanged alias steady was mutated: %q", op)
+		}
+		if !strings.HasPrefix(op, "UpdateRoutingRule ") {
+			t.Errorf("unexpected mutation %q on reorder", op)
+		}
+	}
+
+	// Same new order again -> no UpdateRoutingRule.
+	h.sync(t)
+	if got := ops(h.eng.Mutations()); len(got) != 0 {
+		t.Fatalf("second Sync at new order made mutations %q, want none", got)
+	}
+}
+
+func TestSync_CostAliasOneLiveMember(t *testing.T) {
+	h := newHarness(t)
+	var got map[string]alias.Chain
+	h.rec.Publish = func(c map[string]alias.Chain) { got = c }
+	h.rec.Filter = func(chain []alias.Target) ([]alias.Target, []string) {
+		return slices.DeleteFunc(chain, func(t alias.Target) bool { return t.Provider != "up-b" }), nil
+	}
+	h.write(t, putAll(upABC, spreading("cheap", alias.StrategyCost, "up-a/m1", "up-b/m1", "up-c/m1")))
+	h.sync(t)
+
+	def := h.eng.RulesNamed(RuleName("cheap"))
+	if len(def) != 1 || def[0].CEL != RuleCEL("cheap") || def[0].Target != route("up-b/m1") || len(def[0].Fallbacks) != 0 {
+		t.Errorf("default rule = %+v", def)
+	}
+	h.memberRules(t, "cheap", 0)
+	if _, ok := got["cheap"]; ok || got == nil {
+		t.Errorf("published = %+v, want map without cheap", got)
+	}
+}
+
+func TestPublishRuleAliasesIncludesMemberRules(t *testing.T) {
+	h := newHarness(t)
+	var calls []map[string]string
+	h.rec.RuleAliases = func(ids map[string]string) { calls = append(calls, ids) }
+	h.write(t, putAll(upABC,
+		spreading("cheap", alias.StrategyCost, "up-a/m1", "up-b/m1", "up-c/m1"),
+		chat("plain", "up-a/m2"),
+	))
+	h.sync(t)
+
+	if len(calls) != 1 {
+		t.Fatalf("RuleAliases calls = %d, want 1", len(calls))
+	}
+	got := calls[0]
+	var cheapCount, plainCount int
+	for _, name := range got {
+		switch name {
+		case "cheap":
+			cheapCount++
+		case "plain":
+			plainCount++
+		default:
+			t.Errorf("unexpected alias name %q in ruleAliases", name)
+		}
+	}
+	if cheapCount != 4 {
+		t.Errorf("cheap rule count = %d (%v), want 4 (default + 3 member rules)", cheapCount, got)
+	}
+	if plainCount != 1 {
+		t.Errorf("plain rule count = %d (%v), want 1", plainCount, got)
+	}
+	// Verify every actual engine rule id of cheap and plain is present.
+	defCheap := h.eng.RulesNamed(RuleName("cheap"))[0]
+	if got[defCheap.ID] != "cheap" {
+		t.Errorf("default cheap id %q -> %q", defCheap.ID, got[defCheap.ID])
+	}
+	for _, mr := range h.memberRules(t, "cheap", 3) {
+		if got[mr.ID] != "cheap" {
+			t.Errorf("member rule %s id %q -> %q", mr.Name, mr.ID, got[mr.ID])
+		}
+	}
+	defPlain := h.eng.RulesNamed(RuleName("plain"))[0]
+	if got[defPlain.ID] != "plain" {
+		t.Errorf("plain id %q -> %q", defPlain.ID, got[defPlain.ID])
+	}
+
+	// Failed Change must not call RuleAliases.
+	if err := h.rec.Change(context.Background(), func(context.Context, *store.Tx) error {
+		return errors.New("refused")
+	}); err == nil {
+		t.Fatal("failed Change succeeded")
+	}
+	if len(calls) != 1 {
+		t.Fatalf("failed Change called RuleAliases: %d calls", len(calls))
+	}
+}
