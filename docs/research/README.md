@@ -15,3 +15,4 @@ date; claims cite files in the projects they describe. Facts age: re-check a ver
 | [engine-management-apis](2026-10-14-engine-management-apis.md) | how remora drives each engine without a restart |
 | [bifrost-ui-reuse](2026-10-14-bifrost-ui-reuse.md) | which parts of Bifrost's UI code remora can reuse |
 | [migrating-from-omniroute](2026-10-14-migrating-from-omniroute.md) | moving keys and OAuth accounts out of OmniRoute |
+| [openrouter-usage-cost](2026-12-03-openrouter-usage-cost.md) | whether OpenRouter requires a request flag to return `usage.cost` |
