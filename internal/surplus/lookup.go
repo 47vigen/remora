@@ -85,7 +85,13 @@ func (c *Charges) Run(ctx context.Context) {
 
 		if target.directMicroUSD != nil {
 			if err := c.recordAndSettle(ctx, target, *target.directMicroUSD); err != nil && ctx.Err() == nil {
-				c.log.Debug("surplus: settle inline charge failed", "row_id", target.rowID, "err", err)
+				if !target.retried {
+					target.retried = true
+					target.readyAt = c.now().Add(c.initialDelay)
+					retries = append(retries, target)
+				} else {
+					c.log.Debug("surplus: settle inline charge failed", "row_id", target.rowID, "err", err)
+				}
 			}
 			continue
 		}
@@ -178,16 +184,20 @@ func (c *Charges) recordAndSettle(ctx context.Context, job lookupJob, micro int6
 			return nil
 		}
 		e.microUSD = copyInt64Ptr(&micro)
-		e.settled = true
 	}
 	c.mu.Unlock()
 
-	if c.settle == nil {
-		return nil
+	if c.settle != nil {
+		if err := c.settle(ctx, job.rowID, float64(micro)/1e6, stateExact); err != nil {
+			return fmt.Errorf("settle %s: %w", job.rowID, err)
+		}
 	}
-	if err := c.settle(ctx, job.rowID, float64(micro)/1e6, stateExact); err != nil {
-		return fmt.Errorf("settle %s: %w", job.rowID, err)
+
+	c.mu.Lock()
+	if e, ok := c.entries[job.key]; ok {
+		e.settled = true
 	}
+	c.mu.Unlock()
 	return nil
 }
 

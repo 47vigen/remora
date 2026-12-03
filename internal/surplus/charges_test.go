@@ -2,6 +2,7 @@ package surplus
 
 import (
 	"context"
+	"errors"
 	"math"
 	"net/http"
 	"sync"
@@ -429,6 +430,45 @@ func TestActualBeforeSeenInlineSettles(t *testing.T) {
 		defer mu.Unlock()
 		if len(settles) != 1 || settles[0].id != "row-early" || math.Abs(settles[0].usd-0.0015) > 1e-12 || settles[0].state != "exact" {
 			t.Fatalf("settles = %+v, want [{row-early 0.0015 exact}]", settles)
+		}
+	})
+}
+
+func TestActualBeforeSeenInlineRetriesOnErrNotFound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var attempts atomic.Int32
+		c := NewCharges(
+			"https://example.invalid",
+			nil,
+			func(_ context.Context, _ string, _ float64, _ string) error {
+				if attempts.Add(1) == 1 {
+					return errors.New("not found yet")
+				}
+				return nil
+			},
+			func(p string) bool { return p == "sp" },
+			nil,
+		)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			c.Run(ctx)
+			close(done)
+		}()
+
+		row := bifrost.Log{ID: "row-retry", Provider: "sp", Model: "m1", SelectedKeyID: "k1", Status: "success"}
+		_, _ = c.Actual(row)
+		micro := int64(1500)
+		c.Seen("row-retry", "sp", "m1", "up-retry", "", &micro)
+
+		time.Sleep(lookupInitialDelay + time.Second)
+		synctest.Wait()
+		cancel()
+		<-done
+
+		if got := attempts.Load(); got != 2 {
+			t.Fatalf("settle attempts = %d, want 2", got)
 		}
 	})
 }
