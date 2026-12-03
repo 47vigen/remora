@@ -67,6 +67,18 @@ type Event struct {
 	RetryAfter time.Duration // 0 when the upstream gave no hint
 	// Subscription marks a failure of a subscription member, served through the OAuth engine.
 	Subscription bool
+	Seen         time.Time     // when handle received the row from the tail; zero for probes
+	EndedAt      time.Time     // when the request finished (Timestamp + Latency); zero when unknown
+	DetailDur    time.Duration // GetLog duration; zero when not fetched from the tail
+}
+
+type coolingLog struct {
+	gen        uint64
+	target     alias.Target
+	reason     string
+	until      time.Time
+	endedAgoMS int64
+	detailMS   int64
 }
 
 // Cooling is one member out of its chains. Until is when it can return or be probed; Reason is the status code.
@@ -104,6 +116,7 @@ type Cooler struct {
 	breakers    int
 	dirty       bool // the set changed and apply has not yet succeeded since
 	gen         uint64
+	pendingLogs []coolingLog
 
 	flushMu    sync.Mutex
 	storage    Storage
@@ -387,8 +400,28 @@ func (c *Cooler) coolLocked(e Event, backoff time.Duration) {
 		return // a later deadline changes no chain
 	}
 	c.changedLocked()
-	c.log.Info("alias member cooling", "provider", e.Target.Provider, "model", e.Target.Model,
-		"reason", reason, "until", until)
+	c.pendingLogs = append(c.pendingLogs, coolingLog{
+		gen:        c.gen,
+		target:     e.Target,
+		reason:     reason,
+		until:      until,
+		endedAgoMS: endedAgoMS(e.Seen, e.EndedAt, e.At),
+		detailMS:   e.DetailDur.Milliseconds(),
+	})
+}
+
+func endedAgoMS(seen, endedAt, at time.Time) int64 {
+	if seen.IsZero() {
+		return 0
+	}
+	ref := endedAt
+	if ref.IsZero() {
+		ref = at
+	}
+	if ref.IsZero() {
+		return 0
+	}
+	return seen.Sub(ref).Milliseconds()
 }
 
 func (c *Cooler) removeLocked(ctx context.Context, t alias.Target, row Cooling) {
@@ -413,7 +446,7 @@ func (c *Cooler) changedLocked() {
 // the next tick, without holding the admission lock during I/O.
 func (c *Cooler) flush(ctx context.Context) error {
 	c.mu.Lock()
-	pending := c.dirty && c.apply != nil || c.persist && c.storage != nil
+	pending := c.dirty && c.apply != nil || c.persist && c.storage != nil || len(c.pendingLogs) > 0
 	c.mu.Unlock()
 	if !pending {
 		return nil
@@ -429,16 +462,22 @@ func (c *Cooler) flush(ctx context.Context) error {
 	}
 	c.mu.Unlock()
 	var saveErr, applyErr error
+	var saveDur, applyDur time.Duration
 	if save {
+		start := c.now()
 		if err := c.storage.SaveCooling(ctx, rows); err != nil {
 			saveErr = fmt.Errorf("cooling: save: %w", err)
 		}
+		saveDur = c.now().Sub(start)
 	}
 	if apply {
+		start := c.now()
 		if err := c.apply(ctx); err != nil {
 			applyErr = fmt.Errorf("cooling: recompile aliases: %w", err)
 		}
+		applyDur = c.now().Sub(start)
 	}
+	var logged []coolingLog
 	c.mu.Lock()
 	if save && saveErr == nil && c.persistGen == persistGen {
 		c.persist = false
@@ -446,6 +485,28 @@ func (c *Cooler) flush(ctx context.Context) error {
 	if apply && applyErr == nil && c.gen == gen {
 		c.dirty = false
 	}
+	if (apply && applyErr == nil) || (c.apply == nil && saveErr == nil) {
+		n := 0
+		for n < len(c.pendingLogs) && c.pendingLogs[n].gen <= gen {
+			n++
+		}
+		if n > 0 {
+			logged = append(logged, c.pendingLogs[:n]...)
+			c.pendingLogs = slices.Delete(c.pendingLogs, 0, n)
+		}
+	}
 	c.mu.Unlock()
+	for _, d := range logged {
+		c.log.InfoContext(ctx, "alias member cooling",
+			"provider", d.target.Provider,
+			"model", d.target.Model,
+			"reason", d.reason,
+			"until", d.until,
+			"ended_ago_ms", d.endedAgoMS,
+			"detail_ms", d.detailMS,
+			"save_ms", saveDur.Milliseconds(),
+			"apply_ms", applyDur.Milliseconds(),
+		)
+	}
 	return errors.Join(saveErr, applyErr)
 }

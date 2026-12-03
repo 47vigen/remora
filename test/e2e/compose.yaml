@@ -19,10 +19,9 @@ services:
       REMORA_SONIOX_POLL_INTERVAL: 500ms
       REMORA_SONIOX_SWEEP_INTERVAL: 2s
       E2E_KEY_COOL: rk-e2e-cool-key
-      # Cooling: read the front door's log every second; a failure without a retry hint cools for 8s, longer than a
-      # slow CI runner takes to apply the cooled chain to the engine (seconds on arm64), so a test can observe the
-      # cooldown; 429s never cool here (the threshold is unit-tested), so the fallback tests' scripted 429s leave
-      # their members in their chains.
+      # Cooling: read the front door's log every second; an 8s default keeps the other cooling tests calm while
+      # TestCoolingTakesEffectQuickly gates the end-to-end latency budget; 429s never cool here (the threshold is
+      # unit-tested), so the fallback tests' scripted 429s leave their members in their chains.
       REMORA_COOLING_POLL: 1s
       REMORA_COOLING_DEFAULT: 8s
       REMORA_COOLING_429_COUNT: "1000"

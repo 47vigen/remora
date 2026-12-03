@@ -74,6 +74,56 @@ func TestCoolingAndRecovery(t *testing.T) {
 	awaitServed(t, "cool after recovery", func() reply { return coolChat(t) }, "cool-a/m1", 500*time.Millisecond, 15*time.Second)
 }
 
+const coolingEffectBudget = 3 * time.Second
+
+// TestCoolingTakesEffectQuickly measures the time from a 402 failure on cool-a to the cooling decision appearing in
+// /api/cooling (T0->T1) and to the cooled chain taking effect on /v1 without a fallback (T1->T2).
+func TestCoolingTakesEffectQuickly(t *testing.T) {
+	resetFakes(t)
+	a := loginClient(t)
+	// defer, not t.Cleanup: coolChat uses t.Context().
+	defer func() {
+		script(t, "cool-a", control.RouteOpenAIChat, control.Script{Steps: []control.Step{}})
+		awaitServed(t, "cool after recovery", func() reply { return coolChat(t) }, "cool-a/m1", 500*time.Millisecond, 25*time.Second)
+	}()
+
+	script(t, "cool-a", control.RouteOpenAIChat, control.Script{
+		Steps:  []control.Step{{Status: http.StatusPaymentRequired, Body: `{"error":{"message":"out of credit"}}`}},
+		Repeat: true,
+	})
+
+	t0 := time.Now()
+	rep := coolChat(t)
+	wantStatus(t, rep, http.StatusOK)
+	wantHeader(t, rep, "X-Remora-Served-By", "cool-b/m1")
+	wantHeader(t, rep, "X-Remora-Fallback", "true")
+
+	const pollCap = 15 * time.Second
+	deadline := t0.Add(pollCap)
+	for !hasCooling(coolingList(t, a), "cool-a", "m1") {
+		if time.Now().After(deadline) {
+			t.Fatalf("cool-a/m1 did not appear in /api/cooling within %s", pollCap)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t1 := time.Now()
+
+	deadline = t1.Add(pollCap)
+	for !served(coolChat(t), "cool-b/m1", false) {
+		if time.Now().After(deadline) {
+			t.Fatalf("cool-a/m1 was not skipped without fallback within %s after T1 (T0->T1=%s)", pollCap, t1.Sub(t0))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t2 := time.Now()
+
+	total := t2.Sub(t0)
+	t.Logf("cooling timing: T0->T1=%s T1->T2=%s total=%s (budget=%s)", t1.Sub(t0), t2.Sub(t1), total, coolingEffectBudget)
+	if total > coolingEffectBudget {
+		t.Fatalf("cooling took %s (T0->T1=%s, T1->T2=%s), exceeds budget %s", total, t1.Sub(t0), t2.Sub(t1), coolingEffectBudget)
+	}
+}
+
 // quietAcross sends n requests to the cool alias and reports whether every one was served by cool-b without a
 // fallback while cool-a received nothing.
 func quietAcross(t *testing.T, n int) bool {

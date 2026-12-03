@@ -3,6 +3,8 @@ package cooling
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"net/http"
 	"reflect"
 	"sync"
 	"testing"
@@ -665,5 +667,136 @@ func TestNonSurplus402Unchanged(t *testing.T) {
 	// Sibling model b on the same non-Surplus provider is not cooled.
 	if got := cl.Filter([]alias.Target{a, b}); !reflect.DeepEqual(got, []alias.Target{b}) {
 		t.Fatalf("Filter([or/a, or/b]) = %v, want [or/b]", got)
+	}
+}
+
+type capturedLog struct {
+	level slog.Level
+	msg   string
+	attrs map[string]slog.Value
+}
+
+type logCapture struct {
+	mu      sync.Mutex
+	records []capturedLog
+}
+
+func (c *logCapture) Enabled(context.Context, slog.Level) bool { return true }
+
+func (c *logCapture) Handle(_ context.Context, r slog.Record) error {
+	attrs := make(map[string]slog.Value, r.NumAttrs())
+	r.Attrs(func(a slog.Attr) bool {
+		attrs[a.Key] = a.Value
+		return true
+	})
+	c.mu.Lock()
+	c.records = append(c.records, capturedLog{level: r.Level, msg: r.Message, attrs: attrs})
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *logCapture) WithAttrs([]slog.Attr) slog.Handler { return c }
+func (c *logCapture) WithGroup(string) slog.Handler      { return c }
+
+func (c *logCapture) coolingLogs() []capturedLog {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []capturedLog
+	for _, r := range c.records {
+		if r.msg == "alias member cooling" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+type timedStorage struct {
+	memStorage
+	k     *clock
+	delay time.Duration
+}
+
+func (s *timedStorage) SaveCooling(ctx context.Context, rows []Cooling) error {
+	s.k.Set(s.k.Now().Add(s.delay))
+	return s.memStorage.SaveCooling(ctx, rows)
+}
+
+func TestCoolingLineCarriesStageTimes(t *testing.T) {
+	ctx := t.Context()
+	k := &clock{now: t0}
+	logs := &logCapture{}
+	st := &timedStorage{k: k, delay: 25 * time.Millisecond}
+	apply := func(context.Context) error {
+		k.Set(k.Now().Add(300 * time.Millisecond))
+		return nil
+	}
+	cl := New(Config{}, apply, k.Now, slog.New(logs))
+	if err := cl.Restore(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+
+	e := Event{
+		ID:         "e1",
+		At:         t0.Add(-1500 * time.Millisecond),
+		EndedAt:    t0.Add(-1200 * time.Millisecond),
+		Seen:       t0,
+		DetailDur:  40 * time.Millisecond,
+		Target:     a,
+		StatusCode: http.StatusPaymentRequired,
+	}
+	if err := cl.Observe(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+
+	got := logs.coolingLogs()
+	if len(got) != 1 {
+		t.Fatalf("cooling log count = %d, want 1 (%+v)", len(got), got)
+	}
+	rec := got[0]
+	if rec.level != slog.LevelInfo {
+		t.Errorf("level = %v, want INFO", rec.level)
+	}
+	if v := rec.attrs["provider"].String(); v != "or" {
+		t.Errorf("provider = %q, want or", v)
+	}
+	if v := rec.attrs["model"].String(); v != "a" {
+		t.Errorf("model = %q, want a", v)
+	}
+	if v := rec.attrs["reason"].String(); v != "402" {
+		t.Errorf("reason = %q, want 402", v)
+	}
+	if v := rec.attrs["until"].Time(); !v.Equal(t0.Add(DefaultCooldown)) {
+		t.Errorf("until = %v, want %v", v, t0.Add(DefaultCooldown))
+	}
+	for name, want := range map[string]int64{
+		"ended_ago_ms": 1200,
+		"detail_ms":    40,
+		"save_ms":      25,
+		"apply_ms":     300,
+	} {
+		val, ok := rec.attrs[name]
+		if !ok {
+			t.Errorf("missing attr %q in %+v", name, rec.attrs)
+			continue
+		}
+		if val.Int64() != want {
+			t.Errorf("%s = %d, want %d", name, val.Int64(), want)
+		}
+	}
+
+	// A second 402 for the same member (same deadline or extended) changes no chain and logs nothing.
+	e2 := e
+	e2.ID = "e2"
+	e2.RetryAfter = 10 * time.Minute
+	if err := cl.Observe(ctx, e2); err != nil {
+		t.Fatal(err)
+	}
+	e3 := e
+	e3.ID = "e3"
+	if err := cl.Observe(ctx, e3); err != nil {
+		t.Fatal(err)
+	}
+	if got := logs.coolingLogs(); len(got) != 1 {
+		t.Fatalf("cooling log count after repeat 402s = %d, want 1", len(got))
 	}
 }

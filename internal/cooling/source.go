@@ -97,6 +97,16 @@ func (c *Cooler) Run(ctx context.Context, rows <-chan bifrost.Log, detail func(c
 
 // handle observes one row of the feed.
 func (c *Cooler) handle(ctx context.Context, row bifrost.Log, detail func(context.Context, string) (bifrost.Log, error), since time.Time) {
+	c.handleWith(ctx, row, detail, since, c.Observe)
+}
+
+func (c *Cooler) handleWith(
+	ctx context.Context,
+	row bifrost.Log,
+	detail func(context.Context, string) (bifrost.Log, error),
+	since time.Time,
+	observe func(context.Context, Event) error,
+) {
 	if row.Timestamp.Before(since) {
 		return
 	}
@@ -104,7 +114,9 @@ func (c *Cooler) handle(ctx context.Context, row bifrost.Log, detail func(contex
 	if !wantDetail {
 		return
 	}
+	seen := c.now()
 	full, err := detail(ctx, row.ID)
+	detailDur := c.now().Sub(seen)
 	if err != nil {
 		if ctx.Err() == nil {
 			c.log.WarnContext(ctx, "cooling: read log row", "id", row.ID, "err", err)
@@ -117,6 +129,9 @@ func (c *Cooler) handle(ctx context.Context, row bifrost.Log, detail func(contex
 	}
 	if full.Timestamp.IsZero() {
 		full.Timestamp = row.Timestamp
+	}
+	if full.Latency == nil {
+		full.Latency = row.Latency
 	}
 	if full.Provider == "" {
 		full.Provider = row.Provider
@@ -137,7 +152,15 @@ func (c *Cooler) handle(ctx context.Context, row bifrost.Log, detail func(contex
 	if !ok {
 		return
 	}
-	if err := c.Observe(ctx, e); err != nil && ctx.Err() == nil {
+	e.Seen = seen
+	if !full.Timestamp.IsZero() {
+		e.EndedAt = full.Timestamp
+		if full.Latency != nil && *full.Latency > 0 {
+			e.EndedAt = e.EndedAt.Add(time.Duration(*full.Latency * float64(time.Millisecond)))
+		}
+	}
+	e.DetailDur = detailDur
+	if err := observe(ctx, e); err != nil && ctx.Err() == nil {
 		c.log.WarnContext(ctx, "cooling: observe failure", "err", err)
 	}
 }
