@@ -11,6 +11,14 @@ providers:
   - {name: cost-b, kind: openai-compatible, base_url: http://fakes:9090/u/cost-b, allow_private_network: true, keys: [{name: main, value: env:E2E_UPSTREAM_KEY}]}
   - {name: sp, kind: surplus, min_discount: 30, keys: [{name: main, value: env:E2E_UPSTREAM_KEY}]}
   - {name: sp-plain, kind: surplus, keys: [{name: main, value: env:E2E_UPSTREAM_KEY}]}
+  - {name: keyed, kind: openai-compatible, base_url: http://fakes:9090/u/keyed, allow_private_network: true,
+     key_strategy: priority,
+     keys: [{name: one, value: env:E2E_UPSTREAM_KEY, priority: 1}, {name: two, value: env:E2E_UPSTREAM_KEY_2, priority: 5}]}
+  - {name: keyed-rr, kind: openai-compatible, base_url: http://fakes:9090/u/keyed-rr, allow_private_network: true,
+     key_strategy: round-robin,
+     keys: [{name: one, value: env:E2E_UPSTREAM_KEY}, {name: two, value: env:E2E_UPSTREAM_KEY_2}]}
+  - {name: keyed-rand, kind: openai-compatible, base_url: http://fakes:9090/u/keyed-rand, allow_private_network: true,
+     keys: [{name: one, value: env:E2E_UPSTREAM_KEY}, {name: two, value: env:E2E_UPSTREAM_KEY_2}]}
 aliases:
   - {name: fast, kind: chat, members: [up-a/m1, up-b/m1], capabilities: [structured_outputs, tools], context_window: 131072}
   - {name: inner, kind: chat, members: [up-a/m1]}
@@ -25,6 +33,7 @@ aliases:
   - {name: cost, kind: chat, members: [cost-a/gpt-x1]}
   - {name: cost-e2e, kind: chat, strategy: cost, members: [sp-plain/model-dear, sp-plain/model-cheap, up-a/m1]}
   - {name: sp-chat, kind: chat, members: [sp/m1, up-a/m1]}
+  - {name: keyed-pair, kind: chat, members: [keyed/kp, up-a/kp]}
 keys:
   - {name: full, value: env:E2E_KEY_FULL, allow: ["*"]}
   - {name: limited, value: env:E2E_KEY_LIMITED, allow: [fast, "up-a/*"]}
