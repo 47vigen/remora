@@ -20,6 +20,8 @@ type bodySpans struct {
 	promptCacheKey span
 	// messagesNotList is set when any "messages" (under case folding) holds something other than a list or null.
 	messagesNotList bool
+	// stream is true when the top-level "stream" field is the JSON boolean true.
+	stream bool
 }
 
 // scanBody finds the model the way the engine's decoder would see it and records the spans the proxy needs. The
@@ -61,6 +63,8 @@ func scanBody(raw []byte) (model string, sp bodySpans, err error) {
 			sp.input = v
 		case k == "prompt_cache_key" && raw[v.start] == '"':
 			sp.promptCacheKey = v
+		case k == "stream":
+			sp.stream = bytes.Equal(raw[v.start:v.end], []byte("true"))
 		}
 		return true
 	})

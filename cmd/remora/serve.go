@@ -398,6 +398,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	px.Picker = picker
 	px.Cooler, px.MaxAliasDepth = cooler, rec.MaxDepth
 	px.ChainHeaderTimeout = cfg.ChainHeaderTimeout
+	px.StreamEarlyHeaders = cfg.StreamEarlyHeaders
 	px.LookupAttempt = func(ctx context.Context, reqID string) (alias.Target, bool) {
 		return lookupAttemptedMember(ctx, fd, reqID, attemptLookupTimeout, attemptLookupPoll)
 	}

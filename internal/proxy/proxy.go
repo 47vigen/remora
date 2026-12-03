@@ -38,6 +38,13 @@ const upstreamHeaderTimeout = 610 * time.Second
 // defaultChainHeaderTimeout caps waiting for response headers on multi-member chains and subscription targets.
 const defaultChainHeaderTimeout = 300 * time.Second
 
+// defaultStreamEarlyHeaders is how long a streaming request waits for upstream headers before remora sends early
+// 200 text/event-stream headers and keep-alive comments so reverse proxies do not time out.
+const defaultStreamEarlyHeaders = 60 * time.Second
+
+// defaultStreamKeepAliveInterval is how often keep-alive comments are sent while waiting after early headers.
+const defaultStreamKeepAliveInterval = 15 * time.Second
+
 // ResponseHook sees every proxied response in ModifyResponse, after remora's own x-remora-* headers are set and
 // before the first byte is written, so it may rewrite those headers. r is the client's request; reqBody is the
 // exact body ExtractModel held (nil on the WebSocket route). Plan 03 uses it for served-by names of internal
@@ -72,6 +79,10 @@ type Proxy struct {
 	// ChainHeaderTimeout caps waiting for response headers on non-transcription multi-member chains and
 	// subscription targets. Zero or negative disables the cap.
 	ChainHeaderTimeout time.Duration
+	// StreamEarlyHeaders is how long a streaming request waits for upstream headers before sending early
+	// 200 text/event-stream headers and SSE keep-alive comments. Zero or negative disables early headers.
+	StreamEarlyHeaders      time.Duration
+	streamKeepAliveInterval time.Duration // defaults to defaultStreamKeepAliveInterval when <= 0
 	// LookupAttempt, when set, resolves which chain member the front door was attempting for reqID when a
 	// multi-member chain hits ChainHeaderTimeout.
 	LookupAttempt func(ctx context.Context, reqID string) (alias.Target, bool)
@@ -85,10 +96,12 @@ type Proxy struct {
 // st. Mount it at /v1/. The /v1 server must not set a WriteTimeout: streams and transcriptions run long.
 func New(upstream *url.URL, st *store.Store, log *slog.Logger) *Proxy {
 	p := &Proxy{
-		upstream:           upstream,
-		store:              st,
-		log:                log,
-		ChainHeaderTimeout: defaultChainHeaderTimeout,
+		upstream:                upstream,
+		store:                   st,
+		log:                     log,
+		ChainHeaderTimeout:      defaultChainHeaderTimeout,
+		StreamEarlyHeaders:      defaultStreamEarlyHeaders,
+		streamKeepAliveInterval: defaultStreamKeepAliveInterval,
 		transport: &http.Transport{
 			Proxy:                 nil, // loopback only; never an environment proxy
 			DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -157,14 +170,15 @@ type route struct {
 	kind      routeKind
 	upstream  string     // front-door path, for routeForward
 	aliasKind alias.Kind // the only alias kind this endpoint serves, for routeForward
+	streaming bool       // JSON streaming endpoint eligible for early SSE headers when stream: true
 }
 
 // routes maps "METHOD /path" to its route. GET /v1/responses with a WebSocket upgrade is served by
 // serveResponsesWS.
 var routes = map[string]route{
-	"POST /v1/chat/completions":     {kind: routeForward, upstream: "/v1/chat/completions", aliasKind: alias.KindChat},
-	"POST /v1/responses":            {kind: routeForward, upstream: "/v1/responses", aliasKind: alias.KindChat},
-	"POST /v1/messages":             {kind: routeForward, upstream: "/anthropic/v1/messages", aliasKind: alias.KindChat},
+	"POST /v1/chat/completions":     {kind: routeForward, upstream: "/v1/chat/completions", aliasKind: alias.KindChat, streaming: true},
+	"POST /v1/responses":            {kind: routeForward, upstream: "/v1/responses", aliasKind: alias.KindChat, streaming: true},
+	"POST /v1/messages":             {kind: routeForward, upstream: "/anthropic/v1/messages", aliasKind: alias.KindChat, streaming: true},
 	"POST /v1/embeddings":           {kind: routeForward, upstream: "/v1/embeddings", aliasKind: alias.KindEmbeddings},
 	"POST /v1/audio/transcriptions": {kind: routeForward, upstream: "/v1/audio/transcriptions", aliasKind: alias.KindTranscription},
 	"POST /v1/decisions":            {kind: routeForward, upstream: "/v1/decisions", aliasKind: alias.KindDecisions},
@@ -207,6 +221,8 @@ type reqInfo struct {
 	probeRetry       time.Duration
 	probeHasResponse bool
 	probeStreamError int
+
+	early *earlySSEWriter
 }
 
 type reqInfoKey struct{}
@@ -395,6 +411,16 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, rt route, sh sha
 	out.Body = &dropReader{b: body}
 	out.ContentLength = int64(len(body))
 	out.TransferEncoding = nil
+	if rt.streaming && sp.stream && p.StreamEarlyHeaders > 0 {
+		var aliasHeader string
+		if info.isAlias {
+			aliasHeader = scrubString(info.model)
+		}
+		early := newEarlySSEWriter(ctx, w, aliasHeader, p.StreamEarlyHeaders, p.streamKeepAliveInterval)
+		defer early.handoff()
+		info.early = early
+		w = early
+	}
 	// Transcriptions stay uncapped: speech jobs run up to 30m.
 	if transcription {
 		p.uncapped.ServeHTTP(w, out)
@@ -529,6 +555,10 @@ func setUpstreamHeaders(h http.Header, vk string) {
 // scrubbed, SSE error events rewritten as they pass. The body itself is never buffered on success.
 func (p *Proxy) modifyResponse(resp *http.Response) (err error) {
 	info := infoFrom(resp.Request.Context())
+	var earlyCommitted bool
+	if info.early != nil {
+		earlyCommitted = info.early.handoff()
+	}
 	var probe *probeBody
 	if info.probe != (alias.Target{}) && resp.StatusCode != http.StatusSwitchingProtocols {
 		info.probeHasResponse = true
@@ -544,6 +574,10 @@ func (p *Proxy) modifyResponse(resp *http.Response) (err error) {
 	}
 	setRemoraHeaders(resp.Header, info)
 	switch {
+	case earlyCommitted && (resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices):
+		if rerr := rewriteEarlySSEErrorBody(resp, info.shape, p.Redact); rerr != nil {
+			return rerr
+		}
 	case isEventStream(resp.Header):
 		stream := newSSEScrubber(resp.Body, info.shape)
 		stream.redact = p.Redact
@@ -623,7 +657,11 @@ func (p *Proxy) errorHandler(w http.ResponseWriter, r *http.Request, err error) 
 	isHeaderTimeout := errors.Is(err, context.DeadlineExceeded) &&
 		err.Error() == "net/http: timeout awaiting response headers"
 	var chainTimedOut bool
+	var earlyCommitted bool
 	if info := infoFrom(r.Context()); info != nil {
+		if info.early != nil {
+			earlyCommitted = info.early.handoff()
+		}
 		sh = info.shape
 		ctx := r.Context()
 		if ctx.Err() == nil {
@@ -666,9 +704,16 @@ func (p *Proxy) errorHandler(w http.ResponseWriter, r *http.Request, err error) 
 	} else {
 		p.log.WarnContext(r.Context(), "proxy: upstream request failed", slog.Any("err", err))
 	}
+	apiErr := errUpstream
 	if chainTimedOut {
-		errUpstreamTimeout.write(w, sh)
+		apiErr = errUpstreamTimeout
+	}
+	if earlyCommitted {
+		if r.Context().Err() == nil {
+			_, _ = w.Write(apiErr.sseEvent(sh)) //nolint:gosec // remora-encoded JSON SSE error event
+			_ = http.NewResponseController(w).Flush()
+		}
 		return
 	}
-	errUpstream.write(w, sh)
+	apiErr.write(w, sh)
 }

@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/47vigen/remora/internal/engine/bifrost"
 )
@@ -239,6 +241,224 @@ func rewriteErrorBody(resp *http.Response, s shape, redact func(string) string) 
 	resp.ContentLength = int64(len(out))
 	resp.Body = io.NopCloser(bytes.NewReader(out))
 	return nil
+}
+
+// rewriteEarlySSEErrorBody turns a non-2xx upstream response into a scrubbed, single-line SSE error event in
+// shape s when early SSE headers were already committed to the client.
+func rewriteEarlySSEErrorBody(resp *http.Response, s shape, redact func(string) string) error {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody+1))
+	_ = resp.Body.Close()
+	if err != nil {
+		return fmt.Errorf("proxy: read upstream error body: %w", err)
+	}
+	out := sseErrorFromBody(resp.StatusCode, raw, s, errorTarget(resp), redact)
+	resp.Header.Del("Content-Encoding")
+	resp.Header.Del("Content-Length")
+	resp.ContentLength = -1
+	resp.Body = io.NopCloser(bytes.NewReader(out))
+	return nil
+}
+
+// sseErrorFromBody extracts, scrubs, and formats an upstream error body as a valid SSE error event in shape s.
+func sseErrorFromBody(status int, raw []byte, s shape, target string, redact func(string) string) []byte {
+	if len(raw) > maxErrorBody {
+		return errUpstreamBody(status).sseEvent(s)
+	}
+	if mapped, ok := mapNativeError(raw, s, target, redact); ok {
+		return formatSSEError(mapped, s)
+	}
+	cleaned := scrubWith(raw, redact)
+	e := errUpstreamBody(status)
+	var env struct {
+		Message string          `json:"message"`
+		Error   json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(cleaned, &env) == nil {
+		var inner struct {
+			Type    json.RawMessage `json:"type"`
+			Code    json.RawMessage `json:"code"`
+			Message json.RawMessage `json:"message"`
+		}
+		switch {
+		case len(env.Error) > 0 && json.Unmarshal(env.Error, &inner) == nil:
+			var typ, code, msg string
+			if json.Unmarshal(inner.Type, &typ) == nil && typ != "" {
+				e.typ = typ
+			}
+			if json.Unmarshal(inner.Code, &code) == nil && code != "" {
+				e.code = code
+			} else if rawCode := strings.TrimSpace(string(inner.Code)); rawCode != "" && rawCode != "null" {
+				e.code = rawCode
+			}
+			if json.Unmarshal(inner.Message, &msg) == nil && msg != "" {
+				e.message = msg
+			}
+		case len(env.Error) > 0:
+			var errStr string
+			if json.Unmarshal(env.Error, &errStr) == nil && errStr != "" {
+				e.message = errStr
+			}
+		case env.Message != "":
+			e.message = env.Message
+		}
+	} else if msg := strings.TrimSpace(string(cleaned)); msg != "" {
+		e.message = msg
+	}
+	e.message = TranslateModelError(e.message, target)
+	return formatSSEError(scrubWith(e.body(s), redact), s)
+}
+
+// earlySSEWriter commits 200 text/event-stream headers and periodic SSE keep-alive comments if the upstream takes
+// longer than delay to send response headers, preventing intermediate proxies from timing out the stream.
+type earlySSEWriter struct {
+	w         http.ResponseWriter
+	alias     string
+	delay     time.Duration
+	keepAlive time.Duration
+
+	mu             sync.Mutex
+	earlyCommitted bool
+	handedOff      bool
+	discardHeaders http.Header
+
+	stopOnce sync.Once
+	stopCh   chan struct{}
+	doneCh   chan struct{}
+}
+
+func newEarlySSEWriter(ctx context.Context, w http.ResponseWriter, aliasHeader string, delay, keepAlive time.Duration) *earlySSEWriter {
+	if keepAlive <= 0 {
+		keepAlive = defaultStreamKeepAliveInterval
+	}
+	e := &earlySSEWriter{
+		w:         w,
+		alias:     aliasHeader,
+		delay:     delay,
+		keepAlive: keepAlive,
+		stopCh:    make(chan struct{}),
+		doneCh:    make(chan struct{}),
+	}
+	go e.run(ctx)
+	return e
+}
+
+func (e *earlySSEWriter) run(ctx context.Context) {
+	defer close(e.doneCh)
+
+	timer := time.NewTimer(e.delay)
+	defer timer.Stop()
+
+	select {
+	case <-e.stopCh:
+		return
+	case <-ctx.Done():
+		return
+	case <-timer.C:
+	}
+
+	if !e.commitEarly(ctx) {
+		return
+	}
+
+	ticker := time.NewTicker(e.keepAlive)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-e.stopCh:
+			return
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if !e.writeKeepAlive(ctx) {
+				return
+			}
+		}
+	}
+}
+
+func (e *earlySSEWriter) commitEarly(ctx context.Context) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.handedOff || ctx.Err() != nil {
+		return false
+	}
+	h := e.w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("X-Accel-Buffering", "no")
+	if e.alias != "" {
+		h.Set(headerAlias, e.alias)
+	}
+	e.w.WriteHeader(http.StatusOK)
+	e.earlyCommitted = true
+	if _, err := io.WriteString(e.w, ": keep-alive\n\n"); err != nil {
+		return false
+	}
+	_ = http.NewResponseController(e.w).Flush()
+	return true
+}
+
+func (e *earlySSEWriter) writeKeepAlive(ctx context.Context) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.handedOff || ctx.Err() != nil {
+		return false
+	}
+	if _, err := io.WriteString(e.w, ": keep-alive\n\n"); err != nil {
+		return false
+	}
+	_ = http.NewResponseController(e.w).Flush()
+	return true
+}
+
+// handoff stops the timer and keep-alive goroutine, waits for it to exit so no keep-alive can interleave with
+// upstream bytes or error events, and reports whether early SSE headers were already committed.
+func (e *earlySSEWriter) handoff() bool {
+	e.mu.Lock()
+	e.handedOff = true
+	committed := e.earlyCommitted
+	e.mu.Unlock()
+
+	e.stopOnce.Do(func() { close(e.stopCh) })
+	<-e.doneCh
+	return committed
+}
+
+func (e *earlySSEWriter) Header() http.Header {
+	e.mu.Lock()
+	committed := e.earlyCommitted
+	if committed && e.discardHeaders == nil {
+		e.discardHeaders = make(http.Header)
+	}
+	dh := e.discardHeaders
+	e.mu.Unlock()
+	if committed {
+		return dh
+	}
+	return e.w.Header()
+}
+
+func (e *earlySSEWriter) WriteHeader(statusCode int) {
+	e.mu.Lock()
+	committed := e.earlyCommitted
+	e.mu.Unlock()
+	if committed {
+		return
+	}
+	e.w.WriteHeader(statusCode)
+}
+
+func (e *earlySSEWriter) Write(p []byte) (int, error) {
+	return e.w.Write(p)
+}
+
+func (e *earlySSEWriter) Flush() {
+	_ = http.NewResponseController(e.w).Flush()
+}
+
+func (e *earlySSEWriter) Unwrap() http.ResponseWriter {
+	return e.w
 }
 
 // errorTarget prefers the explicit user-facing target; aliases need the engine's routed target.

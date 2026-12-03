@@ -1,12 +1,15 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -335,6 +338,524 @@ func TestScrubErrorBodyRedactsStoredSecret(t *testing.T) {
 		}
 		if string(got) != okBody {
 			t.Fatalf("success body = %q, want untouched %q", got, okBody)
+		}
+	})
+}
+
+func TestStreamEarlyHeadersKeepAlive(t *testing.T) {
+	t.Run("chat completions alias emits keep-alive before upstream chunks", func(t *testing.T) {
+		f := newFixture(t)
+		f.px.StreamEarlyHeaders = 30 * time.Millisecond
+		f.px.streamKeepAliveInterval = 15 * time.Millisecond
+
+		var hookCalled atomic.Bool
+		f.px.OnResponse(func(_ *http.Request, _ []byte, _ *http.Response) {
+			hookCalled.Store(true)
+		})
+
+		release := make(chan struct{})
+		const (
+			chunk1 = "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"\u0645\u06cc\u200c\u0634\u0648\u062f\"}}],\"extra_fields\":{\"k\":\"v\"}}\n\n"
+			chunk2 = "data: {\"id\":\"c2\",\"choices\":[{\"delta\":{\"content\":\"world\"}}]}\n\n"
+			done   = "data: [DONE]\n\n"
+		)
+		f.upstream(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, chunk1)
+			_ = http.NewResponseController(w).Flush()
+			_, _ = io.WriteString(w, chunk2+done)
+		})
+
+		resp := f.open(t, http.MethodPost, "/v1/chat/completions", keyFull, "application/json",
+			[]byte(`{"model":"fast","stream":true,"messages":[{"role":"user","content":"hi"}]}`), nil)
+		defer func() { _ = resp.Body.Close() }()
+
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.StatusCode)
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+			t.Fatalf("Content-Type = %q, want text/event-stream", ct)
+		}
+		if cc := resp.Header.Get("Cache-Control"); cc != "no-cache" {
+			t.Fatalf("Cache-Control = %q, want no-cache", cc)
+		}
+		if buf := resp.Header.Get("X-Accel-Buffering"); buf != "no" {
+			t.Fatalf("X-Accel-Buffering = %q, want no", buf)
+		}
+		if al := resp.Header.Get(headerAlias); al != "fast" {
+			t.Fatalf("%s = %q, want fast", headerAlias, al)
+		}
+
+		// Read two keep-alive comments before releasing upstream.
+		br := bufio.NewReader(resp.Body)
+		var keepAlives int
+		for keepAlives < 2 {
+			line, err := br.ReadString('\n')
+			if err != nil {
+				t.Fatalf("read keep-alive %d: %v", keepAlives+1, err)
+			}
+			if line == ": keep-alive\n" {
+				keepAlives++
+				// Consume the trailing blank line of the SSE comment frame.
+				blank, err := br.ReadString('\n')
+				if err != nil || blank != "\n" {
+					t.Fatalf("blank line after keep-alive = %q, %v", blank, err)
+				}
+			} else {
+				t.Fatalf("unexpected line before upstream released: %q", line)
+			}
+		}
+
+		close(release)
+		rest, err := io.ReadAll(br)
+		if err != nil {
+			t.Fatalf("read remaining stream: %v", err)
+		}
+		// Any additional keep-alive emitted right before handoff must appear only before the upstream chunks, never interleaved.
+		trimmed := strings.TrimPrefix(string(rest), ": keep-alive\n\n")
+		for strings.HasPrefix(trimmed, ": keep-alive\n\n") {
+			trimmed = strings.TrimPrefix(trimmed, ": keep-alive\n\n")
+		}
+		wantChunks := "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"\u0645\u06cc\u200c\u0634\u0648\u062f\"}}]}\n\n" + chunk2 + done
+		if trimmed != wantChunks {
+			t.Fatalf("upstream chunks = %q, want %q", trimmed, wantChunks)
+		}
+		if !hookCalled.Load() {
+			t.Fatal("OnResponse hook did not run")
+		}
+	})
+
+	t.Run("responses and anthropic endpoints also support early headers", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, path, body, chunk string
+		}{
+			{
+				name:  "responses",
+				path:  "/v1/responses",
+				body:  `{"model":"up-a/m","stream":true,"input":"hi"}`,
+				chunk: "event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n",
+			},
+			{
+				name:  "anthropic messages",
+				path:  "/v1/messages",
+				body:  `{"model":"up-a/m","stream":true,"messages":[{"role":"user","content":"hi"}]}`,
+				chunk: "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newFixture(t)
+				f.px.StreamEarlyHeaders = 25 * time.Millisecond
+				f.px.streamKeepAliveInterval = 15 * time.Millisecond
+
+				release := make(chan struct{})
+				f.upstream(func(w http.ResponseWriter, r *http.Request) {
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, tc.chunk)
+				})
+
+				resp := f.open(t, http.MethodPost, tc.path, keyFull, "application/json", []byte(tc.body), nil)
+				defer func() { _ = resp.Body.Close() }()
+
+				if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/event-stream" {
+					t.Fatalf("status=%d ct=%q", resp.StatusCode, resp.Header.Get("Content-Type"))
+				}
+				br := bufio.NewReader(resp.Body)
+				line, err := br.ReadString('\n')
+				if err != nil || line != ": keep-alive\n" {
+					t.Fatalf("first line = %q, %v; want keep-alive", line, err)
+				}
+				_, _ = br.ReadString('\n')
+				close(release)
+				rest, err := io.ReadAll(br)
+				if err != nil {
+					t.Fatalf("read rest: %v", err)
+				}
+				trimmed := string(rest)
+				for strings.HasPrefix(trimmed, ": keep-alive\n\n") {
+					trimmed = strings.TrimPrefix(trimmed, ": keep-alive\n\n")
+				}
+				if trimmed != tc.chunk {
+					t.Fatalf("rest = %q, want %q", trimmed, tc.chunk)
+				}
+			})
+		}
+	})
+
+	t.Run("non-streaming and disabled StreamEarlyHeaders wait for upstream", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			delay time.Duration
+			body  string
+		}{
+			{"stream false", 20 * time.Millisecond, `{"model":"up-a/m","stream":false,"messages":[{"role":"user","content":"hi"}]}`},
+			{"disabled", 0, `{"model":"up-a/m","stream":true,"messages":[{"role":"user","content":"hi"}]}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newFixture(t)
+				f.px.StreamEarlyHeaders = tc.delay
+				f.px.streamKeepAliveInterval = 10 * time.Millisecond
+				f.upstream(func(w http.ResponseWriter, _ *http.Request) {
+					time.Sleep(50 * time.Millisecond)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadGateway)
+					_, _ = io.WriteString(w, `{"error":{"message":"slow fail"}}`)
+				})
+				res := f.do(t, http.MethodPost, "/v1/chat/completions", keyFull, "application/json", []byte(tc.body), nil)
+				if res.StatusCode != http.StatusBadGateway {
+					t.Fatalf("status = %d, want 502", res.StatusCode)
+				}
+				if strings.Contains(string(res.Body), "keep-alive") {
+					t.Fatalf("unexpected keep-alive in body: %q", res.Body)
+				}
+			})
+		}
+	})
+
+	t.Run("client disconnect cleans up keep-alive goroutine", func(t *testing.T) {
+		f := newFixture(t)
+		f.px.StreamEarlyHeaders = 20 * time.Millisecond
+		f.px.streamKeepAliveInterval = 10 * time.Millisecond
+		upstreamDone := make(chan struct{})
+		f.upstream(func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+			close(upstreamDone)
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.srv.URL+"/v1/chat/completions",
+			strings.NewReader(`{"model":"up-a/m","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+keyFull)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		br := bufio.NewReader(resp.Body)
+		if line, err := br.ReadString('\n'); err != nil || line != ": keep-alive\n" {
+			t.Fatalf("line = %q, %v", line, err)
+		}
+		cancel()
+		_ = resp.Body.Close()
+		select {
+		case <-upstreamDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("upstream was not cancelled after client disconnect")
+		}
+	})
+}
+
+func TestStreamEarlyHeadersThenError(t *testing.T) {
+	const secret = "upstream-secret-999"
+	redact := strings.NewReplacer(secret, "[redacted]").Replace
+
+	t.Run("openai 502 with secret after early headers emits scrubbed SSE error", func(t *testing.T) {
+		f := newFixture(t)
+		f.px.StreamEarlyHeaders = 25 * time.Millisecond
+		f.px.streamKeepAliveInterval = 15 * time.Millisecond
+		f.px.Redact = redact
+
+		release := make(chan struct{})
+		f.upstream(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `{"error":{"type":"server_error","code":"bad_gateway","message":"bifrost leaked `+secret+`"}}`)
+		})
+
+		resp := f.open(t, http.MethodPost, "/v1/chat/completions", keyFull, "application/json",
+			[]byte(`{"model":"up-a/m","stream":true,"messages":[{"role":"user","content":"hi"}]}`), nil)
+		defer func() { _ = resp.Body.Close() }()
+
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/event-stream" {
+			t.Fatalf("status=%d ct=%q", resp.StatusCode, resp.Header.Get("Content-Type"))
+		}
+		br := bufio.NewReader(resp.Body)
+		line, err := br.ReadString('\n')
+		if err != nil || line != ": keep-alive\n" {
+			t.Fatalf("first line = %q, %v", line, err)
+		}
+		_, _ = br.ReadString('\n')
+		close(release)
+
+		rest, err := io.ReadAll(br)
+		if err != nil {
+			t.Fatalf("read rest: %v", err)
+		}
+		trimmed := string(rest)
+		for strings.HasPrefix(trimmed, ": keep-alive\n\n") {
+			trimmed = strings.TrimPrefix(trimmed, ": keep-alive\n\n")
+		}
+		if !strings.HasPrefix(trimmed, "data: ") || !strings.HasSuffix(trimmed, "\n\n") {
+			t.Fatalf("SSE error framing = %q", trimmed)
+		}
+		payload := strings.TrimSuffix(strings.TrimPrefix(trimmed, "data: "), "\n\n")
+		if !json.Valid([]byte(payload)) {
+			t.Fatalf("payload is not valid JSON: %s", payload)
+		}
+		if strings.Contains(strings.ToLower(payload), "bifrost") || strings.Contains(payload, secret) {
+			t.Fatalf("payload leaked engine name or secret: %s", payload)
+		}
+		var parsed struct {
+			Error struct {
+				Type    string `json:"type"`
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(payload), &parsed); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if parsed.Error.Type != "server_error" || parsed.Error.Code != "bad_gateway" || parsed.Error.Message != "remora leaked [redacted]" {
+			t.Fatalf("parsed error = %+v", parsed.Error)
+		}
+	})
+
+	t.Run("anthropic 500 with secret after early headers emits anthropic SSE error", func(t *testing.T) {
+		f := newFixture(t)
+		f.px.StreamEarlyHeaders = 25 * time.Millisecond
+		f.px.streamKeepAliveInterval = 15 * time.Millisecond
+		f.px.Redact = redact
+
+		release := make(chan struct{})
+		f.upstream(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"type":"error","error":{"type":"overloaded_error","message":"bifrost secret `+secret+`"}}`)
+		})
+
+		resp := f.open(t, http.MethodPost, "/v1/messages", keyFull, "application/json",
+			[]byte(`{"model":"up-a/m","stream":true,"messages":[{"role":"user","content":"hi"}]}`), nil)
+		defer func() { _ = resp.Body.Close() }()
+
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/event-stream" {
+			t.Fatalf("status=%d ct=%q", resp.StatusCode, resp.Header.Get("Content-Type"))
+		}
+		br := bufio.NewReader(resp.Body)
+		line, err := br.ReadString('\n')
+		if err != nil || line != ": keep-alive\n" {
+			t.Fatalf("first line = %q, %v", line, err)
+		}
+		_, _ = br.ReadString('\n')
+		close(release)
+
+		rest, err := io.ReadAll(br)
+		if err != nil {
+			t.Fatalf("read rest: %v", err)
+		}
+		trimmed := string(rest)
+		for strings.HasPrefix(trimmed, ": keep-alive\n\n") {
+			trimmed = strings.TrimPrefix(trimmed, ": keep-alive\n\n")
+		}
+		if !strings.HasPrefix(trimmed, "event: error\ndata: ") || !strings.HasSuffix(trimmed, "\n\n") {
+			t.Fatalf("anthropic SSE error framing = %q", trimmed)
+		}
+		payload := strings.TrimSuffix(strings.TrimPrefix(trimmed, "event: error\ndata: "), "\n\n")
+		if !json.Valid([]byte(payload)) {
+			t.Fatalf("payload is not valid JSON: %s", payload)
+		}
+		if strings.Contains(strings.ToLower(payload), "bifrost") || strings.Contains(payload, secret) {
+			t.Fatalf("payload leaked engine name or secret: %s", payload)
+		}
+		var parsed struct {
+			Type  string `json:"type"`
+			Error struct {
+				Type    string `json:"type"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(payload), &parsed); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if parsed.Type != "error" || parsed.Error.Type != "overloaded_error" || parsed.Error.Message != "remora secret [redacted]" {
+			t.Fatalf("parsed anthropic error = %+v", parsed)
+		}
+	})
+
+	t.Run("plain text and native 502 after early headers emit valid scrubbed SSE error", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, contentType, body string
+		}{
+			{"plain text", "text/plain", "bifrost gateway failed with " + secret},
+			{"native envelope", "application/json", `{"is_bifrost_error":true,"error":{"type":"server_error","code":"bad_gateway","message":"bifrost leaked ` + secret + `"}}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newFixture(t)
+				f.px.StreamEarlyHeaders = 25 * time.Millisecond
+				f.px.streamKeepAliveInterval = 15 * time.Millisecond
+				f.px.Redact = redact
+
+				release := make(chan struct{})
+				f.upstream(func(w http.ResponseWriter, r *http.Request) {
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+					w.Header().Set("Content-Type", tc.contentType)
+					w.WriteHeader(http.StatusBadGateway)
+					_, _ = io.WriteString(w, tc.body)
+				})
+
+				resp := f.open(t, http.MethodPost, "/v1/chat/completions", keyFull, "application/json",
+					[]byte(`{"model":"up-a/m","stream":true,"messages":[{"role":"user","content":"hi"}]}`), nil)
+				defer func() { _ = resp.Body.Close() }()
+
+				br := bufio.NewReader(resp.Body)
+				if line, err := br.ReadString('\n'); err != nil || line != ": keep-alive\n" {
+					t.Fatalf("first line = %q, %v", line, err)
+				}
+				_, _ = br.ReadString('\n')
+				close(release)
+
+				rest, err := io.ReadAll(br)
+				if err != nil {
+					t.Fatalf("read rest: %v", err)
+				}
+				trimmed := string(rest)
+				for strings.HasPrefix(trimmed, ": keep-alive\n\n") {
+					trimmed = strings.TrimPrefix(trimmed, ": keep-alive\n\n")
+				}
+				if !strings.HasPrefix(trimmed, "data: ") || !strings.HasSuffix(trimmed, "\n\n") {
+					t.Fatalf("SSE error framing = %q", trimmed)
+				}
+				payload := strings.TrimSuffix(strings.TrimPrefix(trimmed, "data: "), "\n\n")
+				if !json.Valid([]byte(payload)) {
+					t.Fatalf("payload is not valid JSON: %s", payload)
+				}
+				if strings.Contains(strings.ToLower(payload), "bifrost") || strings.Contains(payload, secret) || !strings.Contains(payload, "[redacted]") {
+					t.Fatalf("payload = %s, want scrubbed and redacted", payload)
+				}
+			})
+		}
+	})
+
+	t.Run("upstream timeout after early headers emits SSE error in surface shape", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, path, wantPrefix string
+			anthropic              bool
+		}{
+			{"openai", "/v1/chat/completions", "data: ", false},
+			{"anthropic", "/v1/messages", "event: error\ndata: ", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newFixture(t)
+				f.px.StreamEarlyHeaders = 25 * time.Millisecond
+				f.px.streamKeepAliveInterval = 15 * time.Millisecond
+				f.px.ChainHeaderTimeout = 80 * time.Millisecond
+
+				f.upstream(func(_ http.ResponseWriter, r *http.Request) {
+					<-r.Context().Done()
+				})
+
+				res := f.do(t, http.MethodPost, tc.path, keyFull, "application/json",
+					[]byte(`{"model":"fast","stream":true,"messages":[{"role":"user","content":"hi"}]}`), nil)
+				if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "text/event-stream" {
+					t.Fatalf("status=%d ct=%q", res.StatusCode, res.Header.Get("Content-Type"))
+				}
+				body := string(res.Body)
+				if !strings.HasPrefix(body, ": keep-alive\n\n") {
+					t.Fatalf("body missing initial keep-alive: %q", body)
+				}
+				trimmed := body
+				for strings.HasPrefix(trimmed, ": keep-alive\n\n") {
+					trimmed = strings.TrimPrefix(trimmed, ": keep-alive\n\n")
+				}
+				if !strings.HasPrefix(trimmed, tc.wantPrefix) || !strings.HasSuffix(trimmed, "\n\n") {
+					t.Fatalf("timeout SSE event = %q, want prefix %q", trimmed, tc.wantPrefix)
+				}
+				payload := strings.TrimSuffix(strings.TrimPrefix(trimmed, tc.wantPrefix), "\n\n")
+				if !json.Valid([]byte(payload)) {
+					t.Fatalf("invalid JSON payload: %s", payload)
+				}
+				if tc.anthropic {
+					var parsed struct {
+						Type  string `json:"type"`
+						Error struct {
+							Type    string `json:"type"`
+							Message string `json:"message"`
+						} `json:"error"`
+					}
+					if err := json.Unmarshal([]byte(payload), &parsed); err != nil {
+						t.Fatalf("unmarshal: %v", err)
+					}
+					if parsed.Type != "error" || parsed.Error.Type != typeAPI || parsed.Error.Message == "" {
+						t.Fatalf("anthropic timeout error = %+v", parsed)
+					}
+				} else {
+					var parsed struct {
+						Error struct {
+							Type    string `json:"type"`
+							Code    string `json:"code"`
+							Message string `json:"message"`
+						} `json:"error"`
+					}
+					if err := json.Unmarshal([]byte(payload), &parsed); err != nil {
+						t.Fatalf("unmarshal: %v", err)
+					}
+					if parsed.Error.Type != typeAPI || parsed.Error.Code != "upstream_timeout" || parsed.Error.Message == "" {
+						t.Fatalf("openai timeout error = %+v", parsed.Error)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("fast error before StreamEarlyHeaders preserves original HTTP status and JSON body", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, path string
+			status     int
+		}{
+			{"openai 502", "/v1/chat/completions", http.StatusBadGateway},
+			{"openai 400", "/v1/chat/completions", http.StatusBadRequest},
+			{"anthropic 502", "/v1/messages", http.StatusBadGateway},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newFixture(t)
+				f.px.StreamEarlyHeaders = 5 * time.Second
+				f.px.Redact = redact
+				f.upstream(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, `{"error":{"message":"fast error `+secret+`"}}`)
+				})
+
+				res := f.do(t, http.MethodPost, tc.path, keyFull, "application/json",
+					[]byte(`{"model":"up-a/m","stream":true,"messages":[{"role":"user","content":"hi"}]}`), nil)
+				if res.StatusCode != tc.status {
+					t.Fatalf("status = %d, want %d", res.StatusCode, tc.status)
+				}
+				if ct := res.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+					t.Fatalf("Content-Type = %q, want application/json", ct)
+				}
+				if !json.Valid(res.Body) {
+					t.Fatalf("body is not valid JSON: %s", res.Body)
+				}
+				if strings.Contains(string(res.Body), secret) || !strings.Contains(string(res.Body), "[redacted]") {
+					t.Fatalf("body = %s, want secret redacted", res.Body)
+				}
+			})
 		}
 	})
 }

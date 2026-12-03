@@ -45,6 +45,7 @@ const (
 	EnvSurplusInterval            = "REMORA_SURPLUS_INTERVAL"
 	EnvSurplusBaseURL             = "REMORA_TEST_SURPLUS_BASE_URL"
 	EnvChainHeaderTimeout         = "REMORA_CHAIN_HEADER_TIMEOUT"
+	EnvStreamEarlyHeaders         = "REMORA_STREAM_EARLY_HEADERS"
 )
 
 // Defaults applied when a variable is unset or empty.
@@ -80,6 +81,7 @@ const (
 	MinSurplusInterval     = 5 * time.Minute
 
 	DefaultChainHeaderTimeout = 300 * time.Second
+	DefaultStreamEarlyHeaders = 60 * time.Second
 )
 
 // Ports are the loopback ports of the internal processes. The Go fields name
@@ -132,6 +134,7 @@ type Config struct {
 	SurplusInterval    time.Duration // REMORA_SURPLUS_INTERVAL, default 5m, at least 5m
 	SurplusBaseURL     string        // REMORA_TEST_SURPLUS_BASE_URL, "" = default Surplus host
 	ChainHeaderTimeout time.Duration // REMORA_CHAIN_HEADER_TIMEOUT, default 300s, 0 = off
+	StreamEarlyHeaders time.Duration // REMORA_STREAM_EARLY_HEADERS, default 60s, 0 = off
 	// MemoryLimit is the container's memory limit in bytes, 0 = none. serve fills it from the cgroup; it is not read
 	// from the environment.
 	MemoryLimit int64
@@ -280,6 +283,14 @@ func LoadLookup(lookupEnv func(string) (string, bool)) (Config, error) {
 			return Config{}, fmt.Errorf("config: %s=%q: want 0 (off) or a positive duration such as 300s", EnvChainHeaderTimeout, v)
 		}
 		c.ChainHeaderTimeout = d
+	}
+	c.StreamEarlyHeaders = DefaultStreamEarlyHeaders
+	if v := getenv(EnvStreamEarlyHeaders); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 0 {
+			return Config{}, fmt.Errorf("config: %s=%q: want 0 (off) or a positive duration such as 60s", EnvStreamEarlyHeaders, v)
+		}
+		c.StreamEarlyHeaders = d
 	}
 	return c, nil
 }

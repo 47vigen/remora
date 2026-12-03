@@ -114,6 +114,23 @@ func (e apiError) write(w http.ResponseWriter, s shape) {
 	_, _ = w.Write(b) //nolint:gosec // a JSON body remora encodes, served as application/json
 }
 
+// sseEvent formats e as an SSE error event in shape s.
+func (e apiError) sseEvent(s shape) []byte {
+	return formatSSEError(e.body(s), s)
+}
+
+// formatSSEError wraps a single-line JSON error payload in the SSE framing expected by shape s.
+func formatSSEError(payload []byte, s shape) []byte {
+	var buf bytes.Buffer
+	if s == shapeAnthropic {
+		buf.WriteString("event: error\n")
+	}
+	buf.WriteString("data: ")
+	buf.Write(payload)
+	buf.WriteString("\n\n")
+	return buf.Bytes()
+}
+
 // openAIError is the OpenAI error envelope. type, code and param are raw JSON so a missing value is null.
 type openAIError struct {
 	Error openAIErrorBody `json:"error"`

@@ -101,6 +101,7 @@ func TestLoadOverrides(t *testing.T) {
 		PricesInterval:      DefaultPricesInterval,
 		SurplusInterval:     DefaultSurplusInterval,
 		ChainHeaderTimeout:  DefaultChainHeaderTimeout,
+		StreamEarlyHeaders:  DefaultStreamEarlyHeaders,
 	}
 	if c != want {
 		t.Errorf("Load = %+v, want %+v", c, want)
@@ -363,6 +364,26 @@ func TestLoadChainHeaderTimeout(t *testing.T) {
 		_, err := Load(envFrom(map[string]string{EnvChainHeaderTimeout: bad}))
 		if err == nil || !strings.Contains(err.Error(), EnvChainHeaderTimeout) {
 			t.Errorf("%s=%q: err = %v, want error naming %s", EnvChainHeaderTimeout, bad, err, EnvChainHeaderTimeout)
+		}
+	}
+}
+
+func TestLoadStreamEarlyHeaders(t *testing.T) {
+	for v, want := range map[string]time.Duration{
+		"":    60 * time.Second,
+		"0":   0,
+		"0s":  0,
+		"30s": 30 * time.Second,
+	} {
+		c, err := Load(envFrom(map[string]string{EnvStreamEarlyHeaders: v}))
+		if err != nil || c.StreamEarlyHeaders != want {
+			t.Errorf("%s=%q: %v, %v; want %v", EnvStreamEarlyHeaders, v, c.StreamEarlyHeaders, err, want)
+		}
+	}
+	for _, bad := range []string{"-1s", "soon"} {
+		_, err := Load(envFrom(map[string]string{EnvStreamEarlyHeaders: bad}))
+		if err == nil || !strings.Contains(err.Error(), EnvStreamEarlyHeaders) {
+			t.Errorf("%s=%q: err = %v, want error naming %s", EnvStreamEarlyHeaders, bad, err, EnvStreamEarlyHeaders)
 		}
 	}
 }
