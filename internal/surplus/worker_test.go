@@ -442,3 +442,92 @@ func TestWorkerWake(t *testing.T) {
 		t.Fatal("Run did not exit on cancel")
 	}
 }
+
+func TestWorkerIsReadyAndOnUpdate(t *testing.T) {
+	var fail atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/markets":
+			if fail.Load() {
+				http.Error(w, "boom", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"markets":[{"id":"m1","providers":[{"provider":"s1","trusted":true,"best_input_per_1m":1000,"healthy_seller_count":1}]}]}`))
+		case "/v1/payments/balance":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"credit_balance_usdc":"5000000"}`))
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"m1"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	w := NewWorker(Config{
+		BaseURL:  srv.URL,
+		Interval: time.Hour,
+		Client:   srv.Client(),
+	}, func(context.Context) ([]Account, error) {
+		return []Account{{Provider: "sp", KeyID: "k1", Secret: "sk-1"}}, nil
+	}, nil)
+
+	if w.IsReady() {
+		t.Fatal("IsReady() = true before first market refresh, want false")
+	}
+
+	var updates atomic.Int32
+	var sawReadyInCallback atomic.Bool
+	w.OnUpdate(nil) // nil callback ignored
+	w.OnUpdate(func() {
+		// Calling Market and IsReady inside callback proves lock is released first.
+		if _, ok := w.Market("m1"); !ok {
+			t.Error("Market(m1) missing inside OnUpdate callback")
+		}
+		if w.IsReady() {
+			sawReadyInCallback.Store(true)
+		}
+		updates.Add(1)
+	})
+
+	// Failed read does not mark ready or fire OnUpdate.
+	fail.Store(true)
+	w.tick(t.Context())
+	if w.IsReady() {
+		t.Fatal("IsReady() = true after failed refresh, want false")
+	}
+	if n := updates.Load(); n != 0 {
+		t.Fatalf("updates after failed refresh = %d, want 0", n)
+	}
+
+	// Successful read marks ready and fires OnUpdate.
+	fail.Store(false)
+	w.tick(t.Context())
+	if !w.IsReady() {
+		t.Fatal("IsReady() = false after successful refresh, want true")
+	}
+	if !sawReadyInCallback.Load() {
+		t.Fatal("IsReady() was false inside OnUpdate callback")
+	}
+	if n := updates.Load(); n != 1 {
+		t.Fatalf("updates after first success = %d, want 1", n)
+	}
+
+	// Second successful read fires OnUpdate again.
+	w.tick(t.Context())
+	if n := updates.Load(); n != 2 {
+		t.Fatalf("updates after second success = %d, want 2", n)
+	}
+
+	// Subsequent failure does not fire OnUpdate; IsReady remains true.
+	fail.Store(true)
+	w.tick(t.Context())
+	if !w.IsReady() {
+		t.Fatal("IsReady() = false after later failure, want true")
+	}
+	if n := updates.Load(); n != 2 {
+		t.Fatalf("updates after later failure = %d, want 2", n)
+	}
+}
