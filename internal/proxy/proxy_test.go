@@ -434,12 +434,16 @@ func TestProxy_StripsClientEngineHeaders(t *testing.T) {
 		"x-api-key":                       keyLimited,
 		"Accept-Encoding":                 "gzip",
 		"X-Custom-Header":                 "kept",
+		"x-request-id":                    "client-supplied",
 		"x-bifrost-routing-info-provider": "evil",
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
 	h := f.seen().header
+	if got := h.Values("X-Request-Id"); len(got) != 1 || got[0] == "" || got[0] == "client-supplied" {
+		t.Fatalf("x-request-id = %q, want a single remora-generated id", got)
+	}
 	if got := h.Values("X-Bf-Vk"); len(got) != 1 || got[0] != vkFull {
 		t.Fatalf("x-bf-vk = %q, want [%q]", got, vkFull)
 	}

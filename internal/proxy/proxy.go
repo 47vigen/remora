@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"io"
 	"log/slog"
@@ -62,6 +63,8 @@ type Proxy struct {
 	// shortcut: Half-open probes are HTTP only; WebSocket sessions use the precompiled chain. Add per-frame admission if they need to probe.
 	Cooler        *cooling.Cooler
 	MaxAliasDepth int
+	// Charges, when set, receives Surplus charge metadata and body-completion events for served responses.
+	Charges ChargeSink
 }
 
 // New returns a Proxy in front of the front door at upstream (its inference routes), reading keys and aliases from
@@ -153,6 +156,7 @@ type reqInfo struct {
 	model    string
 	isAlias  bool
 	first    string // X-Remora-First to send, "" for none
+	reqID    string // remora-owned x-request-id sent to the front door on HTTP routes
 	vk       string
 	body     []byte
 	spans    bodySpans // where the parts of body the proxy reads sit; zero for multipart
@@ -430,6 +434,8 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 	pr.Out.Host = u.Host
 
 	setUpstreamHeaders(pr.Out.Header, info.vk)
+	info.reqID = rand.Text()
+	pr.Out.Header.Set(headerRequestID, info.reqID)
 	if info.first != "" {
 		pr.Out.Header.Set(alias.FirstHeader, info.first)
 	}
@@ -440,12 +446,12 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 }
 
 // setUpstreamHeaders replaces every client credential and engine control header in h with remora's own. No client
-// may set X-Remora-First: it selects a front-door rule.
+// may set X-Remora-First (it selects a front-door rule) or X-Request-Id (remora owns the engine log row id).
 func setUpstreamHeaders(h http.Header, vk string) {
 	for name := range h {
 		switch l := strings.ToLower(name); {
 		// Expect: the body is already read, so the front door must not be asked to confirm it.
-		case l == "authorization", l == "x-api-key", l == "cookie", l == "accept-encoding", l == "expect", l == "x-remora-first",
+		case l == "authorization", l == "x-api-key", l == "cookie", l == "accept-encoding", l == "expect", l == "x-remora-first", l == "x-request-id",
 			strings.HasPrefix(l, "x-bf-"), strings.Contains(l, "bifrost"):
 			delete(h, name)
 		}
@@ -456,12 +462,20 @@ func setUpstreamHeaders(h http.Header, vk string) {
 
 // modifyResponse rewrites the front door's answer: engine headers out, remora headers in, error bodies mapped and
 // scrubbed, SSE error events rewritten as they pass. The body itself is never buffered on success.
-func (p *Proxy) modifyResponse(resp *http.Response) error {
+func (p *Proxy) modifyResponse(resp *http.Response) (err error) {
 	info := infoFrom(resp.Request.Context())
 	var probe *probeBody
 	if info.probe != (alias.Target{}) && resp.StatusCode != http.StatusSwitchingProtocols {
 		info.probeHasResponse = true
 		probe = &probeBody{info: info, status: resp.StatusCode, retry: cooling.RetryAfter(resp.Header.Get("Retry-After"), time.Now())}
+	}
+	charge := p.captureCharge(resp, info)
+	if charge != nil {
+		defer func() {
+			if err != nil {
+				charge.finish()
+			}
+		}()
 	}
 	setRemoraHeaders(resp.Header, info)
 	switch {
@@ -474,12 +488,12 @@ func (p *Proxy) modifyResponse(resp *http.Response) error {
 		resp.Header.Del("Content-Length")
 		resp.ContentLength = -1
 	case resp.StatusCode >= http.StatusBadRequest:
-		if err := rewriteErrorBody(resp, info.shape); err != nil {
-			return err
+		if rerr := rewriteErrorBody(resp, info.shape); rerr != nil {
+			return rerr
 		}
 	case isJSON(resp.Header):
-		if err := stripJSONBody(resp); err != nil {
-			return err
+		if serr := stripJSONBody(resp); serr != nil {
+			return serr
 		}
 	}
 	p.hooksMu.RLock()
@@ -494,6 +508,14 @@ func (p *Proxy) modifyResponse(resp *http.Response) error {
 	}
 	// Nothing reads the request body past this point; a stream may run for minutes.
 	info.body, info.spans = nil, bodySpans{}
+	if charge != nil {
+		if resp.Body == nil || resp.Body == http.NoBody {
+			charge.finish()
+		} else {
+			charge.ReadCloser = resp.Body
+			resp.Body = charge
+		}
+	}
 	if probe != nil {
 		probe.ReadCloser = resp.Body
 		resp.Body = probe
