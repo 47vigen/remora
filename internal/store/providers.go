@@ -73,13 +73,22 @@ ON CONFLICT (name) DO UPDATE SET
 	return nil
 }
 
-// DeleteProvider deletes the provider and its keys. ErrNotFound when it does not exist.
+// DeleteProvider deletes the provider, its keys, and its billing and price override rows. ErrNotFound when it does not exist.
 func (tx *Tx) DeleteProvider(ctx context.Context, name string) error {
 	res, err := tx.tx.ExecContext(ctx, "DELETE FROM providers WHERE name = ?", name)
 	if err != nil {
 		return fmt.Errorf("store: delete provider %q: %w", name, err)
 	}
-	return mustAffect(res, "provider "+name)
+	if err := mustAffect(res, "provider "+name); err != nil {
+		return err
+	}
+	if _, err := tx.tx.ExecContext(ctx, "DELETE FROM provider_billing WHERE provider = ?", name); err != nil {
+		return fmt.Errorf("store: delete provider %q billing: %w", name, err)
+	}
+	if _, err := tx.tx.ExecContext(ctx, "DELETE FROM price_override WHERE provider = ?", name); err != nil {
+		return fmt.Errorf("store: delete provider %q price overrides: %w", name, err)
+	}
+	return nil
 }
 
 // ProviderKeys lists every provider key, secrets opened, by provider and name.

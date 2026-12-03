@@ -35,11 +35,15 @@ func TestMigrationsApplyWithGap(t *testing.T) {
 	ctx := context.Background()
 	s := openTemp(t)
 
+	if got := latestMigration(t); got != 14 {
+		t.Fatalf("latestMigration = %d, want 14", got)
+	}
 	checkNumberedSchema(t, s, latestMigration(t))
 
 	for _, table := range []string{
 		"settings", "engine_state", "providers", "provider_keys", "client_keys", "aliases", "alias_members", "engine_sync",
 		"accounts", "sessions", "api_tokens", "account_strategies",
+		"provider_billing", "price_catalog", "price_override", "request_cost", "cost_daily",
 	} {
 		var n int
 		err := s.DB().QueryRowContext(ctx,
