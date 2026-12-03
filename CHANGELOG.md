@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/47vigen/remora/compare/v0.12.0...v0.13.0) (2026-12-03)
+
+
+### Features
+
+* **stability:** cooling observability, bounded subscription logs, redaction, and stability pass ([#121](https://github.com/47vigen/remora/issues/121)) ([a7dc2e8](https://github.com/47vigen/remora/commit/a7dc2e861b4f461f85a4354dddacc5aaf92033f6))
+
 ## [0.12.0](https://github.com/47vigen/remora/compare/v0.11.0...v0.12.0) (2026-12-03)
 
 
