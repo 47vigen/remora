@@ -2,7 +2,9 @@ package bifrost
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -287,5 +289,74 @@ func TestSeriesHistogramsDecode(t *testing.T) {
 		if q, ok := paths[p]; !ok || q.Get("virtual_key_ids") != "vk1" || q.Get("start_time") == "" {
 			t.Errorf("%s query = %v (called %v)", p, q, ok)
 		}
+	}
+}
+
+func TestTokenUsageCacheClasses(t *testing.T) {
+	var u TokenUsage
+	if err := json.Unmarshal([]byte(`{"prompt_tokens":1200,"completion_tokens":300,"total_tokens":1500,`+
+		`"prompt_tokens_details":{"cached_read_tokens":1024,"cached_write_tokens":64,"cached_tokens":1024}}`), &u); err != nil {
+		t.Fatal(err)
+	}
+	if r, w := u.Cache(); r != 1024 || w != 64 {
+		t.Errorf("Cache() = (%d, %d), want (1024, 64)", r, w)
+	}
+	noDetails := TokenUsage{PromptTokens: 100, CompletionTokens: 50, TotalTokens: 150}
+	if r, w := noDetails.Cache(); r != 0 || w != 0 {
+		t.Errorf("noDetails.Cache() = (%d, %d), want (0, 0)", r, w)
+	}
+	var nilUsage *TokenUsage
+	if r, w := nilUsage.Cache(); r != 0 || w != 0 {
+		t.Errorf("nil.Cache() = (%d, %d), want (0, 0)", r, w)
+	}
+}
+
+func TestUpstreamCharge(t *testing.T) {
+	var nilUsage *TokenUsage
+	if usd, ok := nilUsage.UpstreamCharge(); ok || usd != 0 {
+		t.Errorf("nil.UpstreamCharge() = (%v, %v), want (0, false)", usd, ok)
+	}
+	jsonCases := []struct {
+		name    string
+		raw     string
+		wantUSD float64
+		wantOK  bool
+	}{
+		{"upstream total only", `{"cost":{"total_cost":0.0123}}`, 0.0123, true},
+		{"engine breakdown", `{"cost":{"input_cost":0.01,"output_cost":0.002,"total_cost":0.012}}`, 0, false},
+		{"zero total", `{"cost":{"total_cost":0}}`, 0, false},
+		{"no cost", `{"prompt_tokens":10}`, 0, false},
+		{"negative total", `{"cost":{"total_cost":-0.01}}`, 0, false},
+	}
+	for _, tc := range jsonCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var u TokenUsage
+			if err := json.Unmarshal([]byte(tc.raw), &u); err != nil {
+				t.Fatal(err)
+			}
+			gotUSD, gotOK := u.UpstreamCharge()
+			if gotOK != tc.wantOK || gotUSD != tc.wantUSD {
+				t.Errorf("UpstreamCharge() = (%v, %v), want (%v, %v)", gotUSD, gotOK, tc.wantUSD, tc.wantOK)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		val  float64
+	}{
+		{"NaN", math.NaN()},
+		{"+Inf", math.Inf(1)},
+		{"-Inf", math.Inf(-1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := TokenUsage{Cost: &struct {
+				InputCost  float64 `json:"input_cost"`
+				OutputCost float64 `json:"output_cost"`
+				TotalCost  float64 `json:"total_cost"`
+			}{TotalCost: tc.val}}
+			if usd, ok := u.UpstreamCharge(); ok || usd != 0 {
+				t.Errorf("UpstreamCharge(%v) = (%v, %v), want (0, false)", tc.val, usd, ok)
+			}
+		})
 	}
 }

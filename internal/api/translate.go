@@ -14,6 +14,7 @@ import (
 	"github.com/47vigen/remora/internal/api/gen"
 	"github.com/47vigen/remora/internal/engine/bifrost"
 	"github.com/47vigen/remora/internal/proxy"
+	"github.com/47vigen/remora/internal/reconcile"
 )
 
 // LogSource reads the front door's request log; *bifrost.Client satisfies it.
@@ -56,16 +57,9 @@ func Scrub(s string) string {
 	return s
 }
 
-// userTarget maps a front-door provider and model to the names a user sees. The OAuth engine's members are served
-// as provider "remora-oauth" with model "<name>/<model>"; every other provider keeps its name.
+// userTarget maps a front-door provider and model to the names a user sees.
 func userTarget(engineProvider, engineModel string) alias.Target {
-	if engineProvider != bifrost.OAuthProvider {
-		return alias.Target{Provider: bifrost.PublicProvider(engineProvider), Model: engineModel}
-	}
-	if name, model, ok := strings.Cut(engineModel, "/"); ok && name != "" && model != "" {
-		return alias.Target{Provider: name, Model: model}
-	}
-	return alias.Target{Provider: "oauth", Model: engineModel}
+	return reconcile.FromEngineTarget(engineProvider, engineModel)
 }
 
 // errorMessage reads error_details.error.message.

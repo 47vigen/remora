@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/47vigen/remora/internal/alias"
@@ -76,4 +77,16 @@ func ToEngineTarget(t alias.Target) alias.Target {
 		return alias.Target{Provider: bifrost.OAuthProvider, Model: t.Provider + "/" + t.Model}
 	}
 	return t
+}
+
+// FromEngineTarget is ToEngineTarget's inverse: remora-oauth "<name>/<model>" maps to {name, model}, remora-soniox
+// maps to soniox, and any other provider keeps its name.
+func FromEngineTarget(engineProvider, engineModel string) alias.Target {
+	if engineProvider != bifrost.OAuthProvider {
+		return alias.Target{Provider: bifrost.PublicProvider(engineProvider), Model: engineModel}
+	}
+	if name, model, ok := strings.Cut(engineModel, "/"); ok && name != "" && model != "" {
+		return alias.Target{Provider: name, Model: model}
+	}
+	return alias.Target{Provider: "oauth", Model: engineModel}
 }
