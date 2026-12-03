@@ -313,3 +313,63 @@ func TestPruneRequestCost(t *testing.T) {
 		t.Errorf("cost_daily must remain untouched after prune: %+v", daily)
 	}
 }
+
+func TestWriteWithUndoRestoresBillingAndOverrides(t *testing.T) {
+	ctx := context.Background()
+	s := openSealed(t)
+
+	fee := 20.0
+	if err := s.Write(ctx, func(tx *Tx) error {
+		if err := tx.PutProvider(ctx, Provider{Name: "up-a", Kind: KindOpenAICompatible, BaseURL: "https://example.invalid/v1"}); err != nil {
+			return err
+		}
+		if err := tx.SetBillings(ctx, []Billing{
+			{Provider: "codex", Mode: "subscription", MonthlyFeeUSD: &fee},
+			{Provider: "up-a", Mode: "free"},
+		}); err != nil {
+			return err
+		}
+		return tx.SetPriceOverrides(ctx, []PriceOverride{
+			{Provider: "up-a", Model: "m1", PriceAs: "openai/gpt-x1"},
+		})
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	// Modify billing and overrides and delete provider inside WriteWithUndo, then Undo.
+	pending, err := s.WriteWithUndo(ctx, func(tx *Tx) error {
+		if err := tx.SetBillings(ctx, []Billing{{Provider: "codex", Mode: "metered"}}); err != nil {
+			return err
+		}
+		if err := tx.SetPriceOverrides(ctx, nil); err != nil {
+			return err
+		}
+		return tx.DeleteProvider(ctx, "up-a")
+	})
+	if err != nil {
+		t.Fatalf("WriteWithUndo: %v", err)
+	}
+	if err := pending.Undo(ctx); err != nil {
+		t.Fatalf("Undo: %v", err)
+	}
+
+	gotBillings, err := s.Billings(ctx)
+	if err != nil {
+		t.Fatalf("Billings: %v", err)
+	}
+	wantBillings := []Billing{
+		{Provider: "codex", Mode: "subscription", MonthlyFeeUSD: &fee},
+		{Provider: "up-a", Mode: "free"},
+	}
+	if !reflect.DeepEqual(gotBillings, wantBillings) {
+		t.Errorf("Billings after undo = %+v, want %+v", gotBillings, wantBillings)
+	}
+	gotOverrides, err := s.PriceOverrides(ctx)
+	if err != nil {
+		t.Fatalf("PriceOverrides: %v", err)
+	}
+	wantOverrides := []PriceOverride{{Provider: "up-a", Model: "m1", PriceAs: "openai/gpt-x1"}}
+	if !reflect.DeepEqual(gotOverrides, wantOverrides) {
+		t.Errorf("PriceOverrides after undo = %+v, want %+v", gotOverrides, wantOverrides)
+	}
+}

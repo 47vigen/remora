@@ -79,7 +79,7 @@ func (s *Store) WriteWithUndo(ctx context.Context, fn func(tx *Tx) error) (*Pend
 		}
 	}()
 	var undo []string
-	tables := []string{"providers", "provider_keys", "aliases", "alias_members", "client_keys", "account_strategies", "engine_sync"}
+	tables := []string{"providers", "provider_keys", "aliases", "alias_members", "client_keys", "account_strategies", "provider_billing", "price_override", "engine_sync"}
 	err := s.write(ctx, func(tx *Tx) error {
 		// TEMP triggers see cascades too, but cannot capture writes on another connection.
 		if _, err := tx.tx.ExecContext(ctx, "CREATE TEMP TABLE reconcile_undo (statement TEXT NOT NULL)"); err != nil {

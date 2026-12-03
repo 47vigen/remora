@@ -630,6 +630,10 @@ func (c costSink) Price(row bifrost.Log) store.RequestCost {
 	return c.pricer.Price(row)
 }
 
+func (c costSink) RequestCosts(ctx context.Context, ids []string) (map[string]store.RequestCost, error) {
+	return c.store.RequestCosts(ctx, ids)
+}
+
 func (c costSink) RecordCosts(ctx context.Context, rows []store.RequestCost) error {
 	return c.store.RecordCosts(ctx, rows)
 }

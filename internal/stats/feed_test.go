@@ -67,6 +67,9 @@ func (noopSink) Price(row bifrost.Log) store.RequestCost {
 	}
 }
 
+func (noopSink) RequestCosts(context.Context, []string) (map[string]store.RequestCost, error) {
+	return nil, nil
+}
 func (noopSink) RecordCosts(context.Context, []store.RequestCost) error { return nil }
 func (noopSink) PruneRequestCost(context.Context, time.Time) error      { return nil }
 
@@ -219,6 +222,10 @@ func (r *recordingSink) Price(row bifrost.Log) store.RequestCost {
 	}
 }
 
+func (r *recordingSink) RequestCosts(_ context.Context, _ []string) (map[string]store.RequestCost, error) {
+	return nil, nil
+}
+
 func (r *recordingSink) RecordCosts(ctx context.Context, rows []store.RequestCost) error {
 	r.mu.Lock()
 	r.recorded = append(r.recorded, rows...)
@@ -315,6 +322,10 @@ type realCostSink struct {
 
 func (r realCostSink) Price(row bifrost.Log) store.RequestCost { return r.pricer.Price(row) }
 
+func (r realCostSink) RequestCosts(ctx context.Context, ids []string) (map[string]store.RequestCost, error) {
+	return r.store.RequestCosts(ctx, ids)
+}
+
 func (r realCostSink) RecordCosts(ctx context.Context, rows []store.RequestCost) error {
 	return r.store.RecordCosts(ctx, rows)
 }
@@ -383,15 +394,21 @@ func TestFeedReplayDoesNotDoubleDaily(t *testing.T) {
 
 type retryTestSink struct {
 	realCostSink
-	calls  atomic.Int32
-	onCall func(n int32)
+	recordCalls atomic.Int32
+	lookupCalls atomic.Int32
+	onLookup    func(n int32)
+}
+
+func (r *retryTestSink) RequestCosts(ctx context.Context, ids []string) (map[string]store.RequestCost, error) {
+	n := r.lookupCalls.Add(1)
+	if r.onLookup != nil {
+		r.onLookup(n)
+	}
+	return r.realCostSink.RequestCosts(ctx, ids)
 }
 
 func (r *retryTestSink) RecordCosts(ctx context.Context, rows []store.RequestCost) error {
-	n := r.calls.Add(1)
-	if r.onCall != nil {
-		r.onCall(n)
-	}
+	r.recordCalls.Add(1)
 	return r.realCostSink.RecordCosts(ctx, rows)
 }
 
@@ -406,7 +423,7 @@ func TestFeedRetriesAfterRollupFailure(t *testing.T) {
 
 		sink := &retryTestSink{
 			realCostSink: realCostSink{pricer: pricer, store: mainStore},
-			onCall: func(n int32) {
+			onLookup: func(n int32) {
 				if n == 2 {
 					_, _ = s.db.ExecContext(ctx, `DROP TRIGGER fail_once`)
 				}
@@ -422,8 +439,11 @@ func TestFeedRetriesAfterRollupFailure(t *testing.T) {
 
 		backfill(ctx, s, src, at.Add(time.Minute), time.Nanosecond, sink, slog.New(slog.DiscardHandler))
 
-		if got := sink.calls.Load(); got != 2 {
-			t.Fatalf("RecordCosts calls = %d, want 2", got)
+		if got := sink.lookupCalls.Load(); got != 2 {
+			t.Fatalf("RequestCosts calls = %d, want 2", got)
+		}
+		if got := sink.recordCalls.Load(); got != 1 {
+			t.Fatalf("RecordCosts calls = %d, want 1 (retry reuses persisted request_cost)", got)
 		}
 		daily, err := mainStore.DailyCosts(ctx, "", "")
 		must(t, err)
@@ -436,4 +456,60 @@ func TestFeedRetriesAfterRollupFailure(t *testing.T) {
 			t.Fatalf("rollup requests after retry = %d, want 2", res.Summary.Requests)
 		}
 	})
+}
+
+func TestFeedRebuildReusesPersistedCosts(t *testing.T) {
+	ctx := t.Context()
+	mainStore, err := store.Open(ctx, filepath.Join(t.TempDir(), "remora.db"))
+	must(t, err)
+	t.Cleanup(func() { must(t, mainStore.Close()) })
+
+	cat := prices.NewCatalog([]store.CatalogEntry{
+		{Source: "openai", Model: "gpt-x1", Input: 2, Output: 8},
+	})
+	pricer := cost.New(cost.Deps{
+		Billings:  mainStore.Billings,
+		Overrides: mainStore.PriceOverrides,
+		Catalog:   func() *prices.Catalog { return cat },
+	})
+	must(t, pricer.Refresh(ctx))
+	sink := realCostSink{pricer: pricer, store: mainStore}
+
+	at := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	usage := &bifrost.TokenUsage{PromptTokens: 1000, CompletionTokens: 100, TotalTokens: 1100}
+	src := &feedLogs{rows: []bifrost.Log{
+		{ID: "m1", Timestamp: at, Status: "success", Provider: "up-a", Model: "gpt-x1", SelectedKeyID: "k1", TokenUsage: usage},
+	}}
+
+	statsPath := filepath.Join(t.TempDir(), "stats.db")
+	s, err := Open(ctx, statsPath)
+	must(t, err)
+	backfill(ctx, s, src, at.Add(time.Minute), time.Nanosecond, sink, slog.New(slog.DiscardHandler))
+	firstRes, err := s.Query(ctx, at, at.Add(time.Minute), 0, nil)
+	must(t, err)
+	must(t, s.Close())
+	if firstRes.Summary.ActualUSD <= 0 {
+		t.Fatalf("initial metered actual = %v, want > 0", firstRes.Summary.ActualUSD)
+	}
+
+	// Switch provider up-a to free, then rebuild stats.db.
+	must(t, mainStore.Write(ctx, func(tx *store.Tx) error {
+		return tx.SetBillings(ctx, []store.Billing{{Provider: "up-a", Mode: "free"}})
+	}))
+	must(t, pricer.Refresh(ctx))
+
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(statsPath + suffix)
+	}
+	s = openTestStore(t, statsPath)
+	backfill(ctx, s, src, at.Add(time.Minute), time.Nanosecond, sink, slog.New(slog.DiscardHandler))
+
+	rebuilt, err := s.Query(ctx, at, at.Add(time.Minute), 0, nil)
+	must(t, err)
+	if math.Abs(rebuilt.Summary.ActualUSD-firstRes.Summary.ActualUSD) > 1e-12 {
+		t.Fatalf("rebuilt actual = %v, want persisted %v", rebuilt.Summary.ActualUSD, firstRes.Summary.ActualUSD)
+	}
+	if math.Abs(rebuilt.Summary.SavingUSD-firstRes.Summary.SavingUSD) > 1e-12 {
+		t.Fatalf("rebuilt saving = %v, want persisted %v", rebuilt.Summary.SavingUSD, firstRes.Summary.SavingUSD)
+	}
 }

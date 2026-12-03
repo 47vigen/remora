@@ -726,3 +726,34 @@ func TestStatsSubscriptionFee(t *testing.T) {
 	sMetered, _ := getStats(t, env, "/api/stats?"+qRange)
 	assertFloat("codex metered fees_usd", sMetered.Summary["fees_usd"], 1.0)
 }
+
+func TestStatsSubscriptionFeeRetainsZeroRequestGroup(t *testing.T) {
+	ctx := t.Context()
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	t1 := t0.Add(3 * 24 * time.Hour)
+	env := newStatsEnv(t) // no requests in range
+	env.server.now = func() time.Time { return t1 }
+
+	pricer := cost.New(cost.Deps{
+		Billings: func(context.Context) ([]store.Billing, error) {
+			return []store.Billing{
+				{Provider: "codex", Mode: string(cost.ModeSubscription), MonthlyFeeUSD: new(30.0)},
+			}, nil
+		},
+	})
+	if err := pricer.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	env.server.d.Pricer = pricer
+
+	q := "from=" + t0.Format(time.RFC3339) + "&to=" + t1.Format(time.RFC3339)
+	s, raw := getStats(t, env, "/api/stats?"+q+"&group_by=provider&groups_only=true")
+	if len(s.Groups) != 1 || s.Groups[0].Name != "codex" {
+		t.Fatalf("groups_only with zero requests = %s, want codex group", raw)
+	}
+	if math.Abs(s.Groups[0].Summary["fees_usd"].(float64)-3.0) > 1e-9 ||
+		math.Abs(s.Groups[0].Summary["actual_cost_usd"].(float64)-3.0) > 1e-9 ||
+		math.Abs(s.Groups[0].Summary["saving_usd"].(float64)-(-3.0)) > 1e-9 {
+		t.Fatalf("codex zero-request group = %s", raw)
+	}
+}

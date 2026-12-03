@@ -147,3 +147,21 @@ func TestNormalizeCollisionDeterministic(t *testing.T) {
 		}
 	}
 }
+
+func TestFindPreservesExactModelID(t *testing.T) {
+	cat := NewCatalog([]store.CatalogEntry{
+		{Source: "openai", Model: "gpt-x-20251101", Input: 10, Output: 20},
+		{Source: "openai", Model: "gpt-x", Input: 2, Output: 8},
+	})
+	for _, query := range []string{"gpt-x-20251101", "openai/gpt-x-20251101", "OpenAI/GPT-X-20251101"} {
+		p, ref, ok := cat.Find(query)
+		if !ok || p.Input != 10 || p.Output != 20 || ref != "openai/gpt-x-20251101" {
+			t.Errorf("Find(%q) = (%+v, %q, %v), want (10/20, openai/gpt-x-20251101, true)", query, p, ref, ok)
+		}
+	}
+	// Unknown snapshot date still falls back to normalized base model.
+	p, ref, ok := cat.Find("gpt-x-20250101")
+	if !ok || p.Input != 2 || p.Output != 8 || ref != "openai/gpt-x" {
+		t.Errorf("Find(gpt-x-20250101) = (%+v, %q, %v), want (2/8, openai/gpt-x, true)", p, ref, ok)
+	}
+}

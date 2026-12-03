@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 
 	"github.com/47vigen/remora/internal/store"
 )
@@ -186,11 +187,33 @@ func (c *Catalog) lookup(source, model string) (catalogHit, bool) {
 	return catalogHit{}, false
 }
 
-// Find searches Makers in order for model's normalized id, then retries with a trailing -NNNN snapshot suffix dropped.
+// Find searches Makers in order for an exact model ID match first (preserving dated snapshots), then for the
+// normalized id, then retries with a trailing -NNNN snapshot suffix dropped.
 // ref is "<source>/<model>" using the matched catalogue entry's raw id.
 func (c *Catalog) Find(model string) (p Price, ref string, ok bool) {
 	if c == nil {
 		return Price{}, "", false
+	}
+	if raw := strings.TrimSpace(model); raw != "" {
+		trimmed := raw
+		if i := strings.LastIndex(trimmed, "/"); i >= 0 {
+			trimmed = trimmed[i+1:]
+		}
+		lower := strings.ToLower(trimmed)
+		for _, maker := range Makers {
+			idx := c.sources[maker]
+			if idx == nil {
+				continue
+			}
+			for _, candidate := range []string{raw, trimmed, lower} {
+				if candidate == "" {
+					continue
+				}
+				if hit, ok := idx.raw[candidate]; ok {
+					return hit.price, maker + "/" + hit.model, true
+				}
+			}
+		}
 	}
 	norm := Normalize(model)
 	if norm == "" {

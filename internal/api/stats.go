@@ -122,11 +122,14 @@ func (s *Server) stats(ctx context.Context, from, to time.Time, filter func(stat
 	}
 	byProvider := gen.GetStatsParamsGroupBy(groupBy) == gen.GetStatsParamsGroupByProvider
 	for i, m := range members {
-		if st := res.Groups[i]; st.Requests > 0 {
+		st := res.Groups[i]
+		var fee float64
+		if byProvider && !scope.filtered && (scope.provider == "" || scope.provider == m.name) {
+			fee = s.proratedFee(m.name, days)
+		}
+		if st.Requests > 0 || fee > 0 {
 			gs := summary(st)
-			if byProvider && !scope.filtered && (scope.provider == "" || scope.provider == m.name) {
-				addFees(&gs, s.proratedFee(m.name, days))
-			}
+			addFees(&gs, fee)
 			out.Groups = append(out.Groups, gen.StatsGroup{Name: m.name, Label: m.label, Summary: gs})
 		}
 	}

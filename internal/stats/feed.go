@@ -23,6 +23,7 @@ const (
 // CostSink prices terminal request log rows and persists them in the main store.
 type CostSink interface {
 	Price(bifrost.Log) store.RequestCost
+	RequestCosts(ctx context.Context, ids []string) (map[string]store.RequestCost, error)
 	RecordCosts(ctx context.Context, rows []store.RequestCost) error
 	PruneRequestCost(ctx context.Context, before time.Time) error
 }
@@ -233,16 +234,38 @@ func waitFeed(ctx context.Context, delay time.Duration) bool {
 	}
 }
 
-// commit replaces the three ingest call sites. Main store first: RecordCosts is idempotent
-// on the log id, so a rollup failure retried after it never double-counts cost_daily.
+// commit replaces the three ingest call sites. Existing persisted request_cost rows are reused so a stats.db
+// rebuild never diverges from request_cost and cost_daily after a billing, override, or catalogue change. New rows
+// go to the main store first: RecordCosts is idempotent on log_id, so a retry after a rollup failure never
+// double-counts cost_daily.
 func commit(ctx context.Context, s *Store, costs CostSink, rows []bifrost.Log, cursor string, pos Cursor) error {
+	var existing map[string]store.RequestCost
+	if costs != nil {
+		ids := make([]string, 0, len(rows))
+		for _, r := range rows {
+			if terminal(r.Status) && r.ID != "" {
+				ids = append(ids, r.ID)
+			}
+		}
+		if len(ids) > 0 {
+			var err error
+			existing, err = costs.RequestCosts(ctx, ids)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	batch := make([]Row, 0, len(rows))
 	priced := make([]store.RequestCost, 0, len(rows))
 	for _, r := range rows {
 		row := Row{Log: r}
 		if terminal(r.Status) && costs != nil {
-			row.Cost = costs.Price(r)
-			priced = append(priced, row.Cost)
+			if saved, ok := existing[r.ID]; ok {
+				row.Cost = saved
+			} else {
+				row.Cost = costs.Price(r)
+				priced = append(priced, row.Cost)
+			}
 		}
 		batch = append(batch, row)
 	}
