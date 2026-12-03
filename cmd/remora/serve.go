@@ -380,6 +380,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 		Tail:        liveTail,
 		Audit:       st,
 		Auth:        authSvc,
+		Redact:      st.RedactSecretsOr,
 		Log:         logger,
 	})
 	mgmtH := mgmt.Handler()
@@ -397,6 +398,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 	px.Picker = picker
 	px.Cooler, px.MaxAliasDepth = cooler, rec.MaxDepth
 	px.Charges = surplusCharges
+	px.Redact = st.RedactSecretsOr
 	// The OAuth engine's members are served as "remora-oauth/<name>/<model>"; clients see "<name>/<model>".
 	px.OnResponse(proxy.ServedByHook(cliproxyapi.UserRef))
 	mux.Handle("/v1/", px)

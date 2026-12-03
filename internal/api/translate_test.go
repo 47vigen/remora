@@ -291,3 +291,28 @@ func TestSubscriptionModelsCached(t *testing.T) {
 		t.Fatalf("antigravity LogModels calls across error+recovery = %d, want 2", n)
 	}
 }
+
+func TestScrubErrorTextRedactsStoredSecret(t *testing.T) {
+	const secret = "upstream-key-123"
+	redact := strings.NewReplacer(secret, "[redacted]", "bifrost-secret", "[redacted]").Replace
+	s := New(Deps{Names: &fakeNames{}, Redact: redact})
+	ctx := context.Background()
+
+	e := s.toEntry(ctx, bifrost.Log{
+		ID: "e1", Provider: "openrouter", Model: "m", Status: "error",
+		ErrorDetails: errDetails("bifrost: bad key " + secret + " and bifrost-secret"),
+	}, "", nil)
+	if e.Error == nil || *e.Error != "gateway: bad key [redacted] and [redacted]" {
+		t.Fatalf("redacted e.Error = %v, want %q", deref(e.Error), "gateway: bad key [redacted] and [redacted]")
+	}
+
+	// Nil Redact keeps existing Scrub behavior.
+	sNoRedact := New(Deps{Names: &fakeNames{}})
+	e2 := sNoRedact.toEntry(ctx, bifrost.Log{
+		ID: "e2", Provider: "openrouter", Model: "m", Status: "error",
+		ErrorDetails: errDetails("bifrost: bad key " + secret),
+	}, "", nil)
+	if e2.Error == nil || *e2.Error != "gateway: bad key "+secret {
+		t.Fatalf("nil Redact e.Error = %v, want %q", deref(e2.Error), "gateway: bad key "+secret)
+	}
+}

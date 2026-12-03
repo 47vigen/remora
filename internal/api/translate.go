@@ -203,7 +203,11 @@ func (s *Server) toEntryWithKeys(ctx context.Context, l bifrost.Log, rootAlias s
 		e.StatusCode = &code
 	}
 	if msg := errorMessage(l.ErrorDetails); msg != "" {
-		e.Error = new(Scrub(proxy.TranslateModelError(msg, t.Provider+"/"+t.Model)))
+		text := proxy.TranslateModelError(msg, t.Provider+"/"+t.Model)
+		if s.d.Redact != nil {
+			text = s.d.Redact(text)
+		}
+		e.Error = new(Scrub(text))
 	}
 	return e
 }

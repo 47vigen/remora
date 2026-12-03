@@ -65,6 +65,8 @@ type Proxy struct {
 	MaxAliasDepth int
 	// Charges, when set, receives Surplus charge metadata and body-completion events for served responses.
 	Charges ChargeSink
+	// Redact, when set, masks stored secrets in client-facing error bodies and SSE error events.
+	Redact func(string) string
 }
 
 // New returns a Proxy in front of the front door at upstream (its inference routes), reading keys and aliases from
@@ -489,6 +491,7 @@ func (p *Proxy) modifyResponse(resp *http.Response) (err error) {
 	switch {
 	case isEventStream(resp.Header):
 		stream := newSSEScrubber(resp.Body, info.shape)
+		stream.redact = p.Redact
 		if probe != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			stream.probeError = &info.probeStreamError
 		}
@@ -496,7 +499,7 @@ func (p *Proxy) modifyResponse(resp *http.Response) (err error) {
 		resp.Header.Del("Content-Length")
 		resp.ContentLength = -1
 	case resp.StatusCode >= http.StatusBadRequest:
-		if rerr := rewriteErrorBody(resp, info.shape); rerr != nil {
+		if rerr := rewriteErrorBody(resp, info.shape, p.Redact); rerr != nil {
 			return rerr
 		}
 	case isJSON(resp.Header):

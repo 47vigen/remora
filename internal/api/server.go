@@ -44,6 +44,7 @@ type Deps struct {
 	Tail        *bifrost.Tail                                                     // the one poller following it, fanned out to live log viewers
 	Audit       *store.Store
 	Auth        *auth.Service
+	Redact      func(string) string // masks stored secrets in scrubbed error text, optional
 	Log         *slog.Logger
 
 	liveBuffer, liveBacklog int // a positive buffer overrides both live log queue sizes

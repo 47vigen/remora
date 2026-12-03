@@ -204,3 +204,137 @@ func TestScrubEngineDebugOutput(t *testing.T) {
 		})
 	}
 }
+
+func TestScrubErrorBodyRedactsStoredSecret(t *testing.T) {
+	const (
+		secret        = "upstream-key-123"
+		quotedValue   = `fake-upstream-"key"\123`
+		chatReqBody   = `{"model":"up-a/m","messages":[{"role":"user","content":"hi"}]}`
+		streamReqBody = `{"model":"up-a/m","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+	)
+	redact := strings.NewReplacer(quotedValue, "[redacted]", secret, "[redacted]").Replace
+
+	call := func(t *testing.T, f *fixture, body string) (int, []byte) {
+		t.Helper()
+		res := f.do(t, http.MethodPost, "/v1/chat/completions", keyFull, "application/json", []byte(body), nil)
+		return res.StatusCode, res.Body
+	}
+
+	t.Run("json error body redacts secret and keeps valid json", func(t *testing.T) {
+		f := newFixture(t)
+		f.px.Redact = redact
+		f.upstream(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":{"message":"bad key `+secret+`"}}`)
+		})
+		code, got := call(t, f, chatReqBody)
+		if code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", code)
+		}
+		if !json.Valid(got) {
+			t.Fatalf("body is not valid JSON: %s", got)
+		}
+		var parsed struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(got, &parsed); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if parsed.Error.Message != "bad key [redacted]" {
+			t.Fatalf("message = %q, want %q", parsed.Error.Message, "bad key [redacted]")
+		}
+	})
+
+	t.Run("json error body with metacharacters in secret keeps valid json", func(t *testing.T) {
+		f := newFixture(t)
+		f.px.Redact = redact
+		f.upstream(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			b, _ := json.Marshal(map[string]any{"error": map[string]any{"message": "bad key " + quotedValue}})
+			_, _ = w.Write(b)
+		})
+		_, got := call(t, f, chatReqBody)
+		if !json.Valid(got) {
+			t.Fatalf("body is not valid JSON: %s", got)
+		}
+		if strings.Contains(string(got), "123") || !strings.Contains(string(got), "[redacted]") {
+			t.Fatalf("body = %s, want secret redacted", got)
+		}
+	})
+
+	t.Run("error body without secret is byte-identical", func(t *testing.T) {
+		f := newFixture(t)
+		f.px.Redact = redact
+		const rawBody = "{\n  \"error\" : { \"message\": \"rate limit exceeded\" }\n}"
+		f.upstream(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, rawBody)
+		})
+		_, got := call(t, f, chatReqBody)
+		if string(got) != rawBody {
+			t.Fatalf("body = %q, want byte-identical %q", got, rawBody)
+		}
+	})
+
+	t.Run("nil Redact preserves existing behavior", func(t *testing.T) {
+		f := newFixture(t)
+		// f.px.Redact is nil
+		f.upstream(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":{"message":"bifrost bad key `+secret+`"}}`)
+		})
+		_, got := call(t, f, chatReqBody)
+		const want = `{"error":{"message":"remora bad key ` + secret + `"}}`
+		if string(got) != want {
+			t.Fatalf("body = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("sse error event is redacted while success sse event is untouched", func(t *testing.T) {
+		f := newFixture(t)
+		f.px.Redact = redact
+		okChunk := "data: {\"id\":\"c\",\"choices\":[{\"delta\":{\"content\":\"echo " + secret + "\"}}]}\n\n"
+		okChunkWithErrorWord := "data: {\"id\":\"c2\",\"choices\":[{\"delta\":{\"content\":\"\\\"error\\\" " + secret + "\"}}]}\n\n"
+		errEvent := "data: {\"error\":{\"message\":\"bad key " + secret + "\"}}\n\n"
+		nativeErrEvent := "data: {\"error\":{\"is_bifrost_error\":true,\"error\":{\"message\":\"bad key " + secret + "\"}}}\n\n"
+		doneLine := "data: [DONE]\n\n"
+		f.upstream(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, okChunk+okChunkWithErrorWord+errEvent+nativeErrEvent+doneLine)
+		})
+		code, got := call(t, f, streamReqBody)
+		if code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", code)
+		}
+		want := okChunk + okChunkWithErrorWord +
+			"data: {\"error\":{\"message\":\"bad key [redacted]\"}}\n\n" +
+			"data: {\"error\":{\"message\":\"bad key [redacted]\",\"type\":null,\"code\":null,\"param\":null}}\n\n" +
+			doneLine
+		if string(got) != want {
+			t.Fatalf("stream = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("success json body is untouched", func(t *testing.T) {
+		f := newFixture(t)
+		f.px.Redact = redact
+		const okBody = `{"id":"x","choices":[{"message":{"content":"the key is ` + secret + `"}}]}`
+		f.upstream(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, okBody)
+		})
+		code, got := call(t, f, chatReqBody)
+		if code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", code)
+		}
+		if string(got) != okBody {
+			t.Fatalf("success body = %q, want untouched %q", got, okBody)
+		}
+	})
+}

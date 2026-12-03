@@ -49,6 +49,66 @@ var (
 	logKeys = regexp.MustCompile(`(?i:\bBearer)[ \t]+(?:[A-Za-z0-9._~+/-]|\[redacted\])+=*|\bsk-(?:[A-Za-z0-9_-]|\[redacted\])+`)
 )
 
+// scrubWith applies redact (when non-nil) before scrub, preserving JSON validity when b is valid JSON.
+func scrubWith(b []byte, redact func(string) string) []byte {
+	if redact != nil {
+		b = redactBytes(b, redact)
+	}
+	return scrub(b)
+}
+
+// redactBytes runs redact over b, preserving JSON string escaping when b is valid JSON and returning b
+// unchanged when redact makes no changes.
+func redactBytes(b []byte, redact func(string) string) []byte {
+	if !json.Valid(b) {
+		if r := redact(string(b)); r != string(b) {
+			return []byte(r)
+		}
+		return b
+	}
+	var out []byte
+	last := 0
+	for i := 0; i < len(b); {
+		j := bytes.IndexByte(b[i:], '"')
+		if j < 0 {
+			break
+		}
+		start := i + j
+		end := skipString(b, start)
+		if end < 0 {
+			return b
+		}
+		i = end
+		rawStr := b[start+1 : end-1]
+		var s string
+		if bytes.IndexByte(rawStr, '\\') >= 0 {
+			if err := json.Unmarshal(b[start:end], &s); err != nil {
+				continue
+			}
+		} else {
+			s = string(rawStr)
+		}
+		r := redact(s)
+		if r == s {
+			continue
+		}
+		enc, err := encodeJSON(r)
+		if err != nil {
+			continue
+		}
+		if out == nil {
+			out = make([]byte, 0, len(b))
+		}
+		out = append(out, b[last:start]...)
+		out = append(out, enc...)
+		last = end
+	}
+	if out == nil {
+		return b
+	}
+	return append(out, b[last:]...)
+}
+
 // scrub replaces engine names with "remora" and engine key values with "[redacted]". The replacements are plain
 // ASCII without quotes or backslashes, so a JSON document stays valid.
 func scrub(b []byte) []byte {
@@ -156,8 +216,9 @@ func isEventStream(h http.Header) bool {
 }
 
 // rewriteErrorBody reads an error body (at most maxErrorBody), maps the front door's native envelope to the
-// route's error shape, scrubs engine words from any other body, and replaces a larger body with remora's own error.
-func rewriteErrorBody(resp *http.Response, s shape) error {
+// route's error shape, scrubs engine words and stored secrets from any other body, and replaces a larger body
+// with remora's own error.
+func rewriteErrorBody(resp *http.Response, s shape, redact func(string) string) error {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody+1))
 	_ = resp.Body.Close()
 	if err != nil {
@@ -167,11 +228,11 @@ func rewriteErrorBody(resp *http.Response, s shape) error {
 	if len(raw) > maxErrorBody {
 		out = errUpstreamBody(resp.StatusCode).body(s)
 		resp.Header.Set("Content-Type", "application/json")
-	} else if mapped, ok := mapNativeError(raw, s, errorTarget(resp)); ok {
+	} else if mapped, ok := mapNativeError(raw, s, errorTarget(resp), redact); ok {
 		out = mapped
 		resp.Header.Set("Content-Type", "application/json")
 	} else {
-		out = scrub(raw)
+		out = scrubWith(raw, redact)
 	}
 	resp.Header.Del("Content-Encoding")
 	resp.Header.Set("Content-Length", strconv.Itoa(len(out)))
@@ -249,7 +310,7 @@ func (n nativeError) typeName() string {
 // mapNativeError turns the front door's error envelope into the error shape s, scrubbed: OpenAI's
 // {"error":{"message","type","code","param"}}, Anthropic's {"type":"error","error":{"type","message"}} or
 // TypeSafe's {"detail":{"error_type","message"}}.
-func mapNativeError(raw []byte, s shape, target string) ([]byte, bool) {
+func mapNativeError(raw []byte, s shape, target string, redact func(string) string) ([]byte, bool) {
 	n, ok := findNativeError(raw)
 	if !ok {
 		return nil, false
@@ -268,7 +329,7 @@ func mapNativeError(raw []byte, s shape, target string) ([]byte, bool) {
 	if err != nil {
 		return nil, false
 	}
-	return scrub(out), true
+	return scrubWith(out, redact), true
 }
 
 func orNull(r json.RawMessage) json.RawMessage {
@@ -301,13 +362,13 @@ func (s *sseScrubber) rewriteLine(line []byte) []byte {
 		mapped bool
 	)
 	if isErr {
-		out, mapped = mapNativeError(body, s.shape, "")
+		out, mapped = mapNativeError(body, s.shape, "", s.redact)
 	}
 	switch {
 	case mapped || isErr && isErrorEvent(body):
 		s.recordProbeError(body)
 		if !mapped {
-			out = stripExtraFields(scrub(body))
+			out = stripExtraFields(scrubWith(body, s.redact))
 		}
 	case extra:
 		if out = stripExtraFields(body); len(out) == len(body) {
@@ -354,6 +415,7 @@ func isErrorEvent(body []byte) bool {
 type sseScrubber struct {
 	src         io.ReadCloser
 	shape       shape
+	redact      func(string) string
 	probeError  *int // first error status, collected only for a half-open probe
 	br          *bufio.Reader
 	line        []byte // the current line, being assembled
