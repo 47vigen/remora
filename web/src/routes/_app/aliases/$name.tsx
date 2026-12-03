@@ -34,8 +34,9 @@ import {
 } from "../../../client/@tanstack/react-query.gen";
 import { AddCombo } from "../../../components/add-combo/AddCombo";
 import { ConfirmDelete } from "../../../components/confirm-delete/ConfirmDelete";
-import { PageHeader } from "../../../components/page-header/PageHeader";
+import { PageHeader, SectionLabel } from "../../../components/page-header/PageHeader";
 import { errorMessage } from "../../../lib/api";
+import { formatCost } from "../../../lib/chart";
 import { parseListSearch } from "../../../lib/list-search";
 import { invalidateOps } from "../../../lib/query";
 import { StrategyIcon, StrategyValue } from "../../../lib/routing";
@@ -118,6 +119,13 @@ function AliasEditor({ initial, original }: { initial: AliasDraft; original: str
     () => new Map(stats.data?.groups.map(({ name, summary }) => [name, 1 - summary.error_rate])),
     [stats.data],
   );
+  const aliasStats = useQuery({
+    ...getStatsOptions({ query: { alias: original ?? "" } }),
+    enabled: original !== undefined,
+    placeholderData: keepPreviousData,
+  });
+  const aliasSummary = aliasStats.data?.summary;
+  const aliasUnpriced = aliasSummary ? Math.max(aliasSummary.unpriced.actual, aliasSummary.unpriced.equivalent) : 0;
 
   const options = useMemo(() => {
     const sources: ModelSource[] = [
@@ -410,13 +418,45 @@ function AliasEditor({ initial, original }: { initial: AliasDraft; original: str
             </div>
           </fieldset>
         </Form>
-        <div className="lg:sticky lg:top-4">
+        <div className="flex flex-col gap-4 lg:sticky lg:top-4">
           <ChainPreview
             nodes={nodes}
             targets={preview.chain?.length}
             error={preview.error}
             isLoading={preview.isLoading}
           />
+          {original !== undefined && aliasSummary ? (
+            <section className="bg-surface border-border flex flex-col gap-3 rounded-sm border p-4">
+              <SectionLabel
+                aside={
+                  <Link href={`/logs?alias=${encodeURIComponent(original)}`} className="text-xs">
+                    View logs
+                  </Link>
+                }
+              >
+                Last 24 hours
+              </SectionLabel>
+              <dl className="grid grid-cols-3 gap-3">
+                <div className="flex flex-col gap-1">
+                  <dt className="label-caps text-muted">Actual</dt>
+                  <dd className="font-mono text-sm tabular-nums">{formatCost(aliasSummary.actual_cost_usd)}</dd>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <dt className="label-caps text-muted">At list price</dt>
+                  <dd className="font-mono text-sm tabular-nums">{formatCost(aliasSummary.equivalent_cost_usd)}</dd>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <dt className="label-caps text-muted">Saved</dt>
+                  <dd className="font-mono text-sm tabular-nums">{formatCost(aliasSummary.saving_usd)}</dd>
+                </div>
+              </dl>
+              {aliasUnpriced > 0 ? (
+                <p className="text-muted text-xs tabular-nums">
+                  {aliasUnpriced} {aliasUnpriced === 1 ? "request" : "requests"} unpriced
+                </p>
+              ) : null}
+            </section>
+          ) : null}
         </div>
       </div>
       <AlertDialog.Backdrop

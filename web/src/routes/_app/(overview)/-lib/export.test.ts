@@ -14,8 +14,8 @@ const group: StatsGroup = {
     total_tokens: 120,
     cost_usd: 0.5,
     actual_cost_usd: 0.5,
-    equivalent_cost_usd: 0.5,
-    saving_usd: 0,
+    equivalent_cost_usd: 1.2,
+    saving_usd: 0.7,
     fees_usd: 0,
     unpriced: { actual: 0, equivalent: 0 },
   },
@@ -33,7 +33,10 @@ test("overviewTokensToCSV, overviewCostToCSV and overviewLatencyToCSV are per pr
     headers: ["Provider", "Prompt tokens", "Completion tokens", "Total tokens"],
     rows: [["openrouter", 100, 20, 120]],
   });
-  expect(overviewCostToCSV([group])).toEqual({ headers: ["Provider", "Cost (USD)"], rows: [["openrouter", 0.5]] });
+  expect(overviewCostToCSV([group])).toEqual({
+    headers: ["Provider", "actual_cost_usd", "equivalent_cost_usd", "saving_usd"],
+    rows: [["openrouter", 0.5, 1.2, 0.7]],
+  });
   expect(overviewLatencyToCSV([group])).toEqual({
     headers: ["Provider", "p50 (ms)", "p95 (ms)"],
     rows: [["openrouter", 400, ""]],

@@ -12,6 +12,7 @@ import { SpecSheet } from "./SpecSheet";
 export function ProviderTraffic({ name }: { name: string }) {
   const stats = useQuery(getStatsOptions({ query: { provider: name } }));
   const s = stats.data?.summary;
+  const unpricedCount = s ? Math.max(s.unpriced.actual, s.unpriced.equivalent) : 0;
   return (
     <section className="flex flex-col gap-3">
       <SectionLabel
@@ -28,23 +29,36 @@ export function ProviderTraffic({ name }: { name: string }) {
           {errorMessage(stats.error)}
         </p>
       ) : s ? (
-        <SpecSheet>
-          <SpecSheet.Item label="Requests" mono>
-            {formatCompactNumber(s.requests, 1)}
-          </SpecSheet.Item>
-          <SpecSheet.Item label="Error rate" mono>
-            {s.requests > 0 ? `${((s.errors / s.requests) * 100).toFixed(1)}%` : "—"}
-          </SpecSheet.Item>
-          <SpecSheet.Item label="p95 latency" mono>
-            {s.latency_p95_ms == null ? "—" : formatLatency(s.latency_p95_ms)}
-          </SpecSheet.Item>
-          <SpecSheet.Item label="Tokens" mono>
-            {formatCompactNumber(s.total_tokens, 1)}
-          </SpecSheet.Item>
-          <SpecSheet.Item label="Cost" mono>
-            {formatCost(s.cost_usd)}
-          </SpecSheet.Item>
-        </SpecSheet>
+        <>
+          <SpecSheet>
+            <SpecSheet.Item label="Requests" mono>
+              {formatCompactNumber(s.requests, 1)}
+            </SpecSheet.Item>
+            <SpecSheet.Item label="Error rate" mono>
+              {s.requests > 0 ? `${((s.errors / s.requests) * 100).toFixed(1)}%` : "—"}
+            </SpecSheet.Item>
+            <SpecSheet.Item label="p95 latency" mono>
+              {s.latency_p95_ms == null ? "—" : formatLatency(s.latency_p95_ms)}
+            </SpecSheet.Item>
+            <SpecSheet.Item label="Tokens" mono>
+              {formatCompactNumber(s.total_tokens, 1)}
+            </SpecSheet.Item>
+            <SpecSheet.Item label="Actual" mono>
+              {formatCost(s.actual_cost_usd)}
+            </SpecSheet.Item>
+            <SpecSheet.Item label="At list price" mono>
+              {formatCost(s.equivalent_cost_usd)}
+            </SpecSheet.Item>
+            <SpecSheet.Item label="Saved" mono>
+              {formatCost(s.saving_usd)}
+            </SpecSheet.Item>
+          </SpecSheet>
+          {unpricedCount > 0 ? (
+            <p className="text-muted text-xs tabular-nums">
+              {unpricedCount} {unpricedCount === 1 ? "request" : "requests"} unpriced
+            </p>
+          ) : null}
+        </>
       ) : (
         <Skeleton className="h-20 w-full" />
       )}

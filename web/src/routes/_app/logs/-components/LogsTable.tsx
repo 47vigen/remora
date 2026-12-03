@@ -94,7 +94,17 @@ export function LogsTable({
                 >
                   {l.latencyMs !== undefined ? formatLatency(l.latencyMs) : "–"}
                 </Table.Cell>
-                <Table.Cell className={NUM}>{l.costUsd !== undefined ? formatCost(l.costUsd) : "–"}</Table.Cell>
+                <Table.Cell className={NUM}>
+                  {l.actualState === "unpriced" ? (
+                    <span className="text-muted">Unpriced</span>
+                  ) : l.actualCostUsd === null || l.actualState === null ? (
+                    "–"
+                  ) : l.actualState === "estimated" ? (
+                    <span title="Estimated from list prices">~{formatCost(l.actualCostUsd)}</span>
+                  ) : (
+                    formatCost(l.actualCostUsd)
+                  )}
+                </Table.Cell>
               </Table.Row>
             )}
           </Table.Body>

@@ -10,4 +10,6 @@ test("formatters", () => {
   expect(formatLatency(1500)).toBe("1.50s");
   expect(formatCost(0)).toBe("$0");
   expect(formatCost(0.004)).toBe("$0.0040");
+  expect(formatCost(-2.5)).toBe("-$2.50");
+  expect(formatCost(-0.004)).toBe("-$0.0040");
 });

@@ -1,5 +1,5 @@
-import type { Provider, StatsGroup, StatsSummary } from "../../../../client/types.gen";
-import { healthCounts, summarize } from "./overview";
+import type { Provider, StatsGroup, StatsPoint, StatsSummary } from "../../../../client/types.gen";
+import { breakdownRows, healthCounts, providerRows, seriesRows, summarize } from "./overview";
 
 const base: StatsSummary = {
   requests: 8000,
@@ -10,12 +10,12 @@ const base: StatsSummary = {
   prompt_tokens: 1_200_000,
   completion_tokens: 300_000,
   total_tokens: 1_500_000,
-  cost_usd: 1.234,
+  cost_usd: 9.99,
   actual_cost_usd: 1.234,
-  equivalent_cost_usd: 1.234,
-  saving_usd: 0,
+  equivalent_cost_usd: 3.5,
+  saving_usd: 2.266,
   fees_usd: 0,
-  unpriced: { actual: 0, equivalent: 0 },
+  unpriced: { actual: 2, equivalent: 1 },
 };
 
 test("summarize", () => {
@@ -26,7 +26,41 @@ test("summarize", () => {
     p95: "2.60s",
     tokens: "1.5M",
     cost: "$1.23",
+    actualCost: 1.234,
+    equivalentCost: 3.5,
+    saving: 2.266,
+    unpriced: { actual: 2, equivalent: 1 },
   });
+});
+
+test("breakdownRows, providerRows and seriesRows read actual_cost_usd", () => {
+  expect(breakdownRows([{ name: "up-a", summary: base }])).toEqual([
+    {
+      name: "up-a",
+      requests: 8000,
+      errorRate: 0.01,
+      totalTokens: 1_500_000,
+      actualCost: 1.234,
+      equivalentCost: 3.5,
+      saving: 2.266,
+      p95: 2600,
+    },
+  ]);
+  expect(providerRows([{ name: "up-a", summary: base }])[0]?.cost).toBe(1.234);
+  const pt: StatsPoint = {
+    time: "2026-10-14T10:00:00Z",
+    requests: 1,
+    errors: 0,
+    prompt_tokens: 10,
+    completion_tokens: 5,
+    total_tokens: 15,
+    cost_usd: 9.99,
+    actual_cost_usd: 0.25,
+    equivalent_cost_usd: 0.5,
+    saving_usd: 0.25,
+    unpriced: { actual: 0, equivalent: 0 },
+  };
+  expect(seriesRows([pt])[0]?.cost).toBe(0.25);
 });
 
 test("no traffic shows dashes, never NaN", () => {

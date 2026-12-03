@@ -166,3 +166,42 @@ test("the member row shows last-hour model success beside cooling", async () => 
   expect(from).toBeGreaterThanOrEqual(started - 3_600_000);
   expect(from).toBeLessThanOrEqual(Date.now() - 3_600_000);
 });
+
+test("the alias editor shows actual, list-price, and saved cost over the last 24 hours", async () => {
+  renderRoute("/aliases/fast", (_req, url) => {
+    if (url.pathname === "/api/aliases/fast") return Response.json(fast);
+    if (url.pathname === "/api/cooling") return Response.json(cooling);
+    if (url.pathname === "/api/aliases/compile") return Response.json({ targets: [] });
+    if (url.pathname === "/api/stats") {
+      if (url.searchParams.get("alias") === "fast") {
+        return Response.json({
+          summary: {
+            requests: 12,
+            errors: 0,
+            error_rate: 0,
+            prompt_tokens: 1000,
+            completion_tokens: 200,
+            total_tokens: 1200,
+            cost_usd: 1.5,
+            actual_cost_usd: 1.5,
+            equivalent_cost_usd: 4,
+            saving_usd: 2.5,
+            fees_usd: 0,
+            unpriced: { actual: 0, equivalent: 0 },
+          },
+          series: [],
+          groups: [],
+        });
+      }
+      return Response.json({ groups: [] });
+    }
+    if (["/api/providers", "/api/accounts", "/api/aliases"].includes(url.pathname))
+      return Response.json({ items: [], total: 0 });
+  });
+  expect(await screen.findByText("Actual")).toBeInTheDocument();
+  expect(screen.getByText("$1.50")).toBeInTheDocument();
+  expect(screen.getByText("At list price")).toBeInTheDocument();
+  expect(screen.getByText("$4.00")).toBeInTheDocument();
+  expect(screen.getByText("Saved")).toBeInTheDocument();
+  expect(screen.getByText("$2.50")).toBeInTheDocument();
+});

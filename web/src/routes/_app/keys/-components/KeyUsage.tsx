@@ -15,11 +15,14 @@ export function KeyUsage({
   logsHref: string;
 }) {
   const isEmpty = !totals?.requests;
+  const unpricedCount = totals ? Math.max(totals.unpriced.actual, totals.unpriced.equivalent) : 0;
   const figures: [string, string, string?][] = [
     ["Requests", formatCompactNumber(totals?.requests ?? 0)],
     ["Errors", formatCompactNumber(totals?.errors ?? 0), `${((totals?.error_rate ?? 0) * 100).toFixed(1)}%`],
     ["Tokens", formatCompactNumber(totals?.total_tokens ?? 0)],
-    ["Cost", formatCost(totals?.cost_usd ?? 0)],
+    ["Actual", formatCost(totals?.actual_cost_usd ?? 0)],
+    ["At list price", formatCost(totals?.equivalent_cost_usd ?? 0)],
+    ["Saved", formatCost(totals?.saving_usd ?? 0)],
   ];
   return (
     <section aria-label="Usage, last 24 hours" className="flex flex-col gap-3">
@@ -50,6 +53,11 @@ export function KeyUsage({
               </div>
             ))}
           </dl>
+          {unpricedCount > 0 ? (
+            <p className="text-muted text-xs tabular-nums">
+              {unpricedCount} {unpricedCount === 1 ? "request" : "requests"} unpriced
+            </p>
+          ) : null}
           {isEmpty ? <p className="text-muted text-sm">No requests in the last 24 hours.</p> : null}
         </>
       )}

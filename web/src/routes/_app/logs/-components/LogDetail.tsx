@@ -3,7 +3,7 @@ import { Alert, Button, Chip, Drawer, Spinner, Tabs, ToggleButton } from "@herou
 import { type ReactNode, useState } from "react";
 
 import { type ChatMessageContent, formatBody, formatTokens, getMessageFromContent } from "../-lib/format";
-import type { LogDetail as Detail, LogEntry } from "../../../../client";
+import type { CostState, LogDetail as Detail, LogEntry } from "../../../../client";
 import { CodeBlock } from "../../../../components/code-block/CodeBlock";
 import { ProviderIcon } from "../../../../components/provider-icon/ProviderIcon";
 import { StatusChip } from "../../../../components/status-chip/StatusChip";
@@ -84,6 +84,30 @@ function Excerpt({ label, text }: { label: string; text: string }) {
   );
 }
 
+function costStateLabel(state: CostState | null | undefined): string {
+  switch (state) {
+    case "exact":
+      return "Exact";
+    case "estimated":
+      return "Estimated from list prices";
+    case "unpriced":
+      return "Unpriced";
+    default:
+      return "";
+  }
+}
+
+function CostFactValue({ cost, state }: { cost: number | null; state: CostState | null }) {
+  if (state === "unpriced") return <span className="text-muted">Unpriced</span>;
+  if (cost === null || state === null) return <span>–</span>;
+  return (
+    <span className="flex flex-wrap items-baseline gap-2">
+      <span className="font-mono tabular-nums">{formatCost(cost)}</span>
+      <span className="text-muted text-xs">{costStateLabel(state)}</span>
+    </span>
+  );
+}
+
 function Overview({ log }: { log: Detail }) {
   const prompt = excerpt(log.request, "request");
   const reply = excerpt(log.response, "response");
@@ -108,8 +132,14 @@ function Overview({ log }: { log: Detail }) {
         <Fact label="Tokens">
           <span className="font-mono tabular-nums">{formatTokens(log.tokens.prompt, log.tokens.completion)}</span>
         </Fact>
-        <Fact label="Cost">
-          <span className="font-mono tabular-nums">{log.cost_usd !== undefined ? formatCost(log.cost_usd) : "–"}</span>
+        <Fact label="Actual">
+          <CostFactValue cost={log.actual_cost_usd} state={log.actual_state} />
+        </Fact>
+        <Fact label="At list price">
+          <CostFactValue cost={log.equivalent_cost_usd} state={log.equivalent_state} />
+        </Fact>
+        <Fact label="Saved">
+          <span className="font-mono tabular-nums">{log.saving_usd !== null ? formatCost(log.saving_usd) : "–"}</span>
         </Fact>
         <Fact label="Attempt">
           <span className="font-mono tabular-nums">{log.attempt}</span>
