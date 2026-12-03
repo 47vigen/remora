@@ -1,0 +1,29 @@
+{
+  "provider": {
+    "network_config": {
+      "base_url": "http://fakes:9090/u/a",
+      "default_request_timeout_in_seconds": 600,
+      "max_retries": 0,
+      "stream_idle_timeout_in_seconds": 300,
+      "allow_private_network": true
+    },
+    "concurrency_and_buffer_size": {
+      "concurrency": 1000,
+      "buffer_size": 5000
+    },
+    "custom_provider_config": {
+      "is_key_less": false,
+      "base_provider_type": "openai"
+    }
+  },
+  "key": {
+    "id": "k1",
+    "name": "k1",
+    "value": "test-key",
+    "models": [
+      "*"
+    ],
+    "weight": 1,
+    "enabled": true
+  }
+}

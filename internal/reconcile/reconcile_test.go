@@ -1829,3 +1829,107 @@ func TestSync_CostAliasSingletonPublishesChainForStickiness(t *testing.T) {
 		t.Errorf("published = %+v, want %+v", got["cheap"], want)
 	}
 }
+
+func TestSync_DisabledOrCoolingKeySentDisabled(t *testing.T) {
+	h := newHarness(t)
+	live := map[string]bool{"k-live": true, "k-cool": false, "k-dis": true}
+	h.rec.KeyLive = func(id string) bool { return live[id] }
+
+	h.write(t, func(ctx context.Context, tx *store.Tx) error {
+		if err := tx.PutProvider(ctx, custom("up-a")); err != nil {
+			return err
+		}
+		for _, k := range []store.ProviderKey{
+			{ID: "k-live", Provider: "up-a", Name: "live", Secret: "sk-live", Enabled: true},
+			{ID: "k-cool", Provider: "up-a", Name: "cool", Secret: "sk-cool", Enabled: true},
+			{ID: "k-dis", Provider: "up-a", Name: "dis", Secret: "sk-dis", Enabled: true, DisabledReason: "401 credential rejected"},
+		} {
+			if err := tx.PutProviderKey(ctx, k); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	h.sync(t)
+
+	for id, wantEnabled := range map[string]bool{"k-live": true, "k-cool": false, "k-dis": false} {
+		k, ok := h.eng.Key("up-a", id)
+		if !ok {
+			t.Fatalf("missing engine key %s", id)
+		}
+		if k.Enabled != wantEnabled {
+			t.Errorf("key %s Enabled = %v, want %v", id, k.Enabled, wantEnabled)
+		}
+	}
+
+	// Flipping KeyLive pushes exactly one UpdateKey.
+	h.eng.Mutations()
+	live["k-cool"] = true
+	h.sync(t)
+	got := h.eng.Mutations()
+	if len(got) != 1 || got[0].Op != "UpdateKey" {
+		t.Fatalf("mutations after KeyLive flip = %q, want [UpdateKey]", ops(got))
+	}
+	k := got[0].Arg.(bifrost.Key)
+	if k.ID != "k-cool" || !k.Enabled {
+		t.Errorf("UpdateKey = %+v, want k-cool Enabled=true", k)
+	}
+}
+
+func TestSync_StrategyChangeUpdatesProvider(t *testing.T) {
+	h := newHarness(t)
+	h.write(t, func(ctx context.Context, tx *store.Tx) error {
+		if err := tx.PutProvider(ctx, custom("up-a")); err != nil {
+			return err
+		}
+		return tx.PutProviderKey(ctx, store.ProviderKey{
+			ID: "up-a-key", Provider: "up-a", Name: "main", Secret: "sk-main", Enabled: true,
+		})
+	})
+	h.sync(t)
+	if p, ok := h.eng.Provider("up-a"); !ok || p.KeySelection != "" {
+		t.Fatalf("initial provider = (%+v, %v), want KeySelection \"\"", p, ok)
+	}
+
+	h.eng.Mutations()
+	h.write(t, func(ctx context.Context, tx *store.Tx) error {
+		p := custom("up-a")
+		p.KeyStrategy = alias.StrategyP2C
+		return tx.PutProvider(ctx, p)
+	})
+	h.sync(t)
+
+	got := h.eng.Mutations()
+	if len(got) != 1 || got[0].Op != "UpdateProvider" {
+		t.Fatalf("mutations after strategy change = %q, want [UpdateProvider]", ops(got))
+	}
+	if p := got[0].Arg.(bifrost.Provider); p.KeySelection != "p2c" {
+		t.Errorf("UpdateProvider KeySelection = %q, want p2c", p.KeySelection)
+	}
+
+	// Changing to priority with key priority 5 updates provider key_selection and key weight.
+	h.eng.Mutations()
+	p5 := 5
+	h.write(t, func(ctx context.Context, tx *store.Tx) error {
+		p := custom("up-a")
+		p.KeyStrategy = alias.StrategyPriority
+		if err := tx.PutProvider(ctx, p); err != nil {
+			return err
+		}
+		return tx.PutProviderKey(ctx, store.ProviderKey{
+			ID: "up-a-key", Provider: "up-a", Name: "main", Secret: "sk-main", Enabled: true, Priority: &p5,
+		})
+	})
+	h.sync(t)
+
+	got = h.eng.Mutations()
+	if !slices.Equal(ops(got), []string{"UpdateProvider up-a", "UpdateKey up-a-key"}) {
+		t.Fatalf("mutations after priority change = %q, want [UpdateProvider up-a, UpdateKey up-a-key]", ops(got))
+	}
+	if p := got[0].Arg.(bifrost.Provider); p.KeySelection != "priority" {
+		t.Errorf("UpdateProvider KeySelection = %q, want priority", p.KeySelection)
+	}
+	if k := got[1].Arg.(bifrost.Key); k.Weight != 6 {
+		t.Errorf("UpdateKey Weight = %v, want 6", k.Weight)
+	}
+}

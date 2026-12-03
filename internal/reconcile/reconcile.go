@@ -100,7 +100,9 @@ type Reconciler struct {
 	SonioxDeadline time.Duration
 	// SurplusBaseURL is the Surplus host root; "" = surplus.DefaultBaseURL.
 	SurplusBaseURL string
-	Log            *slog.Logger
+	// KeyLive reports whether a provider key is not cooling. Nil means every key is live.
+	KeyLive func(id string) bool
+	Log     *slog.Logger
 
 	syncMu       sync.Mutex // serializes engine passes, Change compensation and publication
 	lastForce    time.Time

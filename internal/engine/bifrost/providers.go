@@ -29,6 +29,7 @@ type Provider struct {
 	AllowedRequests      []string          // custom_provider_config.allowed_requests as {"<type>": true}; nil = omitted (all allowed)
 	RequestPathOverrides map[string]string // custom_provider_config.request_path_overrides; nil/empty = omitted
 	RequestTimeout       time.Duration     // network_config.default_request_timeout_in_seconds; 0 = 600 s
+	KeySelection         string            // network_config.key_selection; "" omitted
 }
 
 // Key is one upstream key of a provider. Value is write-only: lists leave it empty, and the engine refuses an update
@@ -36,6 +37,7 @@ type Provider struct {
 type Key struct {
 	ID, Name, Value string
 	Enabled         bool
+	Weight          float64 // 0 is sent as 1
 }
 
 type networkConfig struct {
@@ -44,6 +46,7 @@ type networkConfig struct {
 	MaxRetries                     int    `json:"max_retries"`
 	StreamIdleTimeoutInSeconds     int    `json:"stream_idle_timeout_in_seconds"`
 	AllowPrivateNetwork            bool   `json:"allow_private_network"`
+	KeySelection                   string `json:"key_selection,omitempty"`
 }
 
 type concurrencyAndBufferSize struct {
@@ -83,6 +86,7 @@ func providerWire(p Provider) providerBody {
 			MaxRetries:                     0,
 			StreamIdleTimeoutInSeconds:     streamIdleTimeoutSecond,
 			AllowPrivateNetwork:            p.AllowPrivateNetwork,
+			KeySelection:                   p.KeySelection,
 		},
 		ConcurrencyAndBufferSize: concurrencyAndBufferSize{Concurrency: providerConcurrency, BufferSize: providerBufferSize},
 	}
@@ -108,6 +112,7 @@ func providerFromWire(a providerAnswer) Provider {
 		BaseURL:             a.NetworkConfig.BaseURL,
 		AllowPrivateNetwork: a.NetworkConfig.AllowPrivateNetwork,
 		RequestTimeout:      time.Duration(a.NetworkConfig.DefaultRequestTimeoutInSeconds) * time.Second,
+		KeySelection:        a.NetworkConfig.KeySelection,
 	}
 	if cfg := a.CustomProviderConfig; cfg != nil {
 		p.BaseType = cfg.BaseProviderType
@@ -204,9 +209,10 @@ type keyBody struct {
 }
 
 type keyAnswer struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Enabled *bool  `json:"enabled"`
+	ID      string  `json:"id"`
+	Name    string  `json:"name"`
+	Weight  float64 `json:"weight"`
+	Enabled *bool   `json:"enabled"`
 }
 
 // errEngineReference rejects key values the engine would read as a reference instead of a literal: a value
@@ -220,7 +226,11 @@ func keyWire(provider string, k Key) (keyBody, error) {
 	if strings.HasPrefix(k.Value, "env.") || strings.HasPrefix(k.Value, "vault.") {
 		return keyBody{}, errEngineReference
 	}
-	return keyBody{ID: k.ID, Name: k.Name, Value: k.Value, Models: []string{"*"}, Weight: 1, Enabled: k.Enabled}, nil
+	w := k.Weight
+	if w == 0 {
+		w = 1
+	}
+	return keyBody{ID: k.ID, Name: k.Name, Value: k.Value, Models: []string{"*"}, Weight: w, Enabled: k.Enabled}, nil
 }
 
 // ListKeys returns a provider's keys without their values.
@@ -236,7 +246,7 @@ func (c *Client) ListKeys(ctx context.Context, provider string) ([]Key, error) {
 	}
 	keys := make([]Key, 0, len(out.Keys))
 	for _, a := range out.Keys {
-		keys = append(keys, Key{ID: a.ID, Name: a.Name, Enabled: a.Enabled == nil || *a.Enabled})
+		keys = append(keys, Key{ID: a.ID, Name: a.Name, Enabled: a.Enabled == nil || *a.Enabled, Weight: a.Weight})
 	}
 	return keys, nil
 }

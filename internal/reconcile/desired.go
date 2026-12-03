@@ -167,6 +167,7 @@ func (r *Reconciler) desired(ctx context.Context, tx *store.Tx, strict bool) (*d
 		byName[p.Name] = len(d.Providers)
 		d.Providers = append(d.Providers, desiredProvider{Provider: bp})
 	}
+	keysByProvider := map[string][]store.ProviderKey{}
 	for _, k := range keys {
 		if strings.HasPrefix(k.Secret, "env.") || strings.HasPrefix(k.Secret, "vault.") || k.Secret == "" {
 			return nil, invalid("provider %q key %q: the value must not be empty or start with \"env.\" or \"vault.\"", k.Provider, k.Name)
@@ -174,10 +175,26 @@ func (r *Reconciler) desired(ctx context.Context, tx *store.Tx, strict bool) (*d
 		if keyIDs[k.ID] {
 			return nil, invalid("provider key id %q is taken by an internal provider", k.ID)
 		}
-		i := byName[k.Provider]
-		// The key id is both the engine key's id and its name: the engine wants both unique across providers.
-		d.Providers[i].Keys = append(d.Providers[i].Keys, bifrost.Key{ID: k.ID, Name: k.ID, Value: k.Secret, Enabled: k.Enabled})
-		keyed[k.Provider] = true
+		keysByProvider[k.Provider] = append(keysByProvider[k.Provider], k)
+	}
+	for i, p := range providers {
+		pKeys := keysByProvider[p.Name]
+		if len(pKeys) == 0 {
+			continue
+		}
+		weights := KeyWeights(p.KeyStrategy, pKeys)
+		for _, k := range pKeys {
+			live := k.Enabled && k.DisabledReason == "" && (r.KeyLive == nil || r.KeyLive(k.ID))
+			// The key id is both the engine key's id and its name: the engine wants both unique across providers.
+			d.Providers[i].Keys = append(d.Providers[i].Keys, bifrost.Key{
+				ID:      k.ID,
+				Name:    k.ID,
+				Value:   k.Secret,
+				Weight:  weights[k.ID],
+				Enabled: live,
+			})
+		}
+		keyed[p.Name] = true
 	}
 	for _, ip := range r.Internal {
 		d.Providers = append(d.Providers, desiredProvider{Provider: ip.Provider, Keys: slices.Clone(ip.Keys)})
@@ -239,6 +256,9 @@ func (r *Reconciler) engineProvider(p store.Provider, reserved, internal map[str
 	case reserved[p.Name] || internal[p.Name]:
 		return bifrost.Provider{}, invalid("provider name %q is reserved for a subscription provider", p.Name)
 	}
+	if p.KeyStrategy != "" && !p.KeyStrategy.Valid() {
+		return bifrost.Provider{}, invalid("provider %q: unknown key strategy %q", p.Name, p.KeyStrategy)
+	}
 	bp := bifrost.Provider{Name: p.Name, BaseURL: engineBaseURL(p.BaseURL), AllowPrivateNetwork: p.AllowPrivateNetwork}
 	switch p.Kind {
 	case store.KindBuiltin:
@@ -267,12 +287,21 @@ func (r *Reconciler) engineProvider(p store.Provider, reserved, internal map[str
 			bp.BaseType = "typesafe"
 		}
 	case store.KindSoniox:
-		return r.engineSonioxProvider(p)
+		var err error
+		bp, err = r.engineSonioxProvider(p)
+		if err != nil {
+			return bifrost.Provider{}, err
+		}
 	case store.KindSurplus:
-		return r.engineSurplusProvider(p)
+		var err error
+		bp, err = r.engineSurplusProvider(p)
+		if err != nil {
+			return bifrost.Provider{}, err
+		}
 	default:
 		return bifrost.Provider{}, invalid("provider %q: kind %q is not supported", p.Name, p.Kind)
 	}
+	bp.KeySelection = EngineKeySelection(p.KeyStrategy)
 	return bp, nil
 }
 
