@@ -52,3 +52,36 @@ func TestScriptRequestsReset(t *testing.T) {
 		t.Fatalf("after reset recorded %d", len(got))
 	}
 }
+
+func TestScriptWithKey(t *testing.T) {
+	srv := httptest.NewServer(control.New(control.Defaults()).Handler())
+	t.Cleanup(srv.Close)
+
+	fakesctl.Script(t, srv.URL, "a", control.RouteOpenAIChat, control.Script{
+		Steps: []control.Step{{Status: http.StatusUnauthorized}}, Repeat: true,
+	}, fakesctl.Key("k-bad"))
+
+	doBearer := func(bearer string) int {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/u/a/v1/chat/completions",
+			strings.NewReader(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if code := doBearer("k-bad"); code != http.StatusUnauthorized {
+		t.Fatalf("k-bad status = %d, want 401", code)
+	}
+	if code := doBearer("k-good"); code != http.StatusOK {
+		t.Fatalf("k-good status = %d, want 200", code)
+	}
+}

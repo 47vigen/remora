@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -46,6 +47,7 @@ type RecordedRequest struct {
 type scriptKey struct {
 	upstream string
 	route    string
+	bearer   string
 }
 
 type scriptState struct {
@@ -107,7 +109,7 @@ func (s *Server) serveUpstream(route string) http.HandlerFunc {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 
-		step, ok := s.record(upstream, route, RecordedRequest{
+		step, ok := s.record(upstream, route, bearerToken(r.Header), RecordedRequest{
 			Route:  route,
 			Method: r.Method,
 			Path:   r.URL.Path,
@@ -128,13 +130,20 @@ func (s *Server) serveUpstream(route string) http.HandlerFunc {
 }
 
 // record stores the request and returns the scripted step to answer with,
-// if any.
-func (s *Server) record(upstream, route string, rec RecordedRequest) (Step, bool) {
+// if any. When bearer is non-empty, it prefers a script registered for that
+// bearer token before falling back to the upstream-wide route script.
+func (s *Server) record(upstream, route, bearer string, rec RecordedRequest) (Step, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.requests[upstream] = append(s.requests[upstream], rec)
 
-	st := s.scripts[scriptKey{upstream: upstream, route: route}]
+	var st *scriptState
+	if bearer != "" {
+		st = s.scripts[scriptKey{upstream: upstream, route: route, bearer: bearer}]
+	}
+	if st == nil {
+		st = s.scripts[scriptKey{upstream: upstream, route: route}]
+	}
 	if st == nil || len(st.script.Steps) == 0 {
 		return Step{}, false
 	}
@@ -219,7 +228,11 @@ func (s *Server) putScript(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("fake: decode script: %v", err))
 		return
 	}
-	key := scriptKey{upstream: r.PathValue("upstream"), route: route}
+	key := scriptKey{
+		upstream: r.PathValue("upstream"),
+		route:    route,
+		bearer:   r.URL.Query().Get("key"),
+	}
 	s.mu.Lock()
 	s.scripts[key] = &scriptState{script: script}
 	s.mu.Unlock()
@@ -259,4 +272,13 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(b)
+}
+
+func bearerToken(h http.Header) string {
+	auth := h.Get("Authorization")
+	const prefix = "Bearer "
+	if len(auth) > len(prefix) && strings.EqualFold(auth[:len(prefix)], prefix) {
+		return strings.TrimSpace(auth[len(prefix):])
+	}
+	return ""
 }

@@ -205,6 +205,78 @@ func TestScriptsAreIsolatedPerUpstream(t *testing.T) {
 	}
 }
 
+func doWithBearer(t *testing.T, method, url, bearer, body string) int {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode
+}
+
+func TestScriptPerBearer(t *testing.T) {
+	srv := newServer(t)
+
+	// Script upstream fallback (no key) to 429, and key "k2" to 401.
+	upstreamBody, err := json.Marshal(control.Script{
+		Steps: []control.Step{{Status: 429}}, Repeat: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, body := do(t, http.MethodPut, srv.URL+"/_control/upstreams/a/routes/"+control.RouteOpenAIChat, string(upstreamBody)); code != http.StatusNoContent {
+		t.Fatalf("put upstream script: %d %q", code, body)
+	}
+
+	keyBody, err := json.Marshal(control.Script{
+		Steps: []control.Step{{Status: 401}}, Repeat: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, body := do(t, http.MethodPut, srv.URL+"/_control/upstreams/a/routes/"+control.RouteOpenAIChat+"?key=k2", string(keyBody)); code != http.StatusNoContent {
+		t.Fatalf("put key script: %d %q", code, body)
+	}
+
+	chatURL := srv.URL + "/u/a/v1/chat/completions"
+	if code := doWithBearer(t, http.MethodPost, chatURL, "k2", "{}"); code != 401 {
+		t.Fatalf("bearer k2 got %d, want 401", code)
+	}
+	if code := doWithBearer(t, http.MethodPost, chatURL, "k1", "{}"); code != 429 {
+		t.Fatalf("bearer k1 got %d, want 429 (upstream script)", code)
+	}
+	if code := doWithBearer(t, http.MethodPost, chatURL, "", "{}"); code != 429 {
+		t.Fatalf("no bearer got %d, want 429 (upstream script)", code)
+	}
+
+	// On a route with no upstream script, a bearer without a key script falls back to the route default (501 here).
+	embBody, err := json.Marshal(control.Script{
+		Steps: []control.Step{{Status: 403}}, Repeat: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, body := do(t, http.MethodPut, srv.URL+"/_control/upstreams/a/routes/"+control.RouteOpenAIEmbeddings+"?key=k2", string(embBody)); code != http.StatusNoContent {
+		t.Fatalf("put emb key script: %d %q", code, body)
+	}
+	embURL := srv.URL + "/u/a/v1/embeddings"
+	if code := doWithBearer(t, http.MethodPost, embURL, "k2", "{}"); code != 403 {
+		t.Fatalf("emb bearer k2 got %d, want 403", code)
+	}
+	if code := doWithBearer(t, http.MethodPost, embURL, "k1", "{}"); code != 501 {
+		t.Fatalf("emb bearer k1 got %d, want 501 (route default)", code)
+	}
+}
+
 func TestRequestsRecorded(t *testing.T) {
 	srv := newServer(t)
 	if got := requests(t, srv.URL, "a"); len(got) != 0 {
