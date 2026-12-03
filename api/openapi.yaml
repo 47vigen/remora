@@ -1990,6 +1990,44 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ChainTarget"
+        cost:
+          $ref: "#/components/schemas/CostView"
+    CostView:
+      type: object
+      required: [mix, mix_source, members, reason]
+      properties:
+        mix:
+          $ref: "#/components/schemas/CostMix"
+        mix_source:
+          type: string
+          enum: [pinned, learned, default]
+        members:
+          type: array
+          items:
+            $ref: "#/components/schemas/CostMember"
+        pick:
+          type: string
+        reason:
+          type: string
+    CostMember:
+      type: object
+      required: [ref, state]
+      properties:
+        ref:
+          type: string
+        state:
+          type: string
+          enum: [priced, unpriced, cooling, no-sellers]
+        effective_usd_per_mtok:
+          type: number
+          format: double
+        discount_pct:
+          type: number
+          format: double
+        trend:
+          type: string
+        healthy_sellers:
+          type: integer
     Cooling:
       type: object
       required: [provider, model, until, reason, aliases]

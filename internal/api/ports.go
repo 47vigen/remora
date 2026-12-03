@@ -8,6 +8,7 @@ import (
 	"github.com/47vigen/remora/internal/alias"
 	"github.com/47vigen/remora/internal/config"
 	"github.com/47vigen/remora/internal/cost"
+	"github.com/47vigen/remora/internal/costroute"
 	"github.com/47vigen/remora/internal/engine/bifrost"
 	"github.com/47vigen/remora/internal/quota"
 	"github.com/47vigen/remora/internal/stats"
@@ -157,3 +158,10 @@ type Surplus interface {
 }
 
 var _ Surplus = (*surplus.Worker)(nil)
+
+// CostRanker explains how a cost alias ranks its members and which member a new session picks now.
+type CostRanker interface {
+	Explain(a alias.Alias, refs []string, cooling map[alias.Target]time.Time) costroute.View
+}
+
+var _ CostRanker = (*costroute.Ranker)(nil)

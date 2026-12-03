@@ -213,6 +213,30 @@ func (e ChangeOp) Valid() bool {
 	}
 }
 
+// Defines values for CostMemberState.
+const (
+	CostMemberStateCooling   CostMemberState = "cooling"
+	CostMemberStateNoSellers CostMemberState = "no-sellers"
+	CostMemberStatePriced    CostMemberState = "priced"
+	CostMemberStateUnpriced  CostMemberState = "unpriced"
+)
+
+// Valid indicates whether the value is a known member of the CostMemberState enum.
+func (e CostMemberState) Valid() bool {
+	switch e {
+	case CostMemberStateCooling:
+		return true
+	case CostMemberStateNoSellers:
+		return true
+	case CostMemberStatePriced:
+		return true
+	case CostMemberStateUnpriced:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CostState.
 const (
 	CostStateEstimated CostState = "estimated"
@@ -228,6 +252,27 @@ func (e CostState) Valid() bool {
 	case CostStateExact:
 		return true
 	case CostStateUnpriced:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CostViewMixSource.
+const (
+	Default CostViewMixSource = "default"
+	Learned CostViewMixSource = "learned"
+	Pinned  CostViewMixSource = "pinned"
+)
+
+// Valid indicates whether the value is a known member of the CostViewMixSource enum.
+func (e CostViewMixSource) Valid() bool {
+	switch e {
+	case Default:
+		return true
+	case Learned:
+		return true
+	case Pinned:
 		return true
 	default:
 		return false
@@ -608,6 +653,7 @@ type Alias struct {
 
 // AliasChain defines model for AliasChain.
 type AliasChain struct {
+	Cost    *CostView     `json:"cost,omitempty"`
 	Targets []ChainTarget `json:"targets"`
 }
 
@@ -799,6 +845,19 @@ type CoolingList struct {
 	Total int       `json:"total"`
 }
 
+// CostMember defines model for CostMember.
+type CostMember struct {
+	DiscountPct         *float64        `json:"discount_pct,omitempty"`
+	EffectiveUsdPerMtok *float64        `json:"effective_usd_per_mtok,omitempty"`
+	HealthySellers      *int            `json:"healthy_sellers,omitempty"`
+	Ref                 string          `json:"ref"`
+	State               CostMemberState `json:"state"`
+	Trend               *string         `json:"trend,omitempty"`
+}
+
+// CostMemberState defines model for CostMember.State.
+type CostMemberState string
+
 // CostMix Token-type shares for pricing a `cost` alias; each is non-negative and their sum must be above 0.
 type CostMix struct {
 	Cache float64 `json:"cache"`
@@ -808,6 +867,20 @@ type CostMix struct {
 
 // CostState defines model for CostState.
 type CostState string
+
+// CostView defines model for CostView.
+type CostView struct {
+	Members []CostMember `json:"members"`
+
+	// Mix Token-type shares for pricing a `cost` alias; each is non-negative and their sum must be above 0.
+	Mix       CostMix           `json:"mix"`
+	MixSource CostViewMixSource `json:"mix_source"`
+	Pick      *string           `json:"pick,omitempty"`
+	Reason    string            `json:"reason"`
+}
+
+// CostViewMixSource defines model for CostView.MixSource.
+type CostViewMixSource string
 
 // EngineVersion defines model for EngineVersion.
 type EngineVersion struct {

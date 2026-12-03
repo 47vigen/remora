@@ -13,6 +13,7 @@ import (
 
 	"github.com/47vigen/remora/internal/accounts"
 	"github.com/47vigen/remora/internal/alias"
+	"github.com/47vigen/remora/internal/costroute"
 	"github.com/47vigen/remora/internal/engine/bifrost"
 	"github.com/47vigen/remora/internal/quota"
 	"github.com/47vigen/remora/internal/store"
@@ -821,4 +822,19 @@ func (f *fakeSurplus) RefreshBalance(_ context.Context, provider string) bool {
 		return f.refreshOK[provider]
 	}
 	return true
+}
+
+type fakeCostRanker struct {
+	explainFn func(a alias.Alias, refs []string, cooling map[alias.Target]time.Time) costroute.View
+	ranker    *costroute.Ranker
+}
+
+func (f *fakeCostRanker) Explain(a alias.Alias, refs []string, cooling map[alias.Target]time.Time) costroute.View {
+	if f.explainFn != nil {
+		return f.explainFn(a, refs, cooling)
+	}
+	if f.ranker != nil {
+		return f.ranker.Explain(a, refs, cooling)
+	}
+	return costroute.New(nil, nil, nil).Explain(a, refs, cooling)
 }

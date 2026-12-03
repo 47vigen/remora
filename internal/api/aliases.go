@@ -9,6 +9,7 @@ import (
 
 	"github.com/47vigen/remora/internal/alias"
 	"github.com/47vigen/remora/internal/api/gen"
+	"github.com/47vigen/remora/internal/costroute"
 	"github.com/47vigen/remora/internal/engine/cliproxyapi"
 	"github.com/47vigen/remora/internal/store"
 	"github.com/47vigen/remora/internal/surplus"
@@ -272,6 +273,15 @@ func (s *Server) GetAliasChain(ctx context.Context, req gen.GetAliasChainRequest
 	if err != nil {
 		return nil, err
 	}
+	if s.d.CostRanker != nil {
+		a, err := s.d.Aliases.Get(ctx, req.Name)
+		if err != nil {
+			return nil, err
+		}
+		if a.Strategy == alias.StrategyCost {
+			chain.Cost = toCostView(s.d.CostRanker.Explain(a, targetRefs(targets), cooling))
+		}
+	}
 	return gen.GetAliasChain200JSONResponse(chain), nil
 }
 
@@ -296,7 +306,65 @@ func (s *Server) CompileAlias(ctx context.Context, req gen.CompileAliasRequestOb
 	if err != nil {
 		return nil, err
 	}
+	if s.d.CostRanker != nil && a.Strategy == alias.StrategyCost {
+		chain.Cost = toCostView(s.d.CostRanker.Explain(a, targetRefs(targets), cooling))
+	}
 	return gen.CompileAlias200JSONResponse(chain), nil
+}
+
+func targetRefs(targets []alias.Target) []string {
+	refs := make([]string, 0, len(targets))
+	seen := make(map[alias.Target]bool, len(targets))
+	for _, t := range targets {
+		if seen[t] {
+			continue
+		}
+		seen[t] = true
+		refs = append(refs, t.Provider+"/"+t.Model)
+	}
+	return refs
+}
+
+func toCostView(v costroute.View) *gen.CostView {
+	members := make([]gen.CostMember, 0, len(v.Members))
+	for _, m := range v.Members {
+		cm := gen.CostMember{
+			Ref:   m.Ref,
+			State: gen.CostMemberState(m.State),
+		}
+		if m.EffectiveUSD != nil {
+			usd := *m.EffectiveUSD
+			cm.EffectiveUsdPerMtok = &usd
+		}
+		if m.DiscountPct != nil {
+			dp := *m.DiscountPct
+			cm.DiscountPct = &dp
+		}
+		if m.Trend != nil {
+			tr := *m.Trend
+			cm.Trend = &tr
+		}
+		if m.HealthySellers != nil {
+			hs := *m.HealthySellers
+			cm.HealthySellers = &hs
+		}
+		members = append(members, cm)
+	}
+	out := &gen.CostView{
+		Mix: gen.CostMix{
+			In:    v.Mix.In,
+			Out:   v.Mix.Out,
+			Cache: v.Mix.Cache,
+		},
+		MixSource: gen.CostViewMixSource(v.MixSource),
+		Members:   members,
+		Reason:    v.Reason,
+	}
+	if v.Pick != "" {
+		pick := v.Pick
+		out.Pick = &pick
+	}
+	return out
 }
 
 // ListCooling lists the cooling targets, each with the aliases whose chain reaches it, one page at a time. The

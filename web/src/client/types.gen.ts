@@ -371,6 +371,24 @@ export type ChainTarget = {
 
 export type AliasChain = {
     targets: Array<ChainTarget>;
+    cost?: CostView;
+};
+
+export type CostView = {
+    mix: CostMix;
+    mix_source: 'pinned' | 'learned' | 'default';
+    members: Array<CostMember>;
+    pick?: string;
+    reason: string;
+};
+
+export type CostMember = {
+    ref: string;
+    state: 'priced' | 'unpriced' | 'cooling' | 'no-sellers';
+    effective_usd_per_mtok?: number;
+    discount_pct?: number;
+    trend?: string;
+    healthy_sellers?: number;
 };
 
 export type Cooling = {
