@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.2](https://github.com/47vigen/remora/compare/v0.13.1...v0.13.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* decode Surplus /api/markets model field and lower cost stickiness threshold to 10% ([#125](https://github.com/47vigen/remora/issues/125)) ([05360df](https://github.com/47vigen/remora/commit/05360df6c9b828c713bbf6f0d682d90ca609b9b5))
+
 ## [0.13.1](https://github.com/47vigen/remora/compare/v0.13.0...v0.13.1) (2026-12-04)
 
 
