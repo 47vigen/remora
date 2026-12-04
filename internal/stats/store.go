@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite" // registers the SQLite driver
@@ -69,7 +71,45 @@ CREATE TABLE cursor (name TEXT PRIMARY KEY, ts TEXT NOT NULL, id TEXT NOT NULL) 
 
 // Store holds the derived rollup, with a single SQLite connection serializing writes.
 type Store struct {
-	db *sql.DB
+	db           *sql.DB
+	covMu        sync.RWMutex
+	ready        bool
+	coveredFrom  time.Time
+	coveredTo    time.Time
+	activeModels []string
+}
+
+// Coverage returns the time range [from, through] over which the request log feed has
+// complete terminal-row coverage in this store, plus OAuth models currently in flight or
+// recently completed on the tail. It returns ok=false until startup backfill completes or
+// if the live tail feed drops events.
+func (s *Store) Coverage() (from, through time.Time, active []string, ok bool) {
+	s.covMu.RLock()
+	defer s.covMu.RUnlock()
+	if !s.ready {
+		return time.Time{}, time.Time{}, nil, false
+	}
+	return s.coveredFrom, s.coveredTo, slices.Clone(s.activeModels), true
+}
+
+func (s *Store) setCoverage(from, through time.Time, active []string) {
+	s.covMu.Lock()
+	defer s.covMu.Unlock()
+	if from.After(s.coveredFrom) {
+		s.coveredFrom = from
+	}
+	if through.After(s.coveredTo) {
+		s.coveredTo = through
+	}
+	s.activeModels = slices.Clone(active)
+	s.ready = true
+}
+
+func (s *Store) invalidateCoverage() {
+	s.covMu.Lock()
+	defer s.covMu.Unlock()
+	s.ready = false
+	s.activeModels = nil
 }
 
 // Open opens the dedicated stats database at path. An existing database with a
@@ -174,6 +214,25 @@ func (s *Store) Cursor(ctx context.Context, name string) (Cursor, error) {
 	return c, err
 }
 
+func (s *Store) setCursor(ctx context.Context, name string, pos Cursor) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO cursor (name, ts, id) VALUES (?, ?, ?)
+ON CONFLICT(name) DO UPDATE SET ts = excluded.ts, id = excluded.id`, name, pos.Timestamp.UTC().Format(time.RFC3339Nano), pos.ID)
+		return err
+	})
+}
+
+func (s *Store) earliestMinute(ctx context.Context) (time.Time, bool, error) {
+	var m sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT MIN(bucket_unix_min) FROM minute`).Scan(&m); err != nil {
+		return time.Time{}, false, err
+	}
+	if !m.Valid {
+		return time.Time{}, false, nil
+	}
+	return time.Unix(m.Int64*60, 0).UTC(), true, nil
+}
+
 // Prune removes expired minute buckets and replay IDs. The feed calls it hourly
 // with the raw log retention; stats keep at least eight days.
 func (s *Store) Prune(ctx context.Context, now time.Time, rawRetentionDays int) error {
@@ -181,8 +240,8 @@ func (s *Store) Prune(ctx context.Context, now time.Time, rawRetentionDays int) 
 }
 
 func (s *Store) prune(ctx context.Context, now time.Time, rawRetentionDays int, seenBefore time.Time) error {
-	return s.write(ctx, func(tx *sql.Tx) error {
-		cutoff := now.UTC().AddDate(0, 0, -max(8, rawRetentionDays+1))
+	cutoff := now.UTC().AddDate(0, 0, -max(8, rawRetentionDays+1))
+	err := s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM minute WHERE bucket_unix_min < ?`, unixMinute(cutoff)); err != nil {
 			return err
 		}
@@ -196,7 +255,28 @@ func (s *Store) prune(ctx context.Context, now time.Time, rawRetentionDays int, 
 		if _, err := tx.ExecContext(ctx, `DELETE FROM pending_settle WHERE ts < ?`, seenBefore.Unix()); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM seen WHERE ts < ?`, seenBefore.Unix())
-		return err
+		if _, err := tx.ExecContext(ctx, `DELETE FROM seen WHERE ts < ?`, seenBefore.Unix()); err != nil {
+			return err
+		}
+		var ts string
+		if err := tx.QueryRowContext(ctx, `SELECT ts FROM cursor WHERE name = ?`, feedStartCursor).Scan(&ts); err == nil {
+			if prev, err := time.Parse(time.RFC3339Nano, ts); err == nil && prev.Before(cutoff) {
+				if _, err := tx.ExecContext(ctx, `UPDATE cursor SET ts = ? WHERE name = ?`, cutoff.Format(time.RFC3339Nano), feedStartCursor); err != nil {
+					return err
+				}
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	s.covMu.Lock()
+	if cutoff.After(s.coveredFrom) {
+		s.coveredFrom = cutoff
+	}
+	s.covMu.Unlock()
+	return nil
 }

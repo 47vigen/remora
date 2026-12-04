@@ -128,6 +128,7 @@ type StatsSource interface {
 	Query(ctx context.Context, from, to time.Time, bucketSec int64, filter func(stats.Dimensions) bool, groups ...func(stats.Dimensions) bool) (stats.Result, error)
 	ModelPairs(ctx context.Context, from, to time.Time, filter func(stats.Dimensions) bool) ([]stats.ModelPair, error)
 	KeyUsage(ctx context.Context, now time.Time) (map[string]stats.KeyUse, error)
+	Coverage() (from, through time.Time, active []string, ok bool)
 }
 
 var _ StatsSource = (*stats.Store)(nil)

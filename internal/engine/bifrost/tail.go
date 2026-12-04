@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 )
@@ -22,6 +23,8 @@ const (
 	liveWideEvery = 10
 	// livePrimeTimeout bounds the read Subscribe makes when it opens an idle live tail.
 	livePrimeTimeout = 10 * time.Second
+	// recentModelRetention keeps recently completed OAuth models visible across the tail-to-rollup flush handoff.
+	recentModelRetention = 30 * time.Second
 )
 
 // LogSource is what a Tail polls; *Client satisfies it.
@@ -46,17 +49,26 @@ type Tail struct {
 	subs                 map[int]*subscriber
 	nextID               int
 	firstWindow, settled time.Time
+	polled               time.Time
+	activeModels         []string
 
 	// Poll state, touched only with pollMu held: by Run's goroutine, and by Subscribe when it primes a live tail.
 	pollMu                    sync.Mutex
-	cursor                    time.Time            // latest completed poll's start or newest delivered row, whichever is later
-	resume                    time.Time            // last row delivered in an unfinished scan, even if older than cursor
-	seen                      map[string]time.Time // delivered row id → its timestamp
-	running                   map[string]time.Time // id of a row seen in processing → its timestamp, followed until it completes
-	narrow                    int                  // live polls since the last one that read the whole lookback
+	cursor                    time.Time               // latest completed poll's start or newest delivered row, whichever is later
+	resume                    time.Time               // last row delivered in an unfinished scan, even if older than cursor
+	seen                      map[string]time.Time    // delivered row id → its timestamp
+	running                   map[string]runningEntry // id of a row seen in processing → its timestamp & model, followed until it completes
+	recentModels              map[string]time.Time    // OAuth model recently seen in processing → when last active
+	narrow                    int                     // live polls since the last one that read the whole lookback
 	backoff                   time.Duration
 	retryAt                   time.Time
 	scanStart, coveredThrough time.Time
+}
+
+type runningEntry struct {
+	ts       time.Time
+	provider string
+	model    string
 }
 
 // subscriber is one subscription: its channel and up to backlog rows that did not fit it yet.
@@ -90,7 +102,7 @@ func NewTail(src LogSource, interval time.Duration, status []string, log *slog.L
 	}
 	return &Tail{
 		src: src, interval: interval, lookback: defaultLookback, status: status, log: log, now: time.Now,
-		subs: map[int]*subscriber{}, seen: map[string]time.Time{}, running: map[string]time.Time{},
+		subs: map[int]*subscriber{}, seen: map[string]time.Time{}, running: map[string]runningEntry{}, recentModels: map[string]time.Time{},
 	}
 }
 
@@ -154,6 +166,21 @@ func (t *Tail) Coverage(rows <-chan Log) (first, settled time.Time) {
 	return t.firstWindow, time.Time{}
 }
 
+// ModelState returns the latest completed poll's timestamp and the sorted list of OAuth models currently in flight
+// or recently completed, once rows has drained. An undrained subscription receives zero polled time.
+func (t *Tail) ModelState(rows <-chan Log) (polled time.Time, active []string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(rows) == 0 {
+		for _, s := range t.subs {
+			if s.ch == rows && len(s.pending) == 0 {
+				return t.polled, slices.Clone(t.activeModels)
+			}
+		}
+	}
+	return time.Time{}, nil
+}
+
 // Run polls while subscribed, spacing retries farther apart after failed polls.
 func (t *Tail) Run(ctx context.Context) {
 	timer := time.NewTimer(t.interval)
@@ -181,6 +208,7 @@ func (t *Tail) Run(ctx context.Context) {
 				t.resume = time.Time{}
 				clear(t.seen)
 				clear(t.running)
+				clear(t.recentModels)
 			}
 			t.pollMu.Unlock()
 			timer.Reset(delay)
@@ -246,10 +274,10 @@ func (t *Tail) poll(ctx context.Context) {
 		}
 		for _, l := range page.Logs {
 			if l.Status == "processing" {
-				t.follow(l)
+				t.follow(l, began)
 				continue
 			}
-			delete(t.running, l.ID)
+			t.finishRunning(l.ID, began)
 			if _, ok := t.seen[l.ID]; ok {
 				continue
 			}
@@ -269,7 +297,7 @@ func (t *Tail) poll(ctx context.Context) {
 		}
 	}
 	if wide {
-		t.recheck(ctx, start)
+		t.recheck(ctx, start, began)
 	}
 	if !t.live {
 		t.markCoverage(began)
@@ -292,51 +320,84 @@ func (t *Tail) markCoverage(began time.Time) {
 	}
 	t.coveredThrough = began
 	settled := t.scanStart
-	for _, at := range t.running {
-		if at.Before(settled) {
-			settled = at
+	activeSet := map[string]struct{}{}
+	for _, e := range t.running {
+		if e.ts.Before(settled) {
+			settled = e.ts
+		}
+		if e.provider == OAuthProvider && e.model != "" {
+			activeSet[e.model] = struct{}{}
 		}
 	}
+	cutoff := began.Add(-recentModelRetention)
+	for m, at := range t.recentModels {
+		if at.Before(cutoff) {
+			delete(t.recentModels, m)
+			continue
+		}
+		activeSet[m] = struct{}{}
+	}
+	active := make([]string, 0, len(activeSet))
+	for m := range activeSet {
+		active = append(active, m)
+	}
+	slices.Sort(active)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.firstWindow.IsZero() {
 		t.firstWindow = t.scanStart
 	}
 	t.settled = settled
+	t.polled = began
+	t.activeModels = active
 }
 
 // follow remembers a row in processing, forgetting the oldest one when maxRunning are followed already.
-func (t *Tail) follow(l Log) {
+func (t *Tail) follow(l Log, now time.Time) {
 	if _, ok := t.running[l.ID]; !ok && len(t.running) >= maxRunning {
 		oldest := ""
-		for id, ts := range t.running {
-			if oldest == "" || ts.Before(t.running[oldest]) {
+		for id, e := range t.running {
+			if oldest == "" || e.ts.Before(t.running[oldest].ts) {
 				oldest = id
 			}
 		}
 		delete(t.running, oldest)
 	}
-	t.running[l.ID] = l.Timestamp
+	t.running[l.ID] = runningEntry{ts: l.Timestamp, provider: l.Provider, model: l.Model}
+	if l.Provider == OAuthProvider && l.Model != "" {
+		t.recentModels[l.Model] = now
+	}
+}
+
+func (t *Tail) finishRunning(id string, now time.Time) {
+	e, ok := t.running[id]
+	if !ok {
+		return
+	}
+	delete(t.running, id)
+	if e.provider == OAuthProvider && e.model != "" {
+		t.recentModels[e.model] = now
+	}
 }
 
 // recheck fetches each followed row older than start, which the window no longer reads, and delivers it once it has
 // completed. A row the engine no longer has is forgotten.
-func (t *Tail) recheck(ctx context.Context, start time.Time) {
-	for id, ts := range t.running {
-		if !ts.Before(start) {
+func (t *Tail) recheck(ctx context.Context, start, now time.Time) {
+	for id, e := range t.running {
+		if !e.ts.Before(start) {
 			continue
 		}
 		l, err := t.src.GetLog(ctx, id)
 		switch {
 		case errors.Is(err, ErrNotFound):
-			delete(t.running, id)
+			t.finishRunning(id, now)
 		case err != nil:
 			if ctx.Err() == nil {
 				t.log.WarnContext(ctx, "reading a request-log row failed", "id", id, "err", err)
 			}
 			return
 		case l.Status != "processing":
-			delete(t.running, id)
+			t.finishRunning(id, now)
 			t.seen[id] = l.Timestamp
 			t.deliver(l)
 		}

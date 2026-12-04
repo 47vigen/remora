@@ -538,3 +538,52 @@ func TestLiveTailReadsNarrowWindowMostPolls(t *testing.T) {
 		t.Fatalf("%d of %d polls read the whole lookback, want the priming read and 2", wide, len(src.calls))
 	}
 }
+
+func TestTailModelStateTracksRunningAndRecentModels(t *testing.T) {
+	now := t0.Add(20 * time.Minute)
+	src := &fakeLogs{
+		polls: [][]Log{
+			{{ID: "a", Timestamp: now.Add(-time.Second), Provider: OAuthProvider, Model: "codex/o3", Status: "processing"}},
+			{{ID: "a", Timestamp: now.Add(-time.Second), Provider: OAuthProvider, Model: "codex/o3", Status: "success"}},
+			{},
+		},
+	}
+	tl := NewTail(src, time.Second, nil, nil)
+	tl.now = func() time.Time { return now }
+	ch, cancel := tl.Subscribe(context.Background(), 16, 0)
+	defer cancel()
+
+	// Poll 1: in-flight OAuth model is tracked while processing.
+	tl.poll(context.Background())
+	polled, active := tl.ModelState(ch)
+	if !polled.Equal(now) {
+		t.Fatalf("polled after processing poll = %v, want %v", polled, now)
+	}
+	if len(active) != 1 || active[0] != "codex/o3" {
+		t.Fatalf("active during processing = %v, want [codex/o3]", active)
+	}
+
+	// Poll 2: completes; while the row is still unread in ch, polled must be zero.
+	now = now.Add(time.Second)
+	tl.poll(context.Background())
+	if p, _ := tl.ModelState(ch); !p.IsZero() {
+		t.Fatalf("polled with unread row in channel = %v, want zero", p)
+	}
+	_ = drain(ch)
+	// After draining, recently completed model stays in active across the flush handoff window.
+	polled, active = tl.ModelState(ch)
+	if !polled.Equal(now) {
+		t.Fatalf("polled after drain = %v, want %v", polled, now)
+	}
+	if len(active) != 1 || active[0] != "codex/o3" {
+		t.Fatalf("active right after completion = %v, want [codex/o3]", active)
+	}
+
+	// Poll 3: past recentModelRetention, the completed model is evicted.
+	now = now.Add(recentModelRetention + time.Second)
+	tl.poll(context.Background())
+	polled, active = tl.ModelState(ch)
+	if !polled.Equal(now) || len(active) != 0 {
+		t.Fatalf("after retention: polled=%v active=%v, want %v []", polled, active, now)
+	}
+}

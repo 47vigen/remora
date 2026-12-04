@@ -13,12 +13,18 @@ import (
 )
 
 const (
-	feedPage    = 200
-	feedCursor  = "request-log"
-	feedBuffer  = 1024
-	feedBacklog = 64 * 1024
-	feedFlush   = 250 * time.Millisecond
+	feedPage        = 200
+	feedCursor      = "request-log"
+	feedStartCursor = "request-log-start"
+	feedBuffer      = 1024
+	feedBacklog     = 64 * 1024
+	feedFlush       = 250 * time.Millisecond
 )
+
+type backfillDone struct {
+	from time.Time
+	pos  Cursor
+}
 
 // CostSink prices terminal request log rows and persists them in the main store.
 type CostSink interface {
@@ -32,13 +38,13 @@ type CostSink interface {
 func StartFeed(ctx context.Context, s *Store, src bifrost.LogSource, tail *bifrost.Tail, pace time.Duration, rawDays int, costs CostSink, log *slog.Logger) func() {
 	rows, unsubscribe := tail.Subscribe(ctx, feedBuffer, feedBacklog)
 	start := make(chan time.Time, 1)
-	done := make(chan Cursor, 1)
+	done := make(chan backfillDone, 1)
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		select {
 		case end := <-start:
-			if pos, ok := backfill(ctx, s, src, end, pace, costs, log); ok {
-				done <- pos
+			if from, pos, ok := backfill(ctx, s, src, end, pace, costs, log); ok {
+				done <- backfillDone{from: from, pos: pos}
 			}
 		case <-ctx.Done():
 		}
@@ -47,7 +53,7 @@ func StartFeed(ctx context.Context, s *Store, src bifrost.LogSource, tail *bifro
 	return wg.Wait
 }
 
-func follow(ctx context.Context, s *Store, tail *bifrost.Tail, rows <-chan bifrost.Log, unsubscribe func(), start chan<- time.Time, done <-chan Cursor, rawDays int, costs CostSink, log *slog.Logger) {
+func follow(ctx context.Context, s *Store, tail *bifrost.Tail, rows <-chan bifrost.Log, unsubscribe func(), start chan<- time.Time, done <-chan backfillDone, rawDays int, costs CostSink, log *slog.Logger) {
 	defer func() { unsubscribe() }()
 	flush := time.NewTicker(feedFlush)
 	defer flush.Stop()
@@ -55,12 +61,15 @@ func follow(ctx context.Context, s *Store, tail *bifrost.Tail, rows <-chan bifro
 	defer prune.Stop()
 	batch := make([]bifrost.Log, 0, feedPage)
 	var pos Cursor
+	var coveredFrom time.Time
 	ready, dropped := false, false
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case pos = <-done:
+		case res := <-done:
+			pos = res.pos
+			coveredFrom = res.from
 			ready = true
 		case now := <-prune.C:
 			// IDs above the committed watermark may be read again on restart, even after a long outage.
@@ -84,6 +93,7 @@ func follow(ctx context.Context, s *Store, tail *bifrost.Tail, rows <-chan bifro
 				unsubscribe()
 				rows, unsubscribe = tail.Subscribe(ctx, feedBuffer, feedBacklog)
 				dropped = true
+				s.invalidateCoverage()
 				continue
 			}
 			attributeKeyError(&row)
@@ -114,11 +124,16 @@ func follow(ctx context.Context, s *Store, tail *bifrost.Tail, rows <-chan bifro
 		}
 		clear(batch)
 		batch = batch[:0]
+		if ready && !dropped {
+			if polled, active := tail.ModelState(rows); !polled.IsZero() {
+				s.setCoverage(coveredFrom, polled, active)
+			}
+		}
 	}
 }
 
 // backfill bridges the persisted cursor to the start of the first live window, inclusively so seen handles the seam.
-func backfill(ctx context.Context, s *Store, src bifrost.LogSource, end time.Time, pace time.Duration, costs CostSink, log *slog.Logger) (Cursor, bool) {
+func backfill(ctx context.Context, s *Store, src bifrost.LogSource, end time.Time, pace time.Duration, costs CostSink, log *slog.Logger) (time.Time, Cursor, bool) {
 	began := time.Now()
 	var pos Cursor
 	if !retryFeed(ctx, log, "reading request stats cursor failed", func() error {
@@ -126,10 +141,33 @@ func backfill(ctx context.Context, s *Store, src bifrost.LogSource, end time.Tim
 		pos, err = s.Cursor(ctx, feedCursor)
 		return err
 	}) {
-		return Cursor{}, false
+		return time.Time{}, Cursor{}, false
+	}
+	var coveredFrom time.Time
+	if !retryFeed(ctx, log, "reading request stats start cursor failed", func() error {
+		cur, err := s.Cursor(ctx, feedStartCursor)
+		if err != nil {
+			return err
+		}
+		if !cur.Timestamp.IsZero() {
+			coveredFrom = cur.Timestamp
+			return nil
+		}
+		if pos.Timestamp.IsZero() {
+			coveredFrom = began.UTC().AddDate(0, 0, -8)
+		} else if earliest, ok, err := s.earliestMinute(ctx); err != nil {
+			return err
+		} else if ok && earliest.Before(pos.Timestamp) {
+			coveredFrom = earliest
+		} else {
+			coveredFrom = pos.Timestamp
+		}
+		return s.setCursor(ctx, feedStartCursor, Cursor{Timestamp: coveredFrom})
+	}) {
+		return time.Time{}, Cursor{}, false
 	}
 	if pos.Timestamp.IsZero() {
-		pos.Timestamp = began.UTC().AddDate(0, 0, -8)
+		pos.Timestamp = coveredFrom
 	}
 	start := pos.Timestamp
 	var ties []bifrost.Log
@@ -183,7 +221,7 @@ func backfill(ctx context.Context, s *Store, src bifrost.LogSource, end time.Tim
 			}
 			return nil
 		}) {
-			return Cursor{}, false
+			return time.Time{}, Cursor{}, false
 		}
 		if short {
 			break
@@ -193,11 +231,11 @@ func backfill(ctx context.Context, s *Store, src bifrost.LogSource, end time.Tim
 			lastProgress = now
 		}
 		if !waitFeed(ctx, pace) {
-			return Cursor{}, false
+			return time.Time{}, Cursor{}, false
 		}
 	}
 	log.InfoContext(ctx, "stats backfill done", "rows", total, "duration", time.Since(began))
-	return pos, true
+	return coveredFrom, pos, true
 }
 
 func afterCursor(row bifrost.Log, pos Cursor) bool {

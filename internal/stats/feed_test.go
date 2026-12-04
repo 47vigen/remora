@@ -513,3 +513,89 @@ func TestFeedRebuildReusesPersistedCosts(t *testing.T) {
 		t.Fatalf("rebuilt saving = %v, want persisted %v", rebuilt.Summary.SavingUSD, firstRes.Summary.SavingUSD)
 	}
 }
+
+func TestStoreCoverageLifecycleAndPrune(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		statsPath := filepath.Join(t.TempDir(), "stats.db")
+		s := openTestStore(t, statsPath)
+
+		// Before startup backfill finishes, coverage must report ok=false.
+		if _, _, _, ok := s.Coverage(); ok {
+			t.Fatal("Coverage() before StartFeed = ok, want false")
+		}
+
+		now := time.Now().UTC().Truncate(time.Second)
+		src := &feedLogs{rows: []bifrost.Log{
+			{ID: "done-1", Timestamp: now.Add(-2 * time.Minute), Status: "success", Provider: bifrost.OAuthProvider, Model: "codex/gpt-5"},
+			{ID: "run-1", Timestamp: now.Add(-time.Second), Status: "processing", Provider: bifrost.OAuthProvider, Model: "codex/o3"},
+		}}
+		tail := bifrost.NewTail(src, time.Second, nil, slog.New(slog.DiscardHandler))
+		stopFeed := StartFeed(ctx, s, src, tail, time.Nanosecond, 7, nil, slog.New(slog.DiscardHandler))
+		tailDone := make(chan struct{})
+		go func() {
+			defer close(tailDone)
+			tail.Run(ctx)
+		}()
+
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+
+		from, through, active, ok := s.Coverage()
+		if !ok {
+			t.Fatal("Coverage() after backfill = not ok, want true")
+		}
+		if from.After(now.AddDate(0, 0, -7)) {
+			t.Fatalf("coveredFrom = %v, want <= 7 days before %v", from, now)
+		}
+		if through.Before(now) {
+			t.Fatalf("coveredTo = %v, want >= %v", through, now)
+		}
+		if len(active) != 1 || active[0] != "codex/o3" {
+			t.Fatalf("active models = %v, want [codex/o3]", active)
+		}
+
+		// Pruning must advance coveredFrom so pruned ranges are never claimed covered.
+		future := now.AddDate(0, 0, 20)
+		must(t, s.Prune(ctx, future, 7))
+		prunedFrom, _, _, ok := s.Coverage()
+		if !ok {
+			t.Fatal("Coverage() after Prune = not ok, want true")
+		}
+		wantCutoff := future.UTC().AddDate(0, 0, -8)
+		if prunedFrom.Before(wantCutoff) {
+			t.Fatalf("coveredFrom after Prune = %v, want >= %v", prunedFrom, wantCutoff)
+		}
+
+		cancel()
+		stopFeed()
+		<-tailDone
+	})
+}
+
+func TestBackfillDerivesStartCursorOnUpgradedDB(t *testing.T) {
+	ctx := t.Context()
+	statsPath := filepath.Join(t.TempDir(), "stats.db")
+	s := openTestStore(t, statsPath)
+
+	// Simulate an upgraded stats.db that has minute buckets and feedCursor, but no feedStartCursor yet.
+	old := time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)
+	recent := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	must(t, s.IngestPage(ctx, []Row{{
+		Log: bifrost.Log{ID: "h1", Timestamp: old, Status: "success", Provider: bifrost.OAuthProvider, Model: "codex/gpt-5"},
+	}}, feedCursor, Cursor{Timestamp: recent, ID: "h1"}))
+
+	src := &feedLogs{}
+	from, _, ok := backfill(ctx, s, src, recent.Add(time.Minute), time.Nanosecond, nil, slog.New(slog.DiscardHandler))
+	if !ok {
+		t.Fatal("backfill returned ok=false")
+	}
+	if !from.Equal(old) {
+		t.Fatalf("derived coveredFrom = %v, want earliest minute bucket %v", from, old)
+	}
+	persisted, err := s.Cursor(ctx, feedStartCursor)
+	must(t, err)
+	if !persisted.Timestamp.Equal(old) {
+		t.Fatalf("persisted feedStartCursor = %v, want %v", persisted.Timestamp, old)
+	}
+}
