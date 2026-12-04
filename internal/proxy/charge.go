@@ -39,6 +39,9 @@ func (p *Proxy) captureCharge(resp *http.Response, info *reqInfo) *chargeBody {
 		upstreamID = ""
 	}
 	microUSD := parseMicroUSD(resp.Header.Get(headerSurplusCostMicro))
+	if isEventStream(resp.Header) && upstreamID != "" && microUSD != nil && *microUSD == 0 {
+		microUSD = nil
+	}
 	p.Charges.Seen(info.reqID, engineProvider, model, upstreamID, "", microUSD)
 	return &chargeBody{
 		sink:     p.Charges,
