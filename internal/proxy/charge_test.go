@@ -499,3 +499,166 @@ func TestWSHandshakeHasNoRequestID(t *testing.T) {
 		t.Errorf("upstream WS handshake carried X-Request-Id: %q, want none", got)
 	}
 }
+
+func TestChargeStreamZeroHeaderDefersToLookup(t *testing.T) {
+	t.Run("SSE zero header defers to lookup", func(t *testing.T) {
+		f := newFixture(t)
+		sink := newRecordingChargeSink(func(p string) bool { return p == "sp" })
+		f.px.Charges = sink
+
+		var sentID string
+		f.upstream(func(w http.ResponseWriter, r *http.Request) {
+			sentID = r.Header.Get("X-Request-Id")
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("X-Bifrost-Routing-Info-Provider", "sp")
+			w.Header().Set("X-Bifrost-Routing-Info-Model", "m1")
+			w.Header().Set("X-Request-Id", "up-1")
+			w.Header().Set("X-Si-Buyer-Cost-Micro", "0")
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n")
+			w.(http.Flusher).Flush()
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		})
+
+		resp := f.do(t, http.MethodPost, "/v1/chat/completions", keyFull, "application/json", chatBody("fast"), nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d (%s)", resp.StatusCode, resp.Body)
+		}
+		seen, ended := sink.snapshot()
+		if len(seen) != 1 {
+			t.Fatalf("seen = %+v, want 1", seen)
+		}
+		if seen[0].reqID != sentID || seen[0].provider != "sp" || seen[0].model != "m1" || seen[0].upstreamID != "up-1" {
+			t.Fatalf("seen[0] = %+v, want reqID=%q provider=sp model=m1 upstreamID=up-1", seen[0], sentID)
+		}
+		if seen[0].microUSD != nil {
+			t.Fatalf("SSE microUSD = %d, want nil (defer to lookup)", *seen[0].microUSD)
+		}
+		if len(ended) != 1 || ended[0] != (endedCharge{reqID: sentID, provider: "sp", model: "m1"}) {
+			t.Fatalf("ended = %+v, want 1 matching entry", ended)
+		}
+	})
+
+	t.Run("non-stream JSON zero header keeps 0", func(t *testing.T) {
+		f := newFixture(t)
+		sink := newRecordingChargeSink(func(p string) bool { return p == "sp" })
+		f.px.Charges = sink
+
+		var sentID string
+		f.upstream(func(w http.ResponseWriter, r *http.Request) {
+			sentID = r.Header.Get("X-Request-Id")
+			w.Header().Set("X-Bifrost-Routing-Info-Provider", "sp")
+			w.Header().Set("X-Bifrost-Routing-Info-Model", "m1")
+			w.Header().Set("X-Request-Id", "up-1")
+			w.Header().Set("X-Si-Buyer-Cost-Micro", "0")
+			okJSON(w, r)
+		})
+
+		resp := f.do(t, http.MethodPost, "/v1/chat/completions", keyFull, "application/json", chatBody("fast"), nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d (%s)", resp.StatusCode, resp.Body)
+		}
+		seen, ended := sink.snapshot()
+		if len(seen) != 1 {
+			t.Fatalf("seen = %+v, want 1", seen)
+		}
+		if seen[0].reqID != sentID || seen[0].upstreamID != "up-1" {
+			t.Fatalf("seen[0] = %+v, want reqID=%q upstreamID=up-1", seen[0], sentID)
+		}
+		if seen[0].microUSD == nil || *seen[0].microUSD != 0 {
+			t.Fatalf("non-stream microUSD = %v, want 0", seen[0].microUSD)
+		}
+		if len(ended) != 1 || ended[0] != (endedCharge{reqID: sentID, provider: "sp", model: "m1"}) {
+			t.Fatalf("ended = %+v, want 1 matching entry", ended)
+		}
+	})
+}
+
+func TestChargeEarlyHeadersStream(t *testing.T) {
+	f := newFixture(t)
+	f.px.StreamEarlyHeaders = 30 * time.Millisecond
+	f.px.streamKeepAliveInterval = 15 * time.Millisecond
+	sink := newRecordingChargeSink(func(p string) bool { return p == "sp" })
+	f.px.Charges = sink
+
+	release := make(chan struct{})
+	var (
+		mu     sync.Mutex
+		sentID string
+	)
+	f.upstream(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		sentID = r.Header.Get("X-Request-Id")
+		mu.Unlock()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("X-Bifrost-Routing-Info-Provider", "sp")
+		w.Header().Set("X-Bifrost-Routing-Info-Model", "m1")
+		w.Header().Set("X-Request-Id", "up-early-1")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n")
+		_ = http.NewResponseController(w).Flush()
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	})
+
+	resp := f.open(t, http.MethodPost, "/v1/chat/completions", keyFull, "application/json",
+		[]byte(`{"model":"fast","stream":true,"messages":[{"role":"user","content":"hi"}]}`), nil)
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+
+	// Confirm early SSE headers + keep-alive arrived before releasing upstream.
+	br := bufio.NewReader(resp.Body)
+	line, err := br.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read keep-alive: %v", err)
+	}
+	if line != ": keep-alive\n" {
+		t.Fatalf("first line = %q, want keep-alive comment", line)
+	}
+	if blank, err := br.ReadString('\n'); err != nil || blank != "\n" {
+		t.Fatalf("blank line after keep-alive = %q, %v", blank, err)
+	}
+
+	close(release)
+
+	rest, err := io.ReadAll(br)
+	if err != nil {
+		t.Fatalf("read remaining stream: %v", err)
+	}
+	if !strings.Contains(string(rest), "data: [DONE]") {
+		t.Fatalf("stream body missing [DONE]: %q", rest)
+	}
+	_ = resp.Body.Close()
+
+	select {
+	case ev := <-sink.endedCh:
+		mu.Lock()
+		wantID := sentID
+		mu.Unlock()
+		if ev != (endedCharge{reqID: wantID, provider: "sp", model: "m1"}) {
+			t.Fatalf("ended = %+v, want reqID=%q provider=sp model=m1", ev, wantID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Ended not called after early-headers stream completed")
+	}
+
+	mu.Lock()
+	wantID := sentID
+	mu.Unlock()
+	seen, ended := sink.snapshot()
+	if len(seen) != 1 {
+		t.Fatalf("seen = %+v, want 1", seen)
+	}
+	if seen[0].reqID != wantID || seen[0].provider != "sp" || seen[0].model != "m1" || seen[0].upstreamID != "up-early-1" || seen[0].microUSD != nil {
+		t.Fatalf("seen[0] = %+v, want reqID=%q provider=sp model=m1 upstreamID=up-early-1 microUSD=nil", seen[0], wantID)
+	}
+	if len(ended) != 1 {
+		t.Fatalf("ended = %+v, want 1", ended)
+	}
+}

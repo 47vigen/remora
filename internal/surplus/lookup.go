@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -38,7 +39,7 @@ func (c *Charges) Run(ctx context.Context) {
 			}
 		}
 
-		// Pick the earliest readyAt among the peeked queue head and the oldest pending retry.
+		// Pick the earliest readyAt among the peeked queue head and the earliest pending retry.
 		fromRetry := false
 		var target lookupJob
 		switch {
@@ -78,19 +79,19 @@ func (c *Charges) Run(ctx context.Context) {
 		}
 
 		if fromRetry {
-			retries = retries[1:]
+			target, retries = popRetry(retries)
 		} else {
 			next = nil
 		}
 
 		if target.directMicroUSD != nil {
 			if err := c.recordAndSettle(ctx, target, *target.directMicroUSD); err != nil && ctx.Err() == nil {
-				if !target.retried {
-					target.retried = true
-					target.readyAt = c.now().Add(c.initialDelay)
-					retries = append(retries, target)
+				if delay, ok := c.nextRetryDelay(target); ok {
+					target.attempt++
+					target.readyAt = c.now().Add(delay)
+					retries = insertRetry(retries, target)
 				} else {
-					c.log.Debug("surplus: settle inline charge failed", "row_id", target.rowID, "err", err)
+					c.log.Debug("surplus: settle inline charge failed", "row_id", target.rowID, "attempts", target.attempt+1, "err", err)
 				}
 			}
 			continue
@@ -100,12 +101,50 @@ func (c *Charges) Run(ctx context.Context) {
 			return
 		}
 
-		if retry := c.lookupOne(ctx, target); retry && !target.retried {
-			target.retried = true
-			target.readyAt = c.now().Add(c.retryDelay)
-			retries = append(retries, target)
+		if c.lookupOne(ctx, target) {
+			if delay, ok := c.nextRetryDelay(target); ok {
+				target.attempt++
+				target.readyAt = c.now().Add(delay)
+				retries = insertRetry(retries, target)
+			}
 		}
 	}
+}
+
+func (c *Charges) nextRetryDelay(job lookupJob) (time.Duration, bool) {
+	if job.directMicroUSD != nil {
+		if job.attempt == 0 {
+			return c.initialDelay, true
+		}
+		idx := job.attempt - 1
+		if idx < len(c.retryDelays) {
+			return c.retryDelays[idx], true
+		}
+		return 0, false
+	}
+	if job.attempt < len(c.retryDelays) {
+		return c.retryDelays[job.attempt], true
+	}
+	return 0, false
+}
+
+func insertRetry(retries []lookupJob, job lookupJob) []lookupJob {
+	idx := len(retries)
+	for idx > 0 && job.readyAt.Before(retries[idx-1].readyAt) {
+		idx--
+	}
+	return slices.Insert(retries, idx, job)
+}
+
+func popRetry(retries []lookupJob) (lookupJob, []lookupJob) {
+	job := retries[0]
+	copy(retries, retries[1:])
+	retries[len(retries)-1] = lookupJob{}
+	retries = retries[:len(retries)-1]
+	if len(retries) == 0 {
+		return job, nil
+	}
+	return job, retries
 }
 
 // lookupOne executes one GET /v1/requests/{upstreamID} lookup and reports whether the job should be retried.
@@ -122,6 +161,8 @@ func (c *Charges) lookupOne(ctx context.Context, job lookupJob) bool {
 		return false
 	}
 
+	_, canRetry := c.nextRetryDelay(job)
+
 	rawURL := c.baseURL + "/v1/requests/" + url.PathEscape(job.upstreamID)
 	rctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
@@ -137,18 +178,19 @@ func (c *Charges) lookupOne(ctx context.Context, job lookupJob) bool {
 	resp, err := c.client.Do(req) //nolint:gosec // G704: URL is DefaultBaseURL or operator-configured REMORA_TEST_SURPLUS_BASE_URL.
 	if err != nil {
 		if ctx.Err() == nil {
-			c.log.Debug("surplus: charge lookup request failed", "row_id", job.rowID, "retry", !job.retried, "err", redactErr(err, secret))
+			c.log.Debug("surplus: charge lookup request failed", "row_id", job.rowID, "attempt", job.attempt, "retry", canRetry, "err", redactErr(err, secret))
+			return canRetry
 		}
-		return !job.retried
+		return false
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		if job.retried {
-			c.log.Debug("surplus: charge lookup giving up", "row_id", job.rowID, "status", resp.StatusCode)
+		if !canRetry {
+			c.log.Debug("surplus: charge lookup giving up", "row_id", job.rowID, "status", resp.StatusCode, "attempts", job.attempt+1)
 		}
-		return !job.retried
+		return canRetry
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -166,12 +208,16 @@ func (c *Charges) lookupOne(ctx context.Context, job lookupJob) bool {
 
 	micro, ok := parseLookupCost(body)
 	if !ok {
-		c.log.Debug("surplus: charge lookup body had no buyer_cost_micro", "row_id", job.rowID)
-		return false
+		c.log.Debug("surplus: charge lookup body had no buyer_cost_micro", "row_id", job.rowID, "attempt", job.attempt, "retry", canRetry)
+		return canRetry
 	}
 
-	if err := c.recordAndSettle(ctx, job, micro); err != nil && ctx.Err() == nil {
-		c.log.Debug("surplus: settle looked-up charge failed", "row_id", job.rowID, "err", err)
+	if err := c.recordAndSettle(ctx, job, micro); err != nil {
+		if ctx.Err() == nil {
+			c.log.Debug("surplus: settle looked-up charge failed", "row_id", job.rowID, "attempt", job.attempt, "retry", canRetry, "err", err)
+			return canRetry
+		}
+		return false
 	}
 	return false
 }

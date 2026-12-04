@@ -210,7 +210,7 @@ func TestLookupUsesRowKey(t *testing.T) {
 	})
 }
 
-func TestLookupGivesUpAfterOneRetry(t *testing.T) {
+func TestLookupGivesUpAfterRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var (
 			mu    sync.Mutex
@@ -247,22 +247,107 @@ func TestLookupGivesUpAfterOneRetry(t *testing.T) {
 		c.Ended("req-miss", "sp", "m")
 		_, _ = c.Actual(bifrost.Log{ID: "req-miss", Provider: "sp", Model: "m", SelectedKeyID: "k1", Status: "success"})
 
-		// Wait long enough for initial (2s) + retry (10s) + plenty extra to prove no 3rd attempt.
-		time.Sleep(30 * time.Second)
+		// Wait long enough for initial (2s) + retries (10s + 30s + 60s = 102s) + plenty extra to prove no 5th attempt.
+		time.Sleep(200 * time.Second)
 		synctest.Wait()
 		cancel()
 		<-done
 
 		mu.Lock()
 		defer mu.Unlock()
-		if len(times) != 2 {
-			t.Fatalf("attempts = %d, want 2 (1 initial + 1 retry)", len(times))
+		wantAttempts := 1 + len(defaultLookupRetryDelays)
+		if len(times) != wantAttempts {
+			t.Fatalf("attempts = %d, want %d (1 initial + %d retries)", len(times), wantAttempts, len(defaultLookupRetryDelays))
 		}
-		if gap := times[1].Sub(times[0]); gap < lookupRetryDelay {
-			t.Fatalf("retry delay = %v, want >= %v", gap, lookupRetryDelay)
+		for i, wantDelay := range defaultLookupRetryDelays {
+			if gap := times[i+1].Sub(times[i]); gap < wantDelay {
+				t.Fatalf("retry %d delay = %v, want >= %v", i+1, gap, wantDelay)
+			}
 		}
 		if settled.Load() != 0 {
 			t.Fatalf("settled = %d, want 0", settled.Load())
+		}
+	})
+}
+
+func TestLookupRetriesOrderedByReadyAt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			mu    sync.Mutex
+			order []string
+			seenA atomic.Int32
+			seenB atomic.Int32
+		)
+		c := NewCharges(
+			"https://example.invalid",
+			func(context.Context, string) (string, error) { return "sk-test", nil },
+			func(context.Context, string, float64, string) error { return nil },
+			func(string) bool { return true },
+			nil,
+		)
+		c.client = &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				mu.Lock()
+				order = append(order, r.URL.Path)
+				mu.Unlock()
+				switch r.URL.Path {
+				case "/v1/requests/up-a":
+					if seenA.Add(1) <= 2 {
+						return jsonResp(http.StatusNotFound, `{"error":"pending"}`), nil
+					}
+					return jsonResp(http.StatusOK, `{"buyer_cost_micro":100}`), nil
+				case "/v1/requests/up-b":
+					if seenB.Add(1) == 1 {
+						return jsonResp(http.StatusNotFound, `{"error":"pending"}`), nil
+					}
+					return jsonResp(http.StatusOK, `{"buyer_cost_micro":200}`), nil
+				default:
+					return jsonResp(http.StatusNotFound, `{}`), nil
+				}
+			}),
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			c.Run(ctx)
+			close(done)
+		}()
+
+		// Job A fails at T+2s (retry at T+12s) and fails again at T+12s (retry at T+42s).
+		c.Seen("req-a", "sp", "m", "up-a", "", nil)
+		c.Ended("req-a", "sp", "m")
+		_, _ = c.Actual(bifrost.Log{ID: "req-a", Provider: "sp", Model: "m", SelectedKeyID: "k1", Status: "success"})
+
+		time.Sleep(13 * time.Second)
+		synctest.Wait()
+
+		// Job B arrives at T+13s, fails at T+15s -> retries at T+25s, which must run BEFORE A's T+42s retry.
+		c.Seen("req-b", "sp", "m", "up-b", "", nil)
+		c.Ended("req-b", "sp", "m")
+		_, _ = c.Actual(bifrost.Log{ID: "req-b", Provider: "sp", Model: "m", SelectedKeyID: "k1", Status: "success"})
+
+		time.Sleep(35 * time.Second)
+		synctest.Wait()
+		cancel()
+		<-done
+
+		mu.Lock()
+		defer mu.Unlock()
+		want := []string{
+			"/v1/requests/up-a", // T+2s
+			"/v1/requests/up-a", // T+12s (retry 1, +10s)
+			"/v1/requests/up-b", // T+15s (initial)
+			"/v1/requests/up-b", // T+25s (retry 1, +10s — ahead of A's T+42s!)
+			"/v1/requests/up-a", // T+42s (retry 2, +30s)
+		}
+		if len(order) != len(want) {
+			t.Fatalf("order = %v, want %v", order, want)
+		}
+		for i := range want {
+			if order[i] != want[i] {
+				t.Fatalf("order[%d] = %q, want %q (full: %v)", i, order[i], want[i], order)
+			}
 		}
 	})
 }

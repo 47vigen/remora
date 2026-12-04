@@ -19,7 +19,7 @@ type Summary struct {
 	LatencyP50Ms, LatencyP95Ms                  *float64
 }
 
-// Point is one UTC series bucket. Unlike Summary, its Errors exclude cancelled attempts.
+// Point is one UTC series bucket.
 type Point struct {
 	Time time.Time
 	Summary
@@ -83,12 +83,12 @@ func (s *Store) Query(ctx context.Context, from, to time.Time, bucketSec int64, 
 		}
 		total.add(&point)
 		if bucketSec > 0 {
-			out.Series = append(out.Series, Point{Time: time.Unix(minute*60, 0).UTC(), Summary: point.summary(true)})
+			out.Series = append(out.Series, Point{Time: time.Unix(minute*60, 0).UTC(), Summary: point.summary()})
 		}
 	}
-	out.Summary = total.summary(false)
+	out.Summary = total.summary()
 	for i := range grouped {
-		out.Groups[i] = grouped[i].summary(false)
+		out.Groups[i] = grouped[i].summary()
 	}
 	return out, nil
 }
@@ -141,20 +141,16 @@ func (a *tally) add(b *tally) {
 	}
 }
 
-func (a *tally) summary(series bool) Summary {
+func (a *tally) summary() Summary {
 	successes := a.requests - a.errors - a.cancelled
-	out := Summary{
-		Requests: a.requests, Errors: a.errors + a.cancelled,
+	return Summary{
+		Requests: a.requests, Errors: a.errors,
 		PromptTokens: a.prompt, CompletionTokens: a.completion, TotalTokens: a.tokens,
 		CacheReadTokens: a.cacheRead, CacheWriteTokens: a.cacheWrite,
 		ActualUSD: a.actualUSD, EquivalentUSD: a.equivalentUSD, SavingUSD: a.savingUSD,
 		UnpricedActual: a.unpricedActual, UnpricedEquivalent: a.unpricedEquivalent,
 		LatencyP50Ms: a.lat.percentile(.5, successes), LatencyP95Ms: a.lat.percentile(.95, successes),
 	}
-	if series {
-		out.Errors = a.errors
-	}
-	return out
 }
 
 // TokenMix sums request counts and token classes matching the range and filter.

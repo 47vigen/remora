@@ -14,6 +14,7 @@ import (
 	"github.com/47vigen/remora/internal/alias"
 	"github.com/47vigen/remora/internal/api/gen"
 	"github.com/47vigen/remora/internal/engine/bifrost"
+	"github.com/47vigen/remora/internal/stats"
 )
 
 // engineWords must never reach a user in any log or error text.
@@ -237,12 +238,12 @@ func TestSubscriptionModelsCached(t *testing.T) {
 	}
 
 	// Mutating a returned slice must not corrupt the cached entry.
-	got1, err := env.server.subscriptionModels(context.Background(), "codex")
+	got1, err := env.server.subscriptionModels(context.Background(), "codex", nil, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	got1[0] = "mutated"
-	got2, err := env.server.subscriptionModels(context.Background(), "codex")
+	got2, err := env.server.subscriptionModels(context.Background(), "codex", nil, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,6 +290,106 @@ func TestSubscriptionModelsCached(t *testing.T) {
 	}
 	if n := env.logs.modelCallCount("antigravity/"); n != 2 {
 		t.Fatalf("antigravity LogModels calls across error+recovery = %d, want 2", n)
+	}
+}
+
+type coveredStats struct {
+	*stats.Store
+	from, through time.Time
+	active        []string
+	ok            bool
+}
+
+func (c *coveredStats) Coverage() (time.Time, time.Time, []string, bool) {
+	return c.from, c.through, c.active, c.ok
+}
+
+func TestSubscriptionModelsUsesRollupWhenComplete(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	rollup := openStats(t)
+	ingestStats(t, rollup,
+		bifrost.Log{Timestamp: now.Add(-10 * time.Minute), Provider: bifrost.OAuthProvider, Model: "codex/gpt-5", Status: "success"},
+		bifrost.Log{Timestamp: now.Add(-5 * time.Minute), Provider: bifrost.OAuthProvider, Model: "codex/o3", Status: "error"},
+		bifrost.Log{Timestamp: now.Add(-5 * time.Minute), Provider: bifrost.OAuthProvider, Model: "antigravity/g-1", Status: "success"},
+	)
+
+	// 1. Partial backfill (Coverage ok=false): must NOT treat a non-empty rollup as complete;
+	// must fall back to LogModels so un-backfilled historical models are preserved.
+	cs := &coveredStats{Store: rollup, ok: false}
+	logs := &fakeLogs{
+		models: []string{"codex/gpt-5", "codex/historical"},
+		rows: []bifrost.Log{
+			{ID: "p1", Timestamp: now.Add(-3 * time.Minute), Provider: bifrost.OAuthProvider, Model: "codex/inflight", Status: "processing"},
+			{ID: "s1", Timestamp: now.Add(-500 * time.Millisecond), Provider: bifrost.OAuthProvider, Model: "codex/seam", Status: "success"},
+			{ID: "e1", Timestamp: now.Add(-400 * time.Millisecond), Provider: bifrost.OAuthProvider, Model: "codex/seam-err", Status: "error"},
+			{ID: "o1", Timestamp: now.Add(-3 * time.Minute), Provider: bifrost.OAuthProvider, Model: "antigravity/inflight", Status: "processing"},
+		},
+	}
+	s := New(Deps{Names: NewNames(nil), Logs: logs, Stats: cs})
+	s.now = func() time.Time { return now }
+
+	f, err := s.toFilter(context.Background(), gen.ListLogsParams{Provider: ptr("codex")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := logs.modelCallCount("codex/"); n != 1 {
+		t.Fatalf("incomplete rollup LogModels calls = %d, want 1", n)
+	}
+	slices.Sort(f.Models)
+	if !slices.Equal(f.Models, []string{"codex/gpt-5", "codex/historical"}) {
+		t.Fatalf("incomplete rollup models = %v, want [codex/gpt-5 codex/historical]", f.Models)
+	}
+
+	// 2. Complete coverage (backfill done): resolves completed rollup models + active models +
+	// in-flight processing rows + unpolled tail seam rows without calling LogModels.
+	cs.ok = true
+	cs.from = now.AddDate(0, 0, -7)
+	cs.through = now.Add(-2 * time.Second)
+	cs.active = []string{"codex/just-finished", "antigravity/other"}
+
+	f, err = s.toFilter(context.Background(), gen.ListLogsParams{Provider: ptr("codex")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := logs.modelCallCount("codex/"); n != 1 {
+		t.Fatalf("complete rollup LogModels calls = %d, want still 1", n)
+	}
+	wantAll := []string{"codex/gpt-5", "codex/inflight", "codex/just-finished", "codex/o3", "codex/seam", "codex/seam-err"}
+	if !slices.Equal(f.Models, wantAll) {
+		t.Fatalf("complete rollup models = %v, want %v", f.Models, wantAll)
+	}
+
+	// 3. Explicit status=error skips the processing probe while still catching recent seam errors.
+	errStatus := gen.ListLogsParamsStatus("error")
+	f, err = s.toFilter(context.Background(), gen.ListLogsParams{Provider: ptr("codex"), Status: &errStatus})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantErr := []string{"codex/gpt-5", "codex/just-finished", "codex/o3", "codex/seam-err"}
+	if !slices.Equal(f.Models, wantErr) {
+		t.Fatalf("error-filtered rollup models = %v, want %v", f.Models, wantErr)
+	}
+
+	// 4. Subscription provider with zero rows in covered window returns errNoMatch without calling LogModels.
+	if _, err := s.toFilter(context.Background(), gen.ListLogsParams{Provider: ptr("grok")}); !errors.Is(err, errNoMatch) {
+		t.Fatalf("empty covered grok err = %v, want errNoMatch", err)
+	}
+	if n := logs.modelCallCount("grok/"); n != 0 {
+		t.Fatalf("empty covered grok LogModels calls = %d, want 0", n)
+	}
+
+	// 5. Query starting before coveredFrom falls back to LogModels.
+	beforeCoverage := now.AddDate(0, 0, -10)
+	logs.models = []string{"grok/ancient"}
+	f, err = s.toFilter(context.Background(), gen.ListLogsParams{Provider: ptr("grok"), From: &beforeCoverage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := logs.modelCallCount("grok/"); n != 1 {
+		t.Fatalf("before-coverage grok LogModels calls = %d, want 1", n)
+	}
+	if !slices.Equal(f.Models, []string{"grok/ancient"}) {
+		t.Fatalf("before-coverage grok models = %v, want [grok/ancient]", f.Models)
 	}
 }
 

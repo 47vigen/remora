@@ -15,6 +15,7 @@ import (
 	"github.com/47vigen/remora/internal/engine/bifrost"
 	"github.com/47vigen/remora/internal/proxy"
 	"github.com/47vigen/remora/internal/reconcile"
+	"github.com/47vigen/remora/internal/stats"
 	"github.com/47vigen/remora/internal/store"
 )
 
@@ -236,7 +237,11 @@ func (s *Server) scope(ctx context.Context, f *bifrost.LogFilter, key, aliasName
 		f.Providers, f.Models = s.d.Names.EngineFilter(ctx, provider, model)
 	}
 	if provider != "" && model == "" && isSubscription(provider) {
-		ms, err := s.subscriptionModels(ctx, provider)
+		status := ""
+		if len(f.Status) == 1 {
+			status = f.Status[0]
+		}
+		ms, err := s.subscriptionModels(ctx, provider, f.Start, f.End, status)
 		if err != nil {
 			return err
 		}
@@ -249,7 +254,11 @@ func (s *Server) scope(ctx context.Context, f *bifrost.LogFilter, key, aliasName
 }
 
 // subscriptionModelsTTL bounds how long subscriptionModels caches LogModels results per provider.
-const subscriptionModelsTTL = 60 * time.Second
+const (
+	subscriptionModelsTTL  = 60 * time.Second
+	subscriptionProbeLimit = 200
+	maxRollupGap           = 2 * time.Minute
+)
 
 type subModelsEntry struct {
 	models []string
@@ -258,9 +267,19 @@ type subModelsEntry struct {
 
 // subscriptionModels lists the models a subscription provider has served. The front door logs every subscription
 // provider under the OAuth engine's one provider, so the provider alone would match them all; its models, which
-// carry its name as their prefix, tell them apart. Results (including empty ones) are cached for subscriptionModelsTTL
-// so repeated log list polls avoid scanning 30 days of models; errors are never cached.
-func (s *Server) subscriptionModels(ctx context.Context, provider string) ([]string, error) {
+// carry its name as their prefix, tell them apart.
+//
+// When the local stats rollup reports complete coverage of [start, end], combine the rollup's models with any
+// in-flight processing rows and the short unpolled tail seam (avoiding the front door's 30-day LogModels scan).
+// Otherwise (partial restart backfill, dropped feed, out-of-coverage range, or probe overflow), fall back to
+// cached LogModels (60s TTL; errors never cached).
+func (s *Server) subscriptionModels(ctx context.Context, provider string, start, end *time.Time, status string) ([]string, error) {
+	prefix := provider + "/"
+	if ms, ok, err := s.subscriptionModelsFromRollup(ctx, provider, prefix, start, end, status); err != nil {
+		return nil, err
+	} else if ok {
+		return ms, nil
+	}
 	now := s.now()
 	if v, ok := s.subModelsCache.Load(provider); ok {
 		e := v.(subModelsEntry)
@@ -268,13 +287,94 @@ func (s *Server) subscriptionModels(ctx context.Context, provider string) ([]str
 			return slices.Clone(e.models), nil
 		}
 	}
-	all, err := s.d.Logs.LogModels(ctx, provider+"/")
+	all, err := s.d.Logs.LogModels(ctx, prefix)
 	if err != nil {
 		return nil, err
 	}
-	ms := slices.DeleteFunc(slices.Clone(all), func(m string) bool { return !strings.HasPrefix(m, provider+"/") })
+	ms := slices.DeleteFunc(slices.Clone(all), func(m string) bool { return !strings.HasPrefix(m, prefix) })
 	s.subModelsCache.Store(provider, subModelsEntry{models: slices.Clone(ms), at: s.now()})
 	return ms, nil
+}
+
+func (s *Server) subscriptionModelsFromRollup(ctx context.Context, provider, prefix string, start, end *time.Time, status string) ([]string, bool, error) {
+	if s.d.Stats == nil || start == nil || end == nil {
+		return nil, false, nil
+	}
+	coveredFrom, coveredTo, active, ok := s.d.Stats.Coverage()
+	if !ok || start.Before(coveredFrom) || (end.After(coveredTo) && end.Sub(coveredTo) > maxRollupGap) {
+		return nil, false, nil
+	}
+	pairs, err := s.d.Stats.ModelPairs(ctx, *start, *end, func(d stats.Dimensions) bool {
+		return d.Provider == bifrost.OAuthProvider && strings.HasPrefix(d.Model, prefix)
+	})
+	if err != nil {
+		return nil, false, nil
+	}
+	seen := make(map[string]struct{}, len(pairs))
+	for _, p := range pairs {
+		seen[p.Model] = struct{}{}
+	}
+	for _, m := range active {
+		if strings.HasPrefix(m, prefix) {
+			seen[m] = struct{}{}
+		}
+	}
+	probe := func(f bifrost.LogFilter) (bool, error) {
+		page, err := s.d.Logs.SearchLogs(ctx, f)
+		if err != nil {
+			return false, err
+		}
+		if page.Total > int64(len(page.Logs)) {
+			return false, nil
+		}
+		for _, l := range page.Logs {
+			if l.Provider == bifrost.OAuthProvider && strings.HasPrefix(l.Model, prefix) {
+				seen[l.Model] = struct{}{}
+			}
+		}
+		return true, nil
+	}
+	providers := []string{bifrost.OAuthProvider, provider}
+	if status == "" || status == "processing" {
+		complete, err := probe(bifrost.LogFilter{
+			Providers: providers,
+			Status:    []string{"processing"},
+			Start:     start,
+			End:       end,
+			Limit:     subscriptionProbeLimit,
+			NoContent: true,
+		})
+		if err != nil || !complete {
+			return nil, false, err
+		}
+	}
+	if end.After(coveredTo) && status != "processing" {
+		gapStart := coveredTo.Add(-time.Second)
+		if gapStart.Before(*start) {
+			gapStart = *start
+		}
+		statuses := []string{"success", "error", "cancelled"}
+		if status != "" {
+			statuses = []string{status}
+		}
+		complete, err := probe(bifrost.LogFilter{
+			Providers: providers,
+			Status:    statuses,
+			Start:     &gapStart,
+			End:       end,
+			Limit:     subscriptionProbeLimit,
+			NoContent: true,
+		})
+		if err != nil || !complete {
+			return nil, false, err
+		}
+	}
+	ms := make([]string, 0, len(seen))
+	for m := range seen {
+		ms = append(ms, m)
+	}
+	slices.Sort(ms)
+	return ms, true, nil
 }
 
 // statsWindow is the default time range: the 24 hours before to.
@@ -305,12 +405,13 @@ func (s *Server) toFilter(ctx context.Context, p gen.ListLogsParams) (bifrost.Lo
 		return f, err
 	}
 	f.Start, f.End = &start, &end
+	if p.Status != nil {
+		f.Status = []string{string(*p.Status)}
+	}
 	if err := s.scope(ctx, &f, deref(p.Key), deref(p.Alias), deref(p.Provider), deref(p.Model)); err != nil {
 		return f, err
 	}
-	if p.Status != nil {
-		f.Status = []string{string(*p.Status)}
-	} else if p.Provider != nil && isSubscription(*p.Provider) {
+	if p.Status == nil && p.Provider != nil && isSubscription(*p.Provider) {
 		// Error rows in the front door carry an empty selected_key_id, so filtering by key ID drops failures.
 		// Without sqlite_stat1, a single-element provider IN (?) makes SQLite pick the unbounded single-column
 		// idx_logs_provider over timestamp bounds. Passing a two-element provider IN (?, ?) alongside all four

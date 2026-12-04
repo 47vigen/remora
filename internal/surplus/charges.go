@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,10 +17,15 @@ const (
 	sweepInterval      = time.Minute
 	lookupQueueSize    = 1024
 	lookupInitialDelay = 2 * time.Second
-	lookupRetryDelay   = 10 * time.Second
 	lookupRateInterval = 250 * time.Millisecond
 	stateExact         = "exact"
 )
+
+var defaultLookupRetryDelays = []time.Duration{
+	10 * time.Second,
+	30 * time.Second,
+	60 * time.Second,
+}
 
 // SettleFunc records a late actual charge for a previously unpriced log row.
 type SettleFunc func(ctx context.Context, logID string, usd float64, state string) error
@@ -48,7 +54,7 @@ type lookupJob struct {
 	keyID          string
 	directMicroUSD *int64 // non-nil when inline charge arrived after Actual already returned unpriced
 	readyAt        time.Time
-	retried        bool
+	attempt        int
 }
 
 // Charges bridges proxy response headers and the log feed to supply real Surplus per-request charges.
@@ -64,7 +70,7 @@ type Charges struct {
 	now          func() time.Time
 	ttl          time.Duration
 	initialDelay time.Duration
-	retryDelay   time.Duration
+	retryDelays  []time.Duration
 	rateInterval time.Duration
 
 	mu        sync.Mutex
@@ -99,7 +105,7 @@ func NewCharges(
 		now:          time.Now,
 		ttl:          chargeTTL,
 		initialDelay: lookupInitialDelay,
-		retryDelay:   lookupRetryDelay,
+		retryDelays:  slices.Clone(defaultLookupRetryDelays),
 		rateInterval: lookupRateInterval,
 		entries:      make(map[chargeKey]*chargeEntry),
 		queue:        make(chan lookupJob, lookupQueueSize),
@@ -179,14 +185,15 @@ func (c *Charges) Ended(reqID, engineProvider, model string) {
 		delete(c.entries, key)
 		return
 	}
+	e.seenAt = now
 	e.ended = true
 	c.maybeEnqueueLocked(key, e, now)
 }
 
-// Actual returns the real USD charge for a successful Surplus log row. It is idempotent on re-delivery.
-// Non-success rows and unknown/pending charges return (0, false).
+// Actual returns the real USD charge for a successful or cancelled Surplus log row. It is idempotent on
+// re-delivery. Error/in-progress rows and unknown/pending charges return (0, false).
 func (c *Charges) Actual(row bifrost.Log) (float64, bool) {
-	if row.Status != "success" {
+	if row.Status != "success" && row.Status != "cancelled" {
 		return 0, false
 	}
 	reqID := row.ID

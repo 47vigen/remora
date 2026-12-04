@@ -290,6 +290,34 @@ func TestStatsSeriesSumsToSummary(t *testing.T) {
 	}
 }
 
+func TestStatsCancelledNotCountedAsSummaryOrGroupErrors(t *testing.T) {
+	ts := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	rows := []bifrost.Log{
+		{Timestamp: ts.Add(-10 * time.Minute), Provider: "fd-or", Model: "m1", Status: "success"},
+		{Timestamp: ts.Add(-8 * time.Minute), Provider: "fd-or", Model: "m1", Status: "cancelled"},
+		{Timestamp: ts.Add(-6 * time.Minute), Provider: "fd-or", Model: "m2", Status: "cancelled"},
+	}
+	env := newStatsEnv(t, rows...)
+	env.server.now = func() time.Time { return ts }
+	from := ts.Add(-time.Hour).Format(time.RFC3339)
+	to := ts.Format(time.RFC3339)
+	s, _ := getStats(t, env, "/api/stats?provider=or&group_by=model&from="+from+"&to="+to)
+
+	if s.Summary["requests"] != 3.0 || s.Summary["errors"] != 0.0 {
+		t.Fatalf("summary = %+v, want requests=3 errors=0", s.Summary)
+	}
+	var seriesErrors, groupErrors float64
+	for _, pt := range s.Series {
+		seriesErrors += pt["errors"].(float64)
+	}
+	for _, g := range s.Groups {
+		groupErrors += g.Summary["errors"].(float64)
+	}
+	if seriesErrors != 0 || groupErrors != 0 {
+		t.Errorf("seriesErrors=%v groupErrors=%v, want both 0 matching summary.errors", seriesErrors, groupErrors)
+	}
+}
+
 // A caller that holds the summary and the series already asks for the groups alone.
 func TestStatsGroupsOnly(t *testing.T) {
 	var rows []bifrost.Log
