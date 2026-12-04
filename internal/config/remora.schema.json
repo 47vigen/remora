@@ -111,7 +111,7 @@
         },
         "context_window": { "type": "integer", "minimum": 0 },
         "strategy": {
-          "description": "Which member a request tries first; omitted is `priority`. `priority` and `fill-first` try the members in order; `round-robin` rotates, `random` picks uniformly, `p2c` takes the less busy of two random members, `least-used` the least busy, by requests started in the last 60 seconds, and `cost` picks the cheapest live Surplus member at the alias's token mix (keeping a conversation unless another is at least 20 % cheaper, or `priority` with no prices).",
+          "description": "Which member a request tries first; omitted is `priority`. `priority` and `fill-first` try the members in order; `round-robin` rotates, `random` picks uniformly, `p2c` takes the less busy of two random members, `least-used` the least busy, by requests started in the last 60 seconds, and `cost` picks the cheapest live Surplus member at the alias's token mix (keeping a conversation unless another is at least 10 % cheaper, or `priority` with no prices).",
           "enum": ["priority", "fill-first", "round-robin", "random", "p2c", "least-used", "cost"]
         },
         "cost_mix": {

@@ -40,10 +40,10 @@ func TestPickCostSticky(t *testing.T) {
 		t.Fatalf("initial pick = %q, want b", got)
 	}
 
-	// a becomes cheaper (90 vs 100 = 10% cheaper < 20% threshold) -> s1 stays on b.
-	p.SetChains(costChain([]string{"a", "b"}, []int64{90, 100}))
+	// a becomes cheaper (95 vs 100 = 5% cheaper < 10% threshold) -> s1 stays on b.
+	p.SetChains(costChain([]string{"a", "b"}, []int64{95, 100}))
 	if got := p.Pick("c", "s1"); got != "b" {
-		t.Fatalf("sticky pick at 10%% cheaper = %q, want b", got)
+		t.Fatalf("sticky pick at 5%% cheaper = %q, want b", got)
 	}
 	// A brand new session gets the cheapest (a).
 	if got := p.Pick("c", "s2"); got != "a" {
@@ -52,28 +52,34 @@ func TestPickCostSticky(t *testing.T) {
 }
 
 func TestPickCostMargin(t *testing.T) {
-	// Sticky b at 100: a at 81 (19%) keeps b; a at 80 (exact 20%) switches to a.
+	// Sticky b at 100: a at 91 (9%) and 901/1000 (9.9%) keep b; a at 90 (exact 10%) switches to a.
 	p := NewPicker(nil, nil)
 	p.SetChains(costChain([]string{"b", "a"}, []int64{100, 110}))
 	if got := p.Pick("c", "s1"); got != "b" {
 		t.Fatalf("initial = %q, want b", got)
 	}
 
-	p.SetChains(costChain([]string{"a", "b"}, []int64{81, 100}))
+	p.SetChains(costChain([]string{"a", "b"}, []int64{91, 100}))
 	if got := p.Pick("c", "s1"); got != "b" {
-		t.Fatalf("at 81 vs 100 = %q, want b", got)
+		t.Fatalf("at 91 vs 100 (9%%) = %q, want b", got)
 	}
 
-	// Fine-grained 19.9% check: 801 vs 1000 must stay sticky.
-	p.SetChains(costChain([]string{"a", "b"}, []int64{801, 1000}))
+	// Fine-grained 9.9% check: 901 vs 1000 must stay sticky.
+	p.SetChains(costChain([]string{"a", "b"}, []int64{901, 1000}))
 	if got := p.Pick("c", "s1"); got != "b" {
-		t.Fatalf("at 801 vs 1000 (19.9%%) = %q, want b", got)
+		t.Fatalf("at 901 vs 1000 (9.9%%) = %q, want b", got)
 	}
 
-	// Exact 20%: 80 vs 100 switches.
-	p.SetChains(costChain([]string{"a", "b"}, []int64{80, 100}))
+	// Exact 10%: 90 vs 100 switches.
+	p.SetChains(costChain([]string{"a", "b"}, []int64{90, 100}))
 	if got := p.Pick("c", "s1"); got != "a" {
-		t.Fatalf("at 80 vs 100 (exact 20%%) = %q, want a", got)
+		t.Fatalf("at 90 vs 100 (exact 10%%) = %q, want a", got)
+	}
+
+	// Exact 10% at finer scale: 900 vs 1000 switches back from a to b.
+	p.SetChains(costChain([]string{"b", "a"}, []int64{900, 1000}))
+	if got := p.Pick("c", "s1"); got != "b" {
+		t.Fatalf("at 900 vs 1000 (exact 10%%) = %q, want b", got)
 	}
 }
 
@@ -129,9 +135,9 @@ func TestPickCostIdleExpiry(t *testing.T) {
 		t.Fatalf("initial = %q, want b", got)
 	}
 
-	// 59 minutes later: still sticky even if a is 10% cheaper.
+	// 59 minutes later: still sticky even if a is 5% cheaper.
 	now = now.Add(59 * time.Minute)
-	p.SetChains(costChain([]string{"a", "b"}, []int64{90, 100}))
+	p.SetChains(costChain([]string{"a", "b"}, []int64{95, 100}))
 	if got := p.Pick("c", "s1"); got != "b" {
 		t.Fatalf("at +59m = %q, want b", got)
 	}
@@ -161,8 +167,8 @@ func TestPickCostMapBounded(t *testing.T) {
 		t.Fatalf("len(entries) = %d, want 2", n)
 	}
 
-	// When a becomes 10% cheaper, s1 and s2 stay sticky on b, while unrecorded s3 gets a.
-	p.SetChains(costChain([]string{"a", "b"}, []int64{90, 100}))
+	// When a becomes 5% cheaper, s1 and s2 stay sticky on b, while unrecorded s3 gets a.
+	p.SetChains(costChain([]string{"a", "b"}, []int64{95, 100}))
 	if got := p.Pick("c", "s1"); got != "b" {
 		t.Fatalf("s1 after reorder = %q, want b", got)
 	}

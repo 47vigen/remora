@@ -246,7 +246,7 @@ last 60 seconds, counted in memory (a restart resets it). Ties go to the declare
 - **Cost routing (`cost`, alias-only).** Surplus members are priced at the alias's 7-day learned token mix (defaulting
   to 3 input : 1 output under 50 requests, or pinned via `cost_mix`), and non-Surplus or unpriced members follow in
   declared order; without market prices, `cost` behaves as `priority`. A conversation keeps its member on the
-  affinity key until another live member is at least 20 % cheaper, with 1-hour idle expiry in memory only (a restart
+  affinity key until another live member is at least 10 % cheaper, with 1-hour idle expiry in memory only (a restart
   costs one cache miss per session). A Surplus floor refusal (`404 minimum_discount_not_met`) carries no `param`, so
   it falls back in-request and cools the member for `Retry-After` or 60 s; members with zero healthy sellers are
   pre-filtered out of the ranking.

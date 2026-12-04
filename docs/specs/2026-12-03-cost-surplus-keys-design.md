@@ -200,7 +200,7 @@ requests of history: 3 input : 1 output, no cache (*my call*). The alias may pin
 
 - Session key: remora's existing affinity key (client `X-Session-ID` / `prompt_cache_key`, else a hash of the client
   key and the first user message).
-- A session keeps its member while the member is live and no other member is at least **20 %** cheaper. In memory
+- A session keeps its member while the member is live and no other member is at least **10 %** cheaper. In memory
   only, idle expiry 1 hour; a restart costs one cache miss per session.
 
 ### Shown where
