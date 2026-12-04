@@ -365,7 +365,7 @@ export type CostMix = {
 };
 
 /**
- * Which member an alias tries first; "busy" counts the requests started in the last 60 seconds, and ties go to declared order. `priority`: the first live member in order. `fill-first`: the same as priority for an alias. `round-robin`: a rotation over the live members. `random`: uniform over the live members. `p2c`: two live members at random, the less busy one wins. `least-used`: the least busy live member. `cost`: the cheapest live member on the Surplus market at the alias's token mix; a conversation stays on its member unless another is at least 20 % cheaper; with no prices, the same as priority. An alias without a strategy is `priority`; it is always set in an answer.
+ * Which member an alias tries first; "busy" counts the requests started in the last 60 seconds, and ties go to declared order. `priority`: the first live member in order. `fill-first`: the same as priority for an alias. `round-robin`: a rotation over the live members. `random`: uniform over the live members. `p2c`: two live members at random, the less busy one wins. `least-used`: the least busy live member. `cost`: the cheapest live member on the Surplus market at the alias's token mix; a conversation stays on its member unless another is at least 10 % cheaper; with no prices, the same as priority. An alias without a strategy is `priority`; it is always set in an answer.
  */
 export type AliasStrategy = 'priority' | 'fill-first' | 'round-robin' | 'random' | 'p2c' | 'least-used' | 'cost';
 

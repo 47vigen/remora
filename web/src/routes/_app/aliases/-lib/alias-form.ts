@@ -22,7 +22,7 @@ export const ALIAS_STRATEGIES: { id: AliasStrategy; label: string; description: 
   {
     id: "cost",
     label: "Cost",
-    description: "The cheapest member on the market right now; a conversation stays unless another is 20 % cheaper.",
+    description: "The cheapest member on the market right now; a conversation stays unless another is 10 % cheaper.",
   },
 ];
 

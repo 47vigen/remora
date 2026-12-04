@@ -37,20 +37,21 @@ type marketsResponse struct {
 }
 
 type marketEntry struct {
+	// Live /api/markets names the model in "model"; "id" is kept as a fallback.
+	// Entry-level direct cache rates are absent in /api/markets and come from /v1/models via mergeDirectPrices.
+	Model               string           `json:"model"`
 	ID                  string           `json:"id"`
 	DirectInputPer1M    *int64           `json:"direct_input_per_1m"`
 	DirectOutputPer1M   *int64           `json:"direct_output_per_1m"`
-	DirectCacheRead1M   *int64           `json:"direct_cache_read_per_1m"`
-	DirectCacheWrite1M  *int64           `json:"direct_cache_write_per_1m"`
 	BestLiveDiscountPct *float64         `json:"best_live_discount_pct"`
 	DiscountTrend       *trendEntry      `json:"discount_trend"`
 	Providers           []marketProvider `json:"providers"`
 }
 
 type trendEntry struct {
-	CurrentDiscountPct  float64 `json:"current_discount_pct"`
-	PreviousDiscountPct float64 `json:"previous_discount_pct"`
-	Direction           string  `json:"direction"`
+	CurrentDiscountPct  *float64 `json:"current_discount_pct"`
+	PreviousDiscountPct *float64 `json:"previous_discount_pct"`
+	Direction           string   `json:"direction"`
 }
 
 type marketProvider struct {
@@ -89,20 +90,22 @@ func parseMarkets(body []byte) (map[string]Quote, error) {
 	}
 	out := make(map[string]Quote, len(resp.Markets))
 	for _, m := range resp.Markets {
-		if m.ID == "" {
+		id := m.Model
+		if id == "" {
+			id = m.ID
+		}
+		if id == "" {
 			continue
 		}
 		q := Quote{
-			DirectInput:      copyInt64Ptr(m.DirectInputPer1M),
-			DirectOutput:     copyInt64Ptr(m.DirectOutputPer1M),
-			DirectCacheRead:  copyInt64Ptr(m.DirectCacheRead1M),
-			DirectCacheWrite: copyInt64Ptr(m.DirectCacheWrite1M),
-			DiscountPct:      copyFloat64Ptr(m.BestLiveDiscountPct),
+			DirectInput:  copyInt64Ptr(m.DirectInputPer1M),
+			DirectOutput: copyInt64Ptr(m.DirectOutputPer1M),
+			DiscountPct:  copyFloat64Ptr(m.BestLiveDiscountPct),
 		}
-		if m.DiscountTrend != nil {
+		if m.DiscountTrend != nil && m.DiscountTrend.CurrentDiscountPct != nil && m.DiscountTrend.PreviousDiscountPct != nil {
 			q.Trend = &Trend{
-				CurrentPct:  m.DiscountTrend.CurrentDiscountPct,
-				PreviousPct: m.DiscountTrend.PreviousDiscountPct,
+				CurrentPct:  *m.DiscountTrend.CurrentDiscountPct,
+				PreviousPct: *m.DiscountTrend.PreviousDiscountPct,
 				Direction:   m.DiscountTrend.Direction,
 			}
 		}
@@ -116,7 +119,7 @@ func parseMarkets(body []byte) (map[string]Quote, error) {
 			q.CacheRead = minInt64Ptr(q.CacheRead, p.BestCacheRead1M)
 			q.CacheWrite = minInt64Ptr(q.CacheWrite, p.BestCacheWrite1M)
 		}
-		out[m.ID] = q
+		out[id] = q
 	}
 	return out, nil
 }

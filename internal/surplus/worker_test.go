@@ -36,7 +36,7 @@ func TestWorkerKeepsLastGood(t *testing.T) {
 			switch stage.Load() {
 			case 0:
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"markets":[{"id":"m1","direct_input_per_1m":3000000,"providers":[{"provider":"s1","trusted":true,"best_input_per_1m":2100000,"healthy_seller_count":2}]}]}`))
+				_, _ = w.Write([]byte(`{"markets":[{"model":"m1","direct_input_per_1m":3000000,"providers":[{"provider":"s1","trusted":true,"best_input_per_1m":2100000,"healthy_seller_count":2}]}]}`))
 			case 1:
 				http.Error(w, "upstream down", http.StatusInternalServerError)
 			default:
@@ -48,7 +48,7 @@ func TestWorkerKeepsLastGood(t *testing.T) {
 			_, _ = w.Write([]byte(`{"credit_balance_usdc":"5000000"}`))
 		case "/v1/models":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"m1","pricing":{"prompt":"0.000004"}}]}`))
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"m1","pricing":{"prompt":"0.000004","input_cache_read":"0.0000004","input_cache_write":"0.000005"}}]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -70,8 +70,11 @@ func TestWorkerKeepsLastGood(t *testing.T) {
 		t.Fatal("Market(m1) missing after good read")
 	}
 	assertInt64Ptr(t, "m1.Input", q.Input, 2100000)
-	// DirectInput comes from /v1/models ("0.000004" -> 4_000_000) over /api/markets (3_000_000).
+	// DirectInput comes from /v1/models ("0.000004" -> 4_000_000) over /api/markets (3_000_000),
+	// and direct cache rates come from /v1/models since /api/markets does not carry them.
 	assertInt64Ptr(t, "m1.DirectInput", q.DirectInput, 4000000)
+	assertInt64Ptr(t, "m1.DirectCacheRead", q.DirectCacheRead, 400000)
+	assertInt64Ptr(t, "m1.DirectCacheWrite", q.DirectCacheWrite, 5000000)
 	if errMsg := w.LastError(); errMsg != "" {
 		t.Fatalf("LastError after good read = %q, want empty", errMsg)
 	}
@@ -173,7 +176,7 @@ func TestWorkerSchedule(t *testing.T) {
 				mu.Unlock()
 				switch r.URL.Path {
 				case "/api/markets":
-					return jsonResp(http.StatusOK, `{"markets":[{"id":"m1","providers":[{"provider":"s1","trusted":true,"best_input_per_1m":1000,"healthy_seller_count":1}]}]}`), nil
+					return jsonResp(http.StatusOK, `{"markets":[{"model":"m1","providers":[{"provider":"s1","trusted":true,"best_input_per_1m":1000,"healthy_seller_count":1}]}]}`), nil
 				case "/v1/payments/balance":
 					return jsonResp(http.StatusOK, `{"credit_balance_usdc":"5000000"}`), nil
 				case "/v1/models":
@@ -267,7 +270,7 @@ func TestWorkerReadyAfterFirstGood(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"markets":[{"id":"m1","providers":[{"provider":"s1","trusted":true,"best_input_per_1m":1000,"healthy_seller_count":1}]}]}`))
+			_, _ = w.Write([]byte(`{"markets":[{"model":"m1","providers":[{"provider":"s1","trusted":true,"best_input_per_1m":1000,"healthy_seller_count":1}]}]}`))
 		case "/v1/payments/balance":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"credit_balance_usdc":"5000000"}`))
@@ -389,7 +392,7 @@ func TestWorkerWake(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/markets":
-			_, _ = w.Write([]byte(`{"markets":[{"id":"m1","providers":[{"provider":"s1","trusted":true,"best_input_per_1m":1000,"healthy_seller_count":1}]}]}`))
+			_, _ = w.Write([]byte(`{"markets":[{"model":"m1","providers":[{"provider":"s1","trusted":true,"best_input_per_1m":1000,"healthy_seller_count":1}]}]}`))
 		case "/v1/payments/balance":
 			_, _ = w.Write([]byte(`{"credit_balance_usdc":"5000000"}`))
 		case "/v1/models":
@@ -453,7 +456,7 @@ func TestWorkerIsReadyAndOnUpdate(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"markets":[{"id":"m1","providers":[{"provider":"s1","trusted":true,"best_input_per_1m":1000,"healthy_seller_count":1}]}]}`))
+			_, _ = w.Write([]byte(`{"markets":[{"model":"m1","providers":[{"provider":"s1","trusted":true,"best_input_per_1m":1000,"healthy_seller_count":1}]}]}`))
 		case "/v1/payments/balance":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"credit_balance_usdc":"5000000"}`))

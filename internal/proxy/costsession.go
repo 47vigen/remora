@@ -82,8 +82,8 @@ func (cs *costSessions) pick(aliasName, session string, c alias.Chain) string {
 		if idx := slices.Index(c.Members, e.ref); idx >= 0 {
 			p0 := memberPrice(c.Prices, 0)
 			pi := memberPrice(c.Prices, idx)
-			// Stay sticky unless Members[0] is priced and either sticky is unpriced or Members[0] is at least 20 % cheaper.
-			if p0 < 0 || (pi >= 0 && p0*5 > pi*4) {
+			// Stay sticky unless Members[0] is priced and either sticky is unpriced or Members[0] is at least 10 % cheaper.
+			if p0 < 0 || (pi >= 0 && p0*10 > pi*9) {
 				chosen = e.ref
 			}
 		}
