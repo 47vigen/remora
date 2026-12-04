@@ -69,11 +69,11 @@ func TestRollupMatchesRaw(t *testing.T) {
 		func(d Dimensions) bool { return d.Model == "shared" && d.SelectedKeyID == "k" && d.FallbackIndex != 0 })
 	must(t, err)
 	base := func(r Row) bool { return *r.VirtualKeyID == "v1" }
-	compareRaw(t, result.Summary, rows, from, to, base, false)
-	compareRaw(t, result.Groups[0], rows, from, to, func(r Row) bool { return base(r) && r.Provider == "a" }, false)
+	compareRaw(t, result.Summary, rows, from, to, base)
+	compareRaw(t, result.Groups[0], rows, from, to, func(r Row) bool { return base(r) && r.Provider == "a" })
 	compareRaw(t, result.Groups[1], rows, from, to, func(r Row) bool {
 		return base(r) && r.Model == "shared" && r.SelectedKeyID == "k" && r.FallbackIndex != 0
-	}, false)
+	})
 	if len(result.Series) != 6 {
 		t.Fatalf("series buckets = %d, want 6", len(result.Series))
 	}
@@ -82,7 +82,7 @@ func TestRollupMatchesRaw(t *testing.T) {
 		if !point.Time.Equal(start) {
 			t.Errorf("bucket time = %v, want %v", point.Time, start)
 		}
-		compareRaw(t, point.Summary, rows, start, minTime(start.Add(10*time.Minute-time.Nanosecond), to), base, true)
+		compareRaw(t, point.Summary, rows, start, minTime(start.Add(10*time.Minute-time.Nanosecond), to), base)
 	}
 	pairs, err := s.ModelPairs(t.Context(), from, to, filter)
 	must(t, err)
@@ -103,7 +103,7 @@ func minTime(a, b time.Time) time.Time {
 	return b
 }
 
-func compareRaw(t *testing.T, got Summary, rows []Row, from, to time.Time, filter func(Row) bool, series bool) {
+func compareRaw(t *testing.T, got Summary, rows []Row, from, to time.Time, filter func(Row) bool) {
 	t.Helper()
 	var want Summary
 	var success int
@@ -121,9 +121,6 @@ func compareRaw(t *testing.T, got Summary, rows []Row, from, to time.Time, filte
 		case "error":
 			want.Errors++
 		case "cancelled":
-			if !series {
-				want.Errors++
-			}
 		default:
 			continue
 		}
@@ -597,6 +594,44 @@ func TestKeyUsage(t *testing.T) {
 	}
 	if u := got["k-old"]; u.Served24h != 0 || !u.LastUsed.Equal(tOld.Truncate(time.Minute)) {
 		t.Errorf("k-old = %+v, want Served24h=0 LastUsed=%v", u, tOld.Truncate(time.Minute))
+	}
+}
+
+func TestSummaryErrorsEqualsSumOfSeriesWithCancelled(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "stats.db"))
+	rows := []Row{
+		{Log: bifrost.Log{ID: "s1", Timestamp: epoch, Provider: "sp", Model: "m1", Status: "success", Latency: new(120.0)}},
+		{Log: bifrost.Log{ID: "c1", Timestamp: epoch.Add(time.Minute), Provider: "sp", Model: "m1", Status: "cancelled"}},
+		{Log: bifrost.Log{ID: "c2", Timestamp: epoch.Add(2 * time.Minute), Provider: "sp", Model: "m2", Status: "cancelled"}},
+		{Log: bifrost.Log{ID: "e1", Timestamp: epoch.Add(3 * time.Minute), Provider: "sp", Model: "m2", Status: "error"}},
+	}
+	must(t, s.Ingest(t.Context(), rows))
+
+	res, err := s.Query(t.Context(), epoch, epoch.Add(5*time.Minute), 60,
+		func(d Dimensions) bool { return d.Provider == "sp" },
+		func(d Dimensions) bool { return d.Model == "m1" },
+		func(d Dimensions) bool { return d.Model == "m2" },
+	)
+	must(t, err)
+
+	var seriesErrors, groupErrors int64
+	for _, pt := range res.Series {
+		seriesErrors += pt.Errors
+	}
+	for _, g := range res.Groups {
+		groupErrors += g.Errors
+	}
+	if res.Summary.Requests != 4 || res.Summary.Errors != 1 {
+		t.Fatalf("summary = %+v, want Requests=4 Errors=1 (cancelled excluded)", res.Summary)
+	}
+	if seriesErrors != res.Summary.Errors {
+		t.Errorf("sum(series.Errors) = %d, summary.Errors = %d", seriesErrors, res.Summary.Errors)
+	}
+	if groupErrors != res.Summary.Errors {
+		t.Errorf("sum(groups.Errors) = %d, summary.Errors = %d", groupErrors, res.Summary.Errors)
+	}
+	if res.Groups[0].Errors != 0 || res.Groups[1].Errors != 1 {
+		t.Errorf("groups errors = [%d, %d], want [0, 1]", res.Groups[0].Errors, res.Groups[1].Errors)
 	}
 }
 
