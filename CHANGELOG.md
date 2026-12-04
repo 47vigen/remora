@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.1](https://github.com/47vigen/remora/compare/v0.13.0...v0.13.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* align stats errors, harden Surplus stream settlement, and speed up cold subscription logs ([#123](https://github.com/47vigen/remora/issues/123)) ([7d9f4bc](https://github.com/47vigen/remora/commit/7d9f4bc69051002bbfb33e6bec1c6a80e677db77))
+
 ## [0.13.0](https://github.com/47vigen/remora/compare/v0.12.0...v0.13.0) (2026-12-03)
 
 
