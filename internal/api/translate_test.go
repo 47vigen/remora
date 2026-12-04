@@ -237,12 +237,12 @@ func TestSubscriptionModelsCached(t *testing.T) {
 	}
 
 	// Mutating a returned slice must not corrupt the cached entry.
-	got1, err := env.server.subscriptionModels(context.Background(), "codex")
+	got1, err := env.server.subscriptionModels(context.Background(), "codex", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got1[0] = "mutated"
-	got2, err := env.server.subscriptionModels(context.Background(), "codex")
+	got2, err := env.server.subscriptionModels(context.Background(), "codex", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,6 +289,45 @@ func TestSubscriptionModelsCached(t *testing.T) {
 	}
 	if n := env.logs.modelCallCount("antigravity/"); n != 2 {
 		t.Fatalf("antigravity LogModels calls across error+recovery = %d, want 2", n)
+	}
+}
+
+func TestSubscriptionModelsUsesRollupBeforeEngine(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	rollup := openStats(t)
+	ingestStats(t, rollup,
+		bifrost.Log{Timestamp: now.Add(-10 * time.Minute), Provider: bifrost.OAuthProvider, Model: "codex/gpt-5", Status: "success"},
+		bifrost.Log{Timestamp: now.Add(-5 * time.Minute), Provider: bifrost.OAuthProvider, Model: "codex/o3", Status: "error"},
+		bifrost.Log{Timestamp: now.Add(-5 * time.Minute), Provider: bifrost.OAuthProvider, Model: "antigravity/g-1", Status: "success"},
+	)
+
+	logs := &fakeLogs{models: []string{"grok/g-1"}}
+	s := New(Deps{Names: NewNames(nil), Logs: logs, Stats: rollup})
+	s.now = func() time.Time { return now }
+
+	// Codex has rows in stats.db for the default 24h window: must resolve without touching engine LogModels.
+	f, err := s.toFilter(context.Background(), gen.ListLogsParams{Provider: ptr("codex")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := logs.modelCallCount("codex/"); n != 0 {
+		t.Fatalf("codex LogModels calls = %d, want 0 (should resolve from stats rollup)", n)
+	}
+	slices.Sort(f.Models)
+	if !slices.Equal(f.Models, []string{"codex/gpt-5", "codex/o3"}) {
+		t.Fatalf("codex models = %v, want [codex/gpt-5 codex/o3]", f.Models)
+	}
+
+	// Grok has no rows in stats.db: falls back to LogModels.
+	f, err = s.toFilter(context.Background(), gen.ListLogsParams{Provider: ptr("grok")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := logs.modelCallCount("grok/"); n != 1 {
+		t.Fatalf("grok LogModels calls = %d, want 1 (fallback when rollup empty)", n)
+	}
+	if !slices.Equal(f.Models, []string{"grok/g-1"}) {
+		t.Fatalf("grok models = %v, want [grok/g-1]", f.Models)
 	}
 }
 

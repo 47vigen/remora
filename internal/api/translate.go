@@ -15,6 +15,7 @@ import (
 	"github.com/47vigen/remora/internal/engine/bifrost"
 	"github.com/47vigen/remora/internal/proxy"
 	"github.com/47vigen/remora/internal/reconcile"
+	"github.com/47vigen/remora/internal/stats"
 	"github.com/47vigen/remora/internal/store"
 )
 
@@ -236,7 +237,7 @@ func (s *Server) scope(ctx context.Context, f *bifrost.LogFilter, key, aliasName
 		f.Providers, f.Models = s.d.Names.EngineFilter(ctx, provider, model)
 	}
 	if provider != "" && model == "" && isSubscription(provider) {
-		ms, err := s.subscriptionModels(ctx, provider)
+		ms, err := s.subscriptionModels(ctx, provider, f.Start, f.End)
 		if err != nil {
 			return err
 		}
@@ -258,9 +259,25 @@ type subModelsEntry struct {
 
 // subscriptionModels lists the models a subscription provider has served. The front door logs every subscription
 // provider under the OAuth engine's one provider, so the provider alone would match them all; its models, which
-// carry its name as their prefix, tell them apart. Results (including empty ones) are cached for subscriptionModelsTTL
-// so repeated log list polls avoid scanning 30 days of models; errors are never cached.
-func (s *Server) subscriptionModels(ctx context.Context, provider string) ([]string, error) {
+// carry its name as their prefix, tell them apart.
+//
+// When the local stats rollup has models for the requested window, read them from stats.db (sub-millisecond even cold
+// after a restart) instead of asking the front door's LogModels endpoint to scan 30 days of raw logs. Fall back to
+// cached LogModels (60s TTL; errors never cached) when the rollup is absent or has no rows for the window.
+func (s *Server) subscriptionModels(ctx context.Context, provider string, start, end *time.Time) ([]string, error) {
+	prefix := provider + "/"
+	if s.d.Stats != nil && start != nil && end != nil {
+		pairs, err := s.d.Stats.ModelPairs(ctx, *start, *end, func(d stats.Dimensions) bool {
+			return d.Provider == bifrost.OAuthProvider && strings.HasPrefix(d.Model, prefix)
+		})
+		if err == nil && len(pairs) > 0 {
+			ms := make([]string, 0, len(pairs))
+			for _, p := range pairs {
+				ms = append(ms, p.Model)
+			}
+			return ms, nil
+		}
+	}
 	now := s.now()
 	if v, ok := s.subModelsCache.Load(provider); ok {
 		e := v.(subModelsEntry)
@@ -268,11 +285,11 @@ func (s *Server) subscriptionModels(ctx context.Context, provider string) ([]str
 			return slices.Clone(e.models), nil
 		}
 	}
-	all, err := s.d.Logs.LogModels(ctx, provider+"/")
+	all, err := s.d.Logs.LogModels(ctx, prefix)
 	if err != nil {
 		return nil, err
 	}
-	ms := slices.DeleteFunc(slices.Clone(all), func(m string) bool { return !strings.HasPrefix(m, provider+"/") })
+	ms := slices.DeleteFunc(slices.Clone(all), func(m string) bool { return !strings.HasPrefix(m, prefix) })
 	s.subModelsCache.Store(provider, subModelsEntry{models: slices.Clone(ms), at: s.now()})
 	return ms, nil
 }
