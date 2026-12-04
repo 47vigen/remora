@@ -364,10 +364,24 @@ func TestSurplusFakeMarketsPublic(t *testing.T) {
 		t.Fatalf("markets without auth = %d %s", code, raw)
 	}
 	var m struct {
-		Markets []json.RawMessage `json:"markets"`
+		Markets []map[string]any `json:"markets"`
 	}
 	if err := json.Unmarshal(raw, &m); err != nil || len(m.Markets) < 2 {
 		t.Fatalf("markets = %s (err %v)", raw, err)
+	}
+	for i, entry := range m.Markets {
+		if name, _ := entry["model"].(string); name == "" {
+			t.Errorf("markets[%d] missing non-empty model field: %v", i, entry)
+		}
+		if _, hasID := entry["id"]; hasID {
+			t.Errorf("markets[%d] must not carry id field (real /api/markets uses model): %v", i, entry)
+		}
+		if _, has := entry["direct_cache_read_per_1m"]; has {
+			t.Errorf("markets[%d] must not carry direct_cache_read_per_1m (only /v1/models carries it)", i)
+		}
+		if _, has := entry["direct_cache_write_per_1m"]; has {
+			t.Errorf("markets[%d] must not carry direct_cache_write_per_1m (only /v1/models carries it)", i)
+		}
 	}
 
 	if c, _, _ := call(t, http.MethodGet, srv.URL+"/s/a/v1/payments/balance", "", ""); c != http.StatusUnauthorized {

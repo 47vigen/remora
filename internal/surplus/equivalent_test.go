@@ -13,9 +13,9 @@ func TestEquivalentDirectPrice(t *testing.T) {
 			switch r.URL.Path {
 			case "/api/markets":
 				return jsonResp(http.StatusOK, `{"markets":[
-					{"id":"claude-sonnet-4","direct_input_per_1m":9000000,"direct_output_per_1m":99000000,"providers":[]},
-					{"id":"market-only","direct_input_per_1m":2000000,"direct_output_per_1m":8000000,"providers":[]},
-					{"id":"no-direct","providers":[]}
+					{"model":"claude-sonnet-4","direct_input_per_1m":9000000,"direct_output_per_1m":99000000,"providers":[]},
+					{"model":"market-only","direct_input_per_1m":2000000,"direct_output_per_1m":8000000,"providers":[]},
+					{"model":"no-direct","providers":[]}
 				]}`), nil
 			case "/v1/payments/balance":
 				return jsonResp(http.StatusOK, `{"credit_balance_usdc":"5000000"}`), nil
