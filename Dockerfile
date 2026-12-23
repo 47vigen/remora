@@ -7,7 +7,7 @@
 
 # ---------------------------------------------------------------------------
 # web: the console, built by Vite into web/dist with a .br and a .gz beside each asset; nginx serves it.
-FROM --platform=$BUILDPLATFORM oven/bun:1.4.5 AS web
+FROM --platform=$BUILDPLATFORM oven/bun:1.5.0 AS web
 WORKDIR /src/web
 COPY web/package.json web/bun.lock ./
 RUN bun install --frozen-lockfile
@@ -16,7 +16,7 @@ RUN bun run build
 
 # ---------------------------------------------------------------------------
 # remora: cross-compiled on the build platform.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie AS remora
+FROM --platform=$BUILDPLATFORM golang:1.27.5-trixie AS remora
 ARG GOPROXY
 ARG TARGETOS
 ARG TARGETARCH
@@ -34,7 +34,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
 
 # ---------------------------------------------------------------------------
 # bifrost (front door): cgo, built on the target platform.
-FROM golang:1.27.4-trixie AS bifrost
+FROM golang:1.27.5-trixie AS bifrost
 ARG GOPROXY
 ARG BIFROST_VERSION
 RUN test -n "$BIFROST_VERSION"
@@ -56,7 +56,7 @@ RUN GOWORK=off CGO_ENABLED=1 go build -trimpath -tags sqlite_static \
 
 # ---------------------------------------------------------------------------
 # cliproxyapi (OAuth engine): cgo, built on the target platform.
-FROM golang:1.27.4-trixie AS cliproxyapi
+FROM golang:1.27.5-trixie AS cliproxyapi
 ARG GOPROXY
 ARG CLIPROXYAPI_VERSION
 RUN test -n "$CLIPROXYAPI_VERSION"
