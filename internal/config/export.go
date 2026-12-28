@@ -135,7 +135,7 @@ func (s *Service) Export(ctx context.Context) (File, error) {
 		return File{}, err
 	}
 	for _, a := range aliases {
-		fa := FileAlias{Name: a.Name, Kind: string(a.Kind), Members: make([]string, len(a.Members)), ContextWindow: a.ContextWindow}
+		fa := FileAlias{Name: a.Name, Kind: string(a.Kind), Members: make([]string, len(a.Members)), ContextWindow: a.ContextWindow, AttemptTimeoutSeconds: a.AttemptTimeoutSeconds}
 		if a.Strategy != alias.StrategyPriority {
 			fa.Strategy = string(a.Strategy)
 		}

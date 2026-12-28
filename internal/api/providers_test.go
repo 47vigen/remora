@@ -83,6 +83,14 @@ func TestProviderStatus(t *testing.T) {
 	if got := providerStatus(t, env, "xs"); got != "down" {
 		t.Errorf("every model cooling = %q, want down", got)
 	}
+	env.aliases.setCooling(Cooling{Target: alias.Target{Provider: "xs", Model: "c"}, Until: until, Reason: "slow at 30s"})
+	if got := providerStatus(t, env, "xs"); got != "unknown" {
+		t.Errorf("every model slow = %q, want unknown: it still answers", got)
+	}
+	env.aliases.setCooling(
+		Cooling{Target: alias.Target{Provider: "ag", Model: "a"}, Until: until},
+		Cooling{Target: alias.Target{Provider: "xs", Model: "c"}, Until: until},
+	)
 
 	env.providers.setTest("or", ProviderTest{OK: false, Message: "401 from upstream"})
 	if code, body := env.do(t, env.client, http.MethodPost, "/api/providers/or/test", ""); code != http.StatusOK {

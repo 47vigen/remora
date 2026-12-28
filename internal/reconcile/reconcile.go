@@ -83,6 +83,9 @@ type Reconciler struct {
 	// Publish, when set, receives the live chains of every spreading or cost alias after a pass commits; never inside
 	// Batch's nested calls, never after a rollback.
 	Publish func(chains map[string]alias.Chain)
+	// SplitSlow divides an alias's kept targets into live and slow ones; it is asked only for an alias with an attempt
+	// timeout. A slow target gets a rule of its own, which only a request naming it in X-Remora-First matches.
+	SplitSlow func(chain []alias.Target, limitSeconds int) (live, slow []alias.Target)
 	// Rank orders a cost alias's live member refs and returns each member's effective price in micro-USD per 1 M
 	// tokens (-1 = unpriced). Nil keeps declared order with all prices -1.
 	Rank func(a alias.Alias, refs []string) (ordered []string, prices []int64)

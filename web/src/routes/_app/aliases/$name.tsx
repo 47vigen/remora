@@ -158,7 +158,11 @@ function AliasEditor({ initial, original }: { initial: AliasDraft; original: str
     ];
   }, [aliases.data, providers.data, surplusProviders, surplusModels, accounts.data, draft.members, draft.name]);
   const coolingUntil = useMemo(() => {
-    const until = new Map((cooling.data?.items ?? []).map((c) => [`${c.provider}/${c.model}`, c.until]));
+    const until = new Map(
+      (cooling.data?.items ?? [])
+        .filter((c) => !c.reason.startsWith("slow at ")) // only some aliases: the preview knows
+        .map((c) => [`${c.provider}/${c.model}`, c.until]),
+    );
     for (const t of preview.chain ?? []) if (t.coolingUntil) until.set(`${t.provider}/${t.model}`, t.coolingUntil);
     return until;
   }, [cooling.data, preview.chain]);
@@ -476,6 +480,26 @@ function AliasEditor({ initial, original }: { initial: AliasDraft; original: str
                 error={memberError}
                 onInputChange={() => setMemberError(undefined)}
               />
+              {draft.kind !== "transcription" ? (
+                <NumberField
+                  value={draft.attemptTimeout ?? Number.NaN}
+                  onChange={(v) => set({ attemptTimeout: Number.isNaN(v) ? null : v })}
+                  minValue={1}
+                  maxValue={300}
+                  step={1}
+                  isInvalid={shown.attemptTimeout !== undefined}
+                >
+                  <Label>Time per member</Label>
+                  <NumberField.Group>
+                    <NumberField.Input className="font-mono" placeholder="No limit" />
+                  </NumberField.Group>
+                  <Description>
+                    Seconds before the next member takes over: to the first token of a stream, or to the full answer.
+                    The last member has no limit.
+                  </Description>
+                  <FieldError>{shown.attemptTimeout}</FieldError>
+                </NumberField>
+              ) : null}
             </div>
           </fieldset>
           <fieldset className="min-w-0 px-4 pb-4">

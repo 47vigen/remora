@@ -664,3 +664,16 @@ func TestPutAliasCostMixRoundTrip(t *testing.T) {
 		t.Errorf("cleared cheap.CostMix = %+v, want nil", all["cheap"].CostMix)
 	}
 }
+
+func TestPutAliasAttemptTimeoutRoundTrip(t *testing.T) {
+	s, ctx := openSealed(t), t.Context()
+	a := alias.Alias{Name: "quick", Kind: alias.KindChat, Members: []alias.Member{{Ref: "p/m"}}}
+	for _, want := range []int{30, 0} {
+		a.AttemptTimeoutSeconds = want
+		write(t, s, func(ctx context.Context, tx *Tx) error { return tx.PutAlias(ctx, a) })
+		got, ok, err := s.Alias(ctx, "quick")
+		if err != nil || !ok || got.AttemptTimeoutSeconds != want {
+			t.Errorf("Alias = (%+v, %v, %v), want %d s", got, ok, err, want)
+		}
+	}
+}

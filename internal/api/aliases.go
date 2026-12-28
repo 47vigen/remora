@@ -9,6 +9,7 @@ import (
 
 	"github.com/47vigen/remora/internal/alias"
 	"github.com/47vigen/remora/internal/api/gen"
+	"github.com/47vigen/remora/internal/cooling"
 	"github.com/47vigen/remora/internal/costroute"
 	"github.com/47vigen/remora/internal/engine/cliproxyapi"
 	"github.com/47vigen/remora/internal/store"
@@ -33,6 +34,9 @@ func toGenAlias(a alias.Alias) gen.Alias {
 	out.Strategy = &st
 	if a.CostMix != nil {
 		out.CostMix = &gen.CostMix{In: a.CostMix.In, Out: a.CostMix.Out, Cache: a.CostMix.Cache}
+	}
+	if a.AttemptTimeoutSeconds > 0 {
+		out.AttemptTimeoutSeconds = &a.AttemptTimeoutSeconds
 	}
 	return out
 }
@@ -84,6 +88,12 @@ func fromGenAlias(b *gen.Alias) (alias.Alias, error) {
 		}
 		a.CostMix = &mix
 	}
+	if b.AttemptTimeoutSeconds != nil {
+		if err := alias.CheckAttemptTimeout(a.Kind, *b.AttemptTimeoutSeconds); err != nil {
+			return alias.Alias{}, badRequest(err.Error())
+		}
+		a.AttemptTimeoutSeconds = *b.AttemptTimeoutSeconds
+	}
 	return a, nil
 }
 
@@ -95,36 +105,42 @@ func badStrategy(st alias.Strategy) error {
 	return badRequest(fmt.Sprintf("strategy must be one of priority, fill-first, round-robin, random, p2c, least-used; got %q", st))
 }
 
-// coolingUntil maps each cooling target to when it cools down (the latest, should a target be listed twice).
-func (s *Server) coolingUntil(ctx context.Context) (map[alias.Target]time.Time, error) {
+// coolingUntil maps each target cooling for a to when it cools down (the latest, should a target be listed twice).
+func (s *Server) coolingUntil(ctx context.Context, a alias.Alias) (map[alias.Target]time.Time, error) {
 	cooling, err := s.d.Aliases.Cooling(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out := make(map[alias.Target]time.Time, len(cooling))
 	for _, c := range cooling {
-		if c.Until.After(out[c.Target]) {
+		if coolsFor(c, a) && c.Until.After(out[c.Target]) {
 			out[c.Target] = c.Until
 		}
 	}
 	return out, nil
 }
 
-// aliasesByTarget maps every target a stored alias reaches to the aliases (by name, in list order) whose chain
+// coolsFor reports whether c leaves a's chain: a slow member leaves only the aliases with the
+// attempt timeout it was too slow for.
+func coolsFor(c Cooling, a alias.Alias) bool {
+	return !cooling.IsSlow(c.Reason) || c.Reason == cooling.SlowReason(a.AttemptTimeoutSeconds)
+}
+
+// aliasesByTarget maps every target a stored alias reaches to the aliases (in list order) whose chain
 // reaches it. An alias that does not compile reaches nothing.
-func (s *Server) aliasesByTarget(ctx context.Context) (map[alias.Target][]string, error) {
+func (s *Server) aliasesByTarget(ctx context.Context) (map[alias.Target][]alias.Alias, error) {
 	all, err := s.d.Aliases.List(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := map[alias.Target][]string{}
+	out := map[alias.Target][]alias.Alias{}
 	for _, a := range all {
 		chain, err := s.d.Aliases.Chain(ctx, a.Name)
 		if err != nil {
 			continue
 		}
 		for _, t := range chain {
-			out[t] = append(out[t], a.Name)
+			out[t] = append(out[t], a)
 		}
 	}
 	return out, nil
@@ -265,7 +281,11 @@ func (s *Server) GetAliasChain(ctx context.Context, req gen.GetAliasChainRequest
 	if err != nil {
 		return nil, err
 	}
-	cooling, err := s.coolingUntil(ctx)
+	a, err := s.d.Aliases.Get(ctx, req.Name)
+	if err != nil {
+		return nil, err
+	}
+	cooling, err := s.coolingUntil(ctx, a)
 	if err != nil {
 		return nil, err
 	}
@@ -273,14 +293,8 @@ func (s *Server) GetAliasChain(ctx context.Context, req gen.GetAliasChainRequest
 	if err != nil {
 		return nil, err
 	}
-	if s.d.CostRanker != nil {
-		a, err := s.d.Aliases.Get(ctx, req.Name)
-		if err != nil {
-			return nil, err
-		}
-		if a.Strategy == alias.StrategyCost {
-			chain.Cost = toCostView(s.d.CostRanker.Explain(a, targetRefs(s.availableTargets(targets)), cooling))
-		}
+	if s.d.CostRanker != nil && a.Strategy == alias.StrategyCost {
+		chain.Cost = toCostView(s.d.CostRanker.Explain(a, targetRefs(s.availableTargets(targets)), cooling))
 	}
 	return gen.GetAliasChain200JSONResponse(chain), nil
 }
@@ -298,7 +312,7 @@ func (s *Server) CompileAlias(ctx context.Context, req gen.CompileAliasRequestOb
 	if err != nil {
 		return nil, err
 	}
-	cooling, err := s.coolingUntil(ctx)
+	cooling, err := s.coolingUntil(ctx, a)
 	if err != nil {
 		return nil, err
 	}
@@ -387,7 +401,7 @@ func (s *Server) ListCooling(ctx context.Context, req gen.ListCoolingRequestObje
 	if err != nil {
 		return nil, err
 	}
-	var usedBy map[alias.Target][]string
+	var usedBy map[alias.Target][]alias.Alias
 	if len(cooling) > 0 {
 		if usedBy, err = s.aliasesByTarget(ctx); err != nil {
 			return nil, err
@@ -395,10 +409,13 @@ func (s *Server) ListCooling(ctx context.Context, req gen.ListCoolingRequestObje
 	}
 	out := make([]gen.Cooling, 0, len(cooling))
 	for _, c := range cooling {
-		names := slices.Sorted(slices.Values(usedBy[c.Target]))
-		if names == nil {
-			names = []string{}
+		names := []string{}
+		for _, a := range usedBy[c.Target] {
+			if coolsFor(c, a) {
+				names = append(names, a.Name)
+			}
 		}
+		slices.Sort(names)
 		fields := append([]string{c.Target.Provider, c.Target.Model, c.Target.Provider + "/" + c.Target.Model, c.Reason}, names...)
 		if !matches(req.Params.Q, fields...) {
 			continue

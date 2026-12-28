@@ -21,6 +21,7 @@ const d: AliasDraft = {
   contextWindow: null,
   strategy: "priority",
   costMix: null,
+  attemptTimeout: null,
 };
 
 test("valid", () => expect(validateAliasDraft(d)).toEqual({}));
@@ -177,4 +178,15 @@ test("toAliasTargets keeps market and chainNodes matches provider/* cooling and 
   expect(nodes).toEqual([
     { ref: "sp/m", depth: 0, kind: "model", position: 1, serving: false, coolingUntil: "2026-12-03T12:00:00Z", market },
   ]);
+});
+test("time per member is 1 to 300 whole seconds, and never sent for transcription", () => {
+  for (const bad of [0, 1.5, 301])
+    expect(validateAliasDraft({ ...d, attemptTimeout: bad }).attemptTimeout).toBeDefined();
+  expect(validateAliasDraft({ ...d, attemptTimeout: 30 })).toEqual({});
+  const alias = aliasFromDraft({ ...d, attemptTimeout: 30 });
+  expect(alias.attempt_timeout_seconds).toBe(30);
+  expect(draftFromAlias(alias).attemptTimeout).toBe(30);
+  expect(aliasFromDraft({ ...d, kind: "transcription", attemptTimeout: 30 })).not.toHaveProperty(
+    "attempt_timeout_seconds",
+  );
 });

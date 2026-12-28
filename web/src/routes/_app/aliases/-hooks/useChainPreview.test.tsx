@@ -14,6 +14,7 @@ const draft: AliasDraft = {
   contextWindow: null,
   strategy: "priority",
   costMix: null,
+  attemptTimeout: null,
 };
 
 function wrapper({ children }: { children: ReactNode }) {

@@ -250,6 +250,15 @@ last 60 seconds, counted in memory (a restart resets it). Ties go to the declare
   costs one cache miss per session). A Surplus floor refusal (`404 minimum_discount_not_met`) carries no `param`, so
   it falls back in-request and cools the member for `Retry-After` or 60 s; members with zero healthy sellers are
   pre-filtered out of the ranking.
+- **Time per member (`attempt_timeout_seconds`, off by default).** A member that accepts a request and then stays silent
+  is not an error, so nothing falls back until the whole request dies. With this set, every member but the last has that
+  many seconds for its first output: the first token of a stream, or the whole answer of any other request. Then the next
+  member runs. Choose it above the time a normal full answer takes, and keep the sum over the members under
+  `REMORA_CHAIN_HEADER_TIMEOUT`. A member that answers in time on fewer than half of its last 20 attempts (10 minutes, at
+  least 5) leaves the chain of the aliases that set that time; each time is judged on its own. It gets one real request again after a minute, then after
+  twice as long up to 10 minutes, with the live members behind it, and returns on the first answer in time, or when no request carried its retry for 10 minutes (a
+  WebSocket session does not). The provider
+  may still bill an attempt that was cut off. The alias a client calls decides; a nested alias's own value is not used.
 - **Accounts.** Each subscription provider has one strategy, default `round-robin`, set on its page in the console,
   through `PUT /api/accounts/strategies/{provider}`, or in `remora.yaml` as `account_strategies: {codex: p2c}`. Each
   account has a priority number, default 0, editable on the same page: `priority` honours the numbers and takes turns

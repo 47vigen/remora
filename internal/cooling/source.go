@@ -33,17 +33,26 @@ func EventFrom(l bifrost.Log) (Event, bool) {
 	if !keepEvent(code, errCode) {
 		return Event{}, false
 	}
-	provider, model, ok := strings.Cut(cliproxyapi.UserRef(l.Provider, l.Model), "/")
-	if !ok || provider == "" || model == "" {
-		return Event{}, false
-	}
-	if l.Provider == bifrost.OAuthProvider && !cliproxyapi.IsSubscription(provider) {
+	target, ok := memberOf(l)
+	if !ok {
 		return Event{}, false
 	}
 	return Event{
-		ID: l.ID, At: l.Timestamp, Target: alias.Target{Provider: provider, Model: model},
+		ID: l.ID, At: l.Timestamp, Target: target,
 		StatusCode: code, ErrorCode: errCode, RetryAfter: retryAfter, Subscription: l.Provider == bifrost.OAuthProvider,
 	}, true
+}
+
+// memberOf is the member a row was sent to, in user names.
+func memberOf(l bifrost.Log) (alias.Target, bool) {
+	provider, model, ok := strings.Cut(cliproxyapi.UserRef(l.Provider, l.Model), "/")
+	if !ok || provider == "" || model == "" {
+		return alias.Target{}, false
+	}
+	if l.Provider == bifrost.OAuthProvider && !cliproxyapi.IsSubscription(provider) {
+		return alias.Target{}, false
+	}
+	return alias.Target{Provider: provider, Model: model}, true
 }
 
 func keepEvent(statusCode int, errCode string) bool {
@@ -65,9 +74,9 @@ func RetryAfter(value string, now time.Time) time.Duration {
 	return 0
 }
 
-// Run follows the shared log feed until ctx is done or rows is closed. It fetches details for error rows and for
-// rotated rows (NumberOfRetries > 0 when key routing is enabled); a failed fetch is logged and the row skipped. Every
-// tick (DefaultTick when tick ≤ 0) it puts back members and keys whose cooldown ended.
+// Run follows the shared log feed until ctx is done or rows is closed. Every successful row counts for the member's
+// health. It fetches details for error rows and for rotated rows (NumberOfRetries > 0 when key routing is enabled); a
+// failed fetch is logged and the row skipped. Every tick (DefaultTick when tick ≤ 0) it puts back members and keys whose cooldown ended.
 //
 // Rows that started before Run did are skipped: the feed replays its recent past when it starts, and a failure from
 // before a restart already had its cooldown, so it must not start a new full one. Call Run before /v1 opens.
@@ -109,6 +118,11 @@ func (c *Cooler) handleWith(
 ) {
 	if row.Timestamp.Before(since) {
 		return
+	}
+	if row.Status == "success" {
+		if err := c.recordAnswer(ctx, row); err != nil && ctx.Err() == nil {
+			c.log.WarnContext(ctx, "cooling: record answer", "err", err)
+		}
 	}
 	wantDetail := row.Status == "error" || (c.cfg.Keys != nil && row.Status != "processing" && row.NumberOfRetries > 0)
 	if !wantDetail {
@@ -160,6 +174,18 @@ func (c *Cooler) handleWith(
 		}
 	}
 	e.DetailDur = detailDur
+	if missed := e.ErrorCode == errAttemptTimeout; missed || transient(e.StatusCode) {
+		var deadline time.Duration
+		if missed {
+			deadline = missedDeadline(full.FailureMessage())
+		}
+		if err := c.recordFailure(ctx, full, deadline); err != nil && ctx.Err() == nil {
+			c.log.WarnContext(ctx, "cooling: record failure", "err", err)
+		}
+		if missed {
+			return // the share of on-time answers decides, not the breaker's count of failures
+		}
+	}
 	if err := observe(ctx, e); err != nil && ctx.Err() == nil {
 		c.log.WarnContext(ctx, "cooling: observe failure", "err", err)
 	}

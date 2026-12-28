@@ -20,12 +20,16 @@ type RoutingRule struct {
 	Target        Route
 	Fallbacks     []Route
 	Priority      int
+	// AttemptTimeoutMS bounds every attempt but the last. Omitted when 0, so a rule without it keeps its MAC.
+	AttemptTimeoutMS int `json:",omitempty"`
 }
 
 type ruleTarget struct {
 	Provider string  `json:"provider"`
 	Model    *string `json:"model"`
 	Weight   float64 `json:"weight"`
+
+	TTFTTimeoutMS int `json:"ttft_timeout_ms,omitempty"`
 }
 
 type ruleFallback struct {
@@ -70,7 +74,7 @@ type ruleAnswer struct {
 }
 
 func ruleWire(r RoutingRule) ruleBody {
-	target := ruleTarget{Provider: r.Target.Provider, Weight: 1}
+	target := ruleTarget{Provider: r.Target.Provider, Weight: 1, TTFTTimeoutMS: r.AttemptTimeoutMS}
 	if r.Target.Model != "" {
 		model := r.Target.Model
 		target.Model = &model
@@ -99,6 +103,7 @@ func (a ruleAnswer) toRule() RoutingRule {
 		if t.Model != nil {
 			r.Target.Model = *t.Model
 		}
+		r.AttemptTimeoutMS = t.TTFTTimeoutMS
 	}
 	for _, f := range a.Fallbacks {
 		r.Fallbacks = append(r.Fallbacks, Route(f))

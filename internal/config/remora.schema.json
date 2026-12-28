@@ -123,6 +123,12 @@
             "out": { "type": "number", "minimum": 0 },
             "cache": { "type": "number", "minimum": 0 }
           }
+        },
+        "attempt_timeout_seconds": {
+          "description": "Seconds a member other than the last has for its first output, a stream's first token or the whole answer of any other request, before the next member runs. 0 or omitted is no limit. A member that answers in time on fewer than half of its recent attempts leaves this alias's chain and is retried from time to time. Not for `transcription`.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300
         }
       }
     },

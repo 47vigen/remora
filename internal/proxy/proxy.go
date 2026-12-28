@@ -345,6 +345,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, rt route, sh sha
 	transcription := rt.aliasKind == alias.KindTranscription
 	breakers := p.Cooler != nil && p.Cooler.HasBreakers()
 	var chain []alias.Target
+	var limit int // the alias's attempt timeout, seconds
 	if isAlias && (!transcription || breakers) {
 		all, err := p.store.Aliases(ctx)
 		if err != nil {
@@ -354,6 +355,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, rt route, sh sha
 		}
 		// If the current alias cannot compile, the last valid engine configuration may still be serving it.
 		chain, _ = alias.Compile(all, model, p.MaxAliasDepth)
+		limit = all[model].AttemptTimeoutSeconds
 	} else if !isAlias {
 		if provider, name, ok := strings.Cut(model, "/"); ok && provider != "" && name != "" {
 			chain = []alias.Target{{Provider: provider, Model: name}}
@@ -393,6 +395,8 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, rt route, sh sha
 			// shortcut: a probe has no fallback; add a probe-only rule if failed probes must fall back.
 			outModel = probe.Provider + "/" + probe.Model
 			chain = []alias.Target{probe}
+		} else if slow, ok := p.retrySlow(chain, limit); ok {
+			info.first = slow.Provider + "/" + slow.Model
 		} else if p.Picker != nil {
 			info.first = p.Picker.Pick(model, info.affinity)
 		}
@@ -449,6 +453,15 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, rt route, sh sha
 		info.headerTimeout = cooling.Event{At: time.Now(), Target: chain[0], StatusCode: http.StatusGatewayTimeout}
 	}
 	p.rp.ServeHTTP(w, out)
+}
+
+// retrySlow names the slow member this request should try first, if one is due. Its rule has the alias's deadline and
+// falls back to the live members, so the client is served either way.
+func (p *Proxy) retrySlow(chain []alias.Target, limit int) (alias.Target, bool) {
+	if limit == 0 || p.Cooler == nil {
+		return alias.Target{}, false
+	}
+	return p.Cooler.RetrySlow(chain, limit)
 }
 
 func (p *Proxy) admit(chain []alias.Target) (alias.Target, *apiError) {

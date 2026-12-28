@@ -2138,3 +2138,67 @@ func TestReconcileCrashRecoveryReplaysPendingUndo(t *testing.T) {
 		t.Errorf("engine providers after recovery = %+v, want only up-a", ps)
 	}
 }
+
+func TestSync_AttemptTimeoutAndSlowMember(t *testing.T) {
+	all := []string{"up-a/m1", "up-b/m1", "up-c/m1"}
+	for _, tc := range []struct {
+		name  string
+		st    alias.Strategy
+		slow  []string
+		cel   string
+		rules int // member rules
+	}{
+		{"priority", alias.StrategyPriority, nil, RuleCEL("quick"), 0},
+		{"priority, one slow", alias.StrategyPriority, all[:1], DefaultRuleCEL("quick", all[:1]), 1},
+		{"cost, one slow", alias.StrategyCost, all[:1], DefaultRuleCEL("quick", []string{"up-b/m1", "up-c/m1", "up-a/m1"}), 3},
+		{"cost, one live", alias.StrategyCost, all[:2], DefaultRuleCEL("quick", all[:2]), 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.rec.SplitSlow = func(chain []alias.Target, limit int) (live, slow []alias.Target) {
+				if limit != 30 {
+					t.Errorf("limit = %d, want 30", limit)
+				}
+				for _, c := range chain {
+					if slices.Contains(tc.slow, c.Provider+"/"+c.Model) {
+						slow = append(slow, c)
+					} else {
+						live = append(live, c)
+					}
+				}
+				return live, slow
+			}
+			var got map[string]alias.Chain
+			h.rec.Publish = func(c map[string]alias.Chain) { got = c }
+			quick, plain := spreading("quick", tc.st, all...), spreading("plain", tc.st, all...)
+			quick.AttemptTimeoutSeconds = 30
+			h.write(t, putAll(upABC, quick, plain))
+			h.sync(t)
+
+			live := slices.DeleteFunc(slices.Clone(all), func(r string) bool { return slices.Contains(tc.slow, r) })
+			def := h.eng.RulesNamed(RuleName("quick"))
+			if len(def) != 1 || def[0].CEL != tc.cel || def[0].Target != route(live[0]) ||
+				len(def[0].Fallbacks) != len(live)-1 || def[0].AttemptTimeoutMS != 30_000 {
+				t.Fatalf("default rule = %+v", def)
+			}
+			ms := h.memberRules(t, "quick", tc.rules)
+			for i, ref := range tc.slow {
+				r := ms[len(ms)-len(tc.slow)+i]
+				if r.CEL != MemberRuleCEL("quick", ref) || r.Target != route(ref) ||
+					!reflect.DeepEqual(r.Fallbacks, routes(live...)) || r.AttemptTimeoutMS != 30_000 {
+					t.Errorf("rule of slow %s = %+v", ref, r)
+				}
+			}
+			for _, ref := range tc.slow {
+				if slices.Contains(got["quick"].Members, ref) {
+					t.Errorf("published chain %v holds the slow %s", got["quick"].Members, ref)
+				}
+			}
+			// An alias without an attempt timeout keeps its whole chain and no deadline.
+			if p := h.eng.RulesNamed(RuleName("plain")); len(p) != 1 || p[0].Target != route(all[0]) ||
+				len(p[0].Fallbacks) != 2 || p[0].AttemptTimeoutMS != 0 {
+				t.Errorf("plain rule = %+v", p)
+			}
+		})
+	}
+}
