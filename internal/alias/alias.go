@@ -2,6 +2,8 @@
 package alias
 
 import (
+	"errors"
+	"fmt"
 	"math"
 	"slices"
 )
@@ -107,6 +109,23 @@ type Alias struct {
 	ContextWindow int      // 0 = unset
 	Strategy      Strategy // how the alias's own compiled chain is used; a nested alias is flattened in order
 	CostMix       *CostMix // nil = learned from traffic; allowed only for StrategyCost
+	// AttemptTimeoutSeconds is how long a member other than the last has for its first output (a stream's first token,
+	// or the whole answer) before the next one runs; 0 = no limit. A nested alias's own value is not used.
+	AttemptTimeoutSeconds int
+}
+
+// MaxAttemptTimeoutSeconds is the longest per-attempt deadline the front door takes.
+const MaxAttemptTimeoutSeconds = 300
+
+// CheckAttemptTimeout validates an alias's attempt timeout. Speech jobs run for many minutes, so they take none.
+func CheckAttemptTimeout(kind Kind, seconds int) error {
+	switch {
+	case seconds < 0 || seconds > MaxAttemptTimeoutSeconds:
+		return fmt.Errorf("attempt_timeout_seconds must be between 0 and %d", MaxAttemptTimeoutSeconds)
+	case seconds > 0 && kind == KindTranscription:
+		return errors.New("attempt_timeout_seconds does not apply to a transcription alias")
+	}
+	return nil
 }
 
 // AnyModel matches every model of a provider, used for provider-wide cooling.

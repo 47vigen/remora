@@ -37,6 +37,7 @@ export type AliasDraft = {
   contextWindow: number | null;
   strategy: AliasStrategy;
   costMix: CostMix | null;
+  attemptTimeout: number | null;
 };
 
 /** One step of a compiled chain as the preview shows it. */
@@ -59,6 +60,7 @@ export const EMPTY_DRAFT: AliasDraft = {
   contextWindow: null,
   strategy: "priority",
   costMix: null,
+  attemptTimeout: null,
 };
 
 /** Returns one message per invalid field; an empty object means the draft can be saved. */
@@ -84,6 +86,12 @@ export function validateAliasDraft(d: AliasDraft): Partial<Record<keyof AliasDra
 
   if (d.contextWindow !== null && !(Number.isInteger(d.contextWindow) && d.contextWindow > 0))
     errors.contextWindow = "Use a whole number above 0, or leave it empty.";
+  if (
+    d.kind !== "transcription" &&
+    d.attemptTimeout !== null &&
+    !(Number.isInteger(d.attemptTimeout) && d.attemptTimeout > 0 && d.attemptTimeout <= 300)
+  )
+    errors.attemptTimeout = "Use whole seconds from 1 to 300, or leave it empty.";
   if (d.strategy === "cost" && d.costMix !== null) {
     const { in: input, out, cache } = d.costMix;
     if (![input, out, cache].every((v) => Number.isFinite(v) && v >= 0) || input + out + cache <= 0)
@@ -128,6 +136,7 @@ export function draftFromAlias(a: Alias): AliasDraft {
     contextWindow: a.context_window ?? null,
     strategy: a.strategy ?? "priority",
     costMix: a.strategy === "cost" && a.cost_mix ? { ...a.cost_mix } : null,
+    attemptTimeout: a.attempt_timeout_seconds ?? null,
   };
 }
 
@@ -141,6 +150,7 @@ export function aliasFromDraft(d: AliasDraft): Alias {
   };
   if (d.contextWindow !== null) alias.context_window = d.contextWindow;
   if (d.strategy === "cost") alias.cost_mix = d.costMix ? { ...d.costMix } : null;
+  if (d.kind !== "transcription" && d.attemptTimeout !== null) alias.attempt_timeout_seconds = d.attemptTimeout;
   return alias;
 }
 

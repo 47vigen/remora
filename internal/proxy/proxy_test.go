@@ -24,6 +24,7 @@ import (
 
 	"github.com/47vigen/remora/internal/alias"
 	"github.com/47vigen/remora/internal/cooling"
+	"github.com/47vigen/remora/internal/engine/bifrost"
 	"github.com/47vigen/remora/internal/store"
 )
 
@@ -1655,5 +1656,62 @@ func TestAffinityComputedOnce(t *testing.T) {
 	f.px.rewrite(&httputil.ProxyRequest{In: in, Out: out})
 	if gotAff := out.Header.Get(headerForwardAffinity); gotAff != "precomputed-aff" {
 		t.Errorf("rewrite recomputed affinity: got %q, want precomputed-aff", gotAff)
+	}
+}
+
+// A due slow member is tried through its own rule on the alias, so the request keeps the deadline and the fallbacks.
+func TestProxy_RetriesSlowMemberOnTheAlias(t *testing.T) {
+	f := newFixture(t)
+	var now atomic.Int64
+	now.Store(time.Now().UnixNano())
+	clock := func() time.Time { return time.Unix(0, now.Load()) }
+	f.px.Cooler = cooling.New(cooling.Config{}, nil, clock, nil)
+	rows := make(chan bifrost.Log)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = f.px.Cooler.Run(ctx, rows, func(_ context.Context, id string) (bifrost.Log, error) {
+			return bifrost.Log{ID: id, ErrorDetails: json.RawMessage(`{"status_code":504,"error":{"code":"ttft_timeout","message":"TTFT timeout: stream produced no first token before the deadline of 30s"}}`)}, nil
+		}, time.Hour)
+	}()
+	defer func() { cancel(); <-done }()
+	time.Sleep(10 * time.Millisecond) // Run skips rows from before it started
+	now.Add(int64(time.Second))
+	for i := range 6 { // unbuffered: the sixth is taken once the fifth is recorded
+		rows <- bifrost.Log{ID: strconv.Itoa(i), Timestamp: clock(), Provider: "up-a", Model: "m1", Status: "error"}
+	}
+	setTimeout := func(seconds int) {
+		if err := f.st.Write(t.Context(), func(tx *store.Tx) error {
+			return tx.PutAlias(t.Context(), alias.Alias{
+				Name: "fast", Kind: alias.KindChat, Members: []alias.Member{{Ref: "up-a/m1"}, {Ref: "up-b/m1"}}, AttemptTimeoutSeconds: seconds,
+			})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := func() string {
+		t.Helper()
+		f.do(t, http.MethodPost, "/v1/chat/completions", keyLimited, "application/json", chatBody("fast"), nil)
+		if body := string(f.seen().body); !strings.Contains(body, alias.EngineModel("fast")) {
+			t.Fatalf("sent %s, want the alias", body)
+		}
+		return f.seen().header.Get(alias.FirstHeader)
+	}
+	setTimeout(30)
+	if got := first(); got != "" {
+		t.Fatalf("first = %q before the member is due", got)
+	}
+	now.Add(int64(2 * time.Minute))
+	setTimeout(0)
+	if got := first(); got != "" {
+		t.Fatalf("first = %q on an alias without an attempt timeout", got)
+	}
+	setTimeout(30)
+	if got := first(); got != "up-a/m1" {
+		t.Fatalf("first = %q, want the due member", got)
+	}
+	if got := first(); got != "" {
+		t.Fatalf("first = %q right after a retry", got)
 	}
 }

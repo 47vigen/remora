@@ -12,6 +12,7 @@ import (
 
 	"github.com/47vigen/remora/internal/alias"
 	"github.com/47vigen/remora/internal/api/gen"
+	"github.com/47vigen/remora/internal/cooling"
 	"github.com/47vigen/remora/internal/stats"
 	"github.com/47vigen/remora/internal/store"
 	"github.com/47vigen/remora/internal/surplus"
@@ -63,17 +64,17 @@ func (s *Server) health(ctx context.Context) (providerHealth, error) {
 	if s.d.Aliases == nil {
 		return h, nil
 	}
-	cooling, err := s.d.Aliases.Cooling(ctx)
+	members, err := s.d.Aliases.Cooling(ctx)
 	if err != nil {
 		return h, err
 	}
-	if len(cooling) == 0 {
+	if len(members) == 0 {
 		return h, nil // nothing cooling: the models do not matter
 	}
 	h.enabled = true
 	cool := map[alias.Target]bool{}
-	for _, c := range cooling {
-		cool[c.Target] = true
+	for _, c := range members {
+		cool[c.Target] = !cooling.IsSlow(c.Reason) // a slow member still answers
 	}
 	reached, err := s.aliasesByTarget(ctx)
 	if err != nil {

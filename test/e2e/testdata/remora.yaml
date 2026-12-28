@@ -7,6 +7,8 @@ providers:
   - {name: soniox, kind: soniox, keys: [{name: main, value: env:E2E_SONIOX_KEY}]}
   - {name: cool-a, kind: openai-compatible, base_url: http://fakes:9090/u/cool-a, allow_private_network: true, keys: [{name: main, value: env:E2E_UPSTREAM_KEY}]}
   - {name: cool-b, kind: openai-compatible, base_url: http://fakes:9090/u/cool-b, allow_private_network: true, keys: [{name: main, value: env:E2E_UPSTREAM_KEY}]}
+  - {name: slow-a, kind: openai-compatible, base_url: http://fakes:9090/u/slow-a, allow_private_network: true, keys: [{name: main, value: env:E2E_UPSTREAM_KEY}]}
+  - {name: slow-b, kind: openai-compatible, base_url: http://fakes:9090/u/slow-b, allow_private_network: true, keys: [{name: main, value: env:E2E_UPSTREAM_KEY}]}
   - {name: cost-a, kind: openai-compatible, base_url: http://fakes:9090/u/cost-a, allow_private_network: true, keys: [{name: main, value: env:E2E_UPSTREAM_KEY}]}
   - {name: cost-b, kind: openai-compatible, base_url: http://fakes:9090/u/cost-b, allow_private_network: true, keys: [{name: main, value: env:E2E_UPSTREAM_KEY}]}
   - {name: sp, kind: surplus, min_discount: 30, keys: [{name: main, value: env:E2E_UPSTREAM_KEY}]}
@@ -27,6 +29,8 @@ aliases:
   - {name: emb, kind: embeddings, members: [up-a/emb-1, up-b/emb-1]}
   - {name: jev, kind: decisions, members: [ts-a/jev, ts-b/jev]}
   - {name: cool, kind: chat, members: [cool-a/m1, cool-b/m1]}
+  - {name: timed, kind: chat, members: [slow-a/m1, slow-b/m1], attempt_timeout_seconds: 1}
+  - {name: untimed, kind: chat, members: [slow-a/m1, slow-b/m1]}
   - {name: spread-rr, kind: chat, members: [up-a/rr, up-b/rr, up-c/rr], strategy: round-robin}
   - {name: spread-lu, kind: chat, members: [up-a/lu, up-b/lu, up-c/lu], strategy: least-used}
   - {name: spread-fb, kind: chat, members: [up-a/fb, up-b/fb], strategy: least-used}

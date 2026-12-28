@@ -197,6 +197,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) (err err
 		return cooler.Filter(available), skipped
 	}
 	rec.KeyLive = cooler.KeyLive
+	rec.SplitSlow = cooler.SplitSlow
 	// Every committed pass hands the spreading aliases' live chains to the proxy, so it never names a member
 	// without a rule.
 	costSince, err := ensureCostSince(ctx, st, time.Now)
@@ -589,8 +590,8 @@ const (
 )
 
 // runCooling feeds the front door's log rows to the cooler until ctx ends, subscribing again when a tail drops a
-// subscription that fell behind. Error rows come from errTail for low latency; rotated non-error rows come from
-// allTail so failed keys on rotated successes are still observed.
+// subscription that fell behind. Error rows come from errTail for low latency; successful and rotated
+// rows come from allTail, for the members' health and for failed keys on rotated successes.
 func runCooling(ctx context.Context, cooler *cooling.Cooler, errTail, allTail *bifrost.Tail, fd *bifrost.Client, logger *slog.Logger) {
 	for {
 		errRows, cancelErr := errTail.Subscribe(ctx, coolingFeedBuffer, coolingFeedBacklog)
@@ -618,7 +619,7 @@ func runCooling(ctx context.Context, cooler *cooling.Cooler, errTail, allTail *b
 					if !ok {
 						return
 					}
-					if row.Status == "error" || row.NumberOfRetries <= 0 {
+					if row.Status != "success" && (row.Status == "error" || row.NumberOfRetries <= 0) {
 						continue
 					}
 				}

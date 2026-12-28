@@ -260,6 +260,7 @@ func toAlias(fa FileAlias) alias.Alias {
 	a := alias.Alias{
 		Name: fa.Name, Kind: alias.Kind(fa.Kind), Members: make([]alias.Member, len(fa.Members)),
 		Capabilities: slices.Clone(fa.Capabilities), ContextWindow: fa.ContextWindow, Strategy: cmp.Or(alias.Strategy(fa.Strategy), alias.StrategyPriority),
+		AttemptTimeoutSeconds: fa.AttemptTimeoutSeconds,
 	}
 	if fa.CostMix != nil {
 		mix := *fa.CostMix
@@ -340,6 +341,9 @@ func (s *Service) aliasSteps(ctx context.Context, want File) ([]step, error) {
 		}
 		if !costMixEqual(cur.CostMix, a.CostMix) {
 			fields = append(fields, "cost_mix")
+		}
+		if cur.AttemptTimeoutSeconds != a.AttemptTimeoutSeconds {
+			fields = append(fields, "attempt_timeout_seconds")
 		}
 		if len(fields) == 0 {
 			continue

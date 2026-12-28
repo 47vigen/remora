@@ -392,7 +392,44 @@ func (r *Reconciler) aliasRules(d *desiredState, all map[string]alias.Alias, nam
 			}
 		}
 	}
-	st := all[name].Strategy
+	al := all[name]
+	var slow []alias.Target
+	if al.AttemptTimeoutSeconds > 0 && r.SplitSlow != nil {
+		targets, slow = r.SplitSlow(targets, al.AttemptTimeoutSeconds)
+	}
+	rules, chain := r.chainRules(al, targets, reserved)
+	live := rules[0].Rule
+	var refs []string // the members with a rule of their own
+	if len(rules) > 1 {
+		refs = slices.Clone(chain.Members)
+	}
+	for _, t := range slow {
+		ref, n := t.Provider+"/"+t.Model, len(rules)
+		refs = append(refs, ref)
+		rules = append(rules, desiredRule{Object: ruleObject(name) + "#" + strconv.Itoa(n), Owner: name, Rule: bifrost.RoutingRule{
+			Name: MemberRuleName(name, n), CEL: MemberRuleCEL(name, ref),
+			Target: engineRoute(t, reserved), Fallbacks: append([]bifrost.Route{live.Target}, live.Fallbacks...),
+		}})
+	}
+	if len(slow) > 0 {
+		rules[0].Rule.CEL = DefaultRuleCEL(name, refs)
+	}
+	for i := range rules {
+		rules[i].Rule.AttemptTimeoutMS = al.AttemptTimeoutSeconds * 1000
+	}
+	return rules, chain, nil
+}
+
+func engineRoute(t alias.Target, reserved map[string]bool) bifrost.Route {
+	if reserved[t.Provider] || t.Provider == SonioxProviderName {
+		t = ToEngineTarget(t)
+	}
+	return bifrost.Route(t)
+}
+
+// chainRules builds the default rule and the member rules of an alias over its live targets.
+func (r *Reconciler) chainRules(al alias.Alias, targets []alias.Target, reserved map[string]bool) ([]desiredRule, *alias.Chain) {
+	name, st := al.Name, al.Strategy
 	if st.MemberRules() {
 		// Two member rules with one header value would shadow each other: first occurrence wins.
 		seen := map[alias.Target]bool{}
@@ -406,16 +443,13 @@ func (r *Reconciler) aliasRules(d *desiredState, all map[string]alias.Alias, nam
 	refs := make([]string, len(targets))
 	for i, t := range targets {
 		refs[i] = t.Provider + "/" + t.Model
-		if reserved[t.Provider] || t.Provider == SonioxProviderName {
-			t = ToEngineTarget(t)
-		}
-		routes[i] = bifrost.Route(t)
+		routes[i] = engineRoute(t, reserved)
 	}
 	if st == alias.StrategyCost {
 		var ordered []string
 		var prices []int64
 		if r.Rank != nil {
-			ordered, prices = r.Rank(all[name], slices.Clone(refs))
+			ordered, prices = r.Rank(al, slices.Clone(refs))
 		} else {
 			ordered = refs
 			prices = make([]int64, len(refs))
@@ -453,7 +487,7 @@ func (r *Reconciler) aliasRules(d *desiredState, all map[string]alias.Alias, nam
 		}
 		def := bifrost.RoutingRule{Name: RuleName(name), CEL: RuleCEL(name), Target: routes[0], Fallbacks: routes[1:]}
 		if len(routes) < 2 {
-			return []desiredRule{{Object: ruleObject(name), Alias: name, Rule: def}}, &alias.Chain{Strategy: alias.StrategyCost, Members: refs, Prices: prices}, nil
+			return []desiredRule{{Object: ruleObject(name), Alias: name, Rule: def}}, &alias.Chain{Strategy: alias.StrategyCost, Members: refs, Prices: prices}
 		}
 		def.CEL = DefaultRuleCEL(name, refs)
 		out := make([]desiredRule, 0, 1+len(routes))
@@ -468,11 +502,11 @@ func (r *Reconciler) aliasRules(d *desiredState, all map[string]alias.Alias, nam
 				Target: routes[i], Fallbacks: fb,
 			}})
 		}
-		return out, &alias.Chain{Strategy: alias.StrategyCost, Members: refs, Prices: prices}, nil
+		return out, &alias.Chain{Strategy: alias.StrategyCost, Members: refs, Prices: prices}
 	}
 	def := bifrost.RoutingRule{Name: RuleName(name), CEL: RuleCEL(name), Target: routes[0], Fallbacks: routes[1:]}
 	if !st.MemberRules() || len(routes) < 2 {
-		return []desiredRule{{Object: ruleObject(name), Alias: name, Rule: def}}, nil, nil
+		return []desiredRule{{Object: ruleObject(name), Alias: name, Rule: def}}, nil
 	}
 	def.CEL = DefaultRuleCEL(name, refs)
 	out := []desiredRule{{Object: ruleObject(name), Alias: name, Rule: def}}
@@ -483,5 +517,5 @@ func (r *Reconciler) aliasRules(d *desiredState, all map[string]alias.Alias, nam
 			Target: routes[i], Fallbacks: append(slices.Clone(routes[i+1:]), routes[:i]...),
 		}})
 	}
-	return out, &alias.Chain{Strategy: st, Members: refs}, nil
+	return out, &alias.Chain{Strategy: st, Members: refs}
 }

@@ -353,6 +353,10 @@ export type Alias = {
     context_window?: number;
     strategy?: AliasStrategy;
     cost_mix?: CostMix | null;
+    /**
+     * Seconds a member other than the last has for its first output, a stream's first token or the whole answer of any other request, before the next member runs. 0 or omitted is no limit. A member that answers in time on fewer than half of its recent attempts leaves this alias's chain and is retried from time to time. Not for `transcription`.
+     */
+    attempt_timeout_seconds?: number;
 };
 
 /**
@@ -415,6 +419,9 @@ export type Cooling = {
      */
     model: string;
     until: string;
+    /**
+     * The upstream status that cooled the member, or `slow at 30s` when it answers too few attempts in that time; a slow member leaves only the aliases with that `attempt_timeout_seconds`.
+     */
     reason: string;
     aliases: Array<string>;
 };

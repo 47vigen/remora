@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -999,5 +1000,28 @@ func TestPlanAndExportKeyRouting(t *testing.T) {
 	}
 	if again, err := w.service().Plan(context.Background(), doc, nil, true); err != nil || len(again) != 0 {
 		t.Errorf("Plan after apply = %+v, %v; want empty", again, err)
+	}
+}
+
+func TestPlanAndExportAttemptTimeout(t *testing.T) {
+	w := populated()
+	w.aliases["quick"] = alias.Alias{Name: "quick", Kind: alias.KindChat, Members: members("up-a/m1"), Strategy: alias.StrategyPriority}
+	doc, _ := exportDoc(t, w)
+	i := slices.IndexFunc(doc.Aliases, func(a FileAlias) bool { return a.Name == "quick" })
+	doc.Aliases[i].AttemptTimeoutSeconds = 30
+	changes, err := w.service().Plan(context.Background(), doc, nil, true)
+	want := []Change{{Op: "update", Kind: "alias", Name: "quick", Fields: []string{"attempt_timeout_seconds"}}}
+	if err != nil || !reflect.DeepEqual(changes, want) {
+		t.Fatalf("plan = %+v, %v; want %+v", changes, err, want)
+	}
+	if _, err := w.service().Apply(context.Background(), doc, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := exportDoc(t, w); again.Aliases[i].AttemptTimeoutSeconds != 30 {
+		t.Errorf("exported = %+v, want 30 s", again.Aliases[i])
+	}
+	doc.Aliases[i].AttemptTimeoutSeconds = 301
+	if err := doc.Validate(); err == nil || !strings.Contains(err.Error(), "attempt_timeout_seconds") {
+		t.Errorf("Validate(301) = %v", err)
 	}
 }

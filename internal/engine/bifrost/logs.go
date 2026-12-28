@@ -365,3 +365,14 @@ func (l Log) FailureCode() string {
 	}
 	return *d.Error.Code
 }
+
+// FailureMessage reads error.message from the row's error details, or returns "" when absent.
+func (l Log) FailureMessage() string {
+	var d struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(l.ErrorDetails, &d) // no details or another shape: no message
+	return d.Error.Message
+}

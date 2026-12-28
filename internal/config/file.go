@@ -75,6 +75,8 @@ type FileAlias struct {
 	ContextWindow int            `yaml:"context_window,omitempty"`
 	Strategy      string         `yaml:"strategy,omitempty"` // one of alias.AliasStrategies; omitted is priority
 	CostMix       *alias.CostMix `yaml:"cost_mix,omitempty"`
+
+	AttemptTimeoutSeconds int `yaml:"attempt_timeout_seconds,omitempty"`
 }
 
 // FileKey is a client key. Value is "env:NAME"; when it is omitted on a new key, apply generates one and prints it
@@ -242,6 +244,9 @@ func (f File) Validate() error {
 			} else if !a.CostMix.Valid() {
 				fail("%s.cost_mix: shares must be ≥ 0 and add up to more than 0", at)
 			}
+		}
+		if err := alias.CheckAttemptTimeout(alias.Kind(a.Kind), a.AttemptTimeoutSeconds); err != nil {
+			fail("%s: %w", at, err)
 		}
 	}
 

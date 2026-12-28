@@ -219,6 +219,26 @@ func TestListCooling(t *testing.T) {
 		t.Errorf("cooling item = %+v", it)
 	}
 
+	// A slow member leaves only the aliases with that attempt timeout.
+	smart := env.aliases.m["smart"]
+	smart.AttemptTimeoutSeconds = 30
+	env.aliases.m["smart"] = smart
+	fast := env.aliases.m["fast"]
+	fast.AttemptTimeoutSeconds = 90
+	env.aliases.m["fast"] = fast
+	env.aliases.setCooling(Cooling{Target: alias.Target{Provider: "ag", Model: "b"}, Until: until, Reason: "slow at 30s"})
+	_, body = env.do(t, env.client, http.MethodGet, "/api/cooling", "")
+	decode(t, body, &list)
+	if list.Total != 1 || !slices.Equal(list.Items[0].Aliases, []string{"smart"}) {
+		t.Errorf("slow member = %s, want it listed for smart only", body)
+	}
+	for name, want := range map[string]bool{"smart": true, "fast": false} {
+		_, body = env.do(t, env.client, http.MethodGet, "/api/aliases/"+name+"/chain", "")
+		if got := strings.Contains(string(body), "cooling_until"); got != want {
+			t.Errorf("%s chain = %s, want cooling %v", name, body, want)
+		}
+	}
+
 	code, body = env.do(t, env.client, http.MethodGet, "/api/cooling?q=nothing", "")
 	if code != http.StatusOK || strings.TrimSpace(string(body)) != `{"items":[],"total":0}` {
 		t.Errorf("cooling ?q=nothing = %d %s", code, body)
@@ -648,5 +668,26 @@ func TestCostAliasViewFiltersUnavailableSubscriptionMembers(t *testing.T) {
 	decode(t, body, &got)
 	if got.Cost == nil || got.Cost.Pick != "up-a/m1" {
 		t.Fatalf("POST compile cost = %+v, want pick up-a/m1", got.Cost)
+	}
+}
+
+func TestAliasAttemptTimeout(t *testing.T) {
+	env := newTestEnv(t)
+	put := func(kind string, seconds int) (int, []byte) {
+		return env.do(t, env.client, http.MethodPost, "/api/aliases/compile",
+			fmt.Sprintf(`{"name":"x","kind":%q,"members":["or/a"],"capabilities":[],"attempt_timeout_seconds":%d}`, kind, seconds))
+	}
+	for _, tc := range []struct {
+		kind    string
+		seconds int
+		ok      bool
+	}{{"chat", 30, true}, {"chat", 300, true}, {"chat", 0, true}, {"chat", 301, false}, {"chat", -1, false}, {"transcription", 30, false}} {
+		code, body := put(tc.kind, tc.seconds)
+		if (code == http.StatusOK) != tc.ok || !tc.ok && !strings.Contains(string(body), "attempt_timeout_seconds") {
+			t.Errorf("%s %d = %d %s, want ok %v", tc.kind, tc.seconds, code, body, tc.ok)
+		}
+	}
+	if a := toGenAlias(alias.Alias{AttemptTimeoutSeconds: 30}); a.AttemptTimeoutSeconds == nil || *a.AttemptTimeoutSeconds != 30 {
+		t.Errorf("answer = %+v, want 30 s", a)
 	}
 }

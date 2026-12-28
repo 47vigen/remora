@@ -661,6 +661,9 @@ type AccountUpdate struct {
 
 // Alias defines model for Alias.
 type Alias struct {
+	// AttemptTimeoutSeconds Seconds a member other than the last has for its first output, a stream's first token or the whole answer of any other request, before the next member runs. 0 or omitted is no limit. A member that answers in time on fewer than half of its recent attempts leaves this alias's chain and is retried from time to time. Not for `transcription`.
+	AttemptTimeoutSeconds *int `json:"attempt_timeout_seconds,omitempty"`
+
 	// Capabilities Advertised supported parameters, e.g. `tools`, `structured_outputs`.
 	Capabilities  []string  `json:"capabilities"`
 	ContextWindow *int      `json:"context_window,omitempty"`
@@ -857,10 +860,12 @@ type Cooling struct {
 	Aliases []string `json:"aliases"`
 
 	// Model Model id, or "*" when every model of the provider is cooling.
-	Model    string    `json:"model"`
-	Provider string    `json:"provider"`
-	Reason   string    `json:"reason"`
-	Until    time.Time `json:"until"`
+	Model    string `json:"model"`
+	Provider string `json:"provider"`
+
+	// Reason The upstream status that cooled the member, or `slow at 30s` when it answers too few attempts in that time; a slow member leaves only the aliases with that `attempt_timeout_seconds`.
+	Reason string    `json:"reason"`
+	Until  time.Time `json:"until"`
 }
 
 // CoolingList defines model for CoolingList.

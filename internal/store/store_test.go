@@ -35,8 +35,8 @@ func TestMigrationsApplyWithGap(t *testing.T) {
 	ctx := context.Background()
 	s := openTemp(t)
 
-	if got := latestMigration(t); got != 18 {
-		t.Fatalf("latestMigration = %d, want 18", got)
+	if got := latestMigration(t); got != 19 {
+		t.Fatalf("latestMigration = %d, want 19", got)
 	}
 	checkNumberedSchema(t, s, latestMigration(t))
 
@@ -464,10 +464,10 @@ func fsUpTo(t *testing.T, maxVersion int) fstest.MapFS {
 func TestOpenAppliesMigrations(t *testing.T) {
 	ctx := t.Context()
 	s := openTemp(t)
-	if got := latestMigration(t); got != 18 {
-		t.Fatalf("latestMigration = %d, want 18", got)
+	if got := latestMigration(t); got != 19 {
+		t.Fatalf("latestMigration = %d, want 19", got)
 	}
-	checkNumberedSchema(t, s, 18)
+	checkNumberedSchema(t, s, 19)
 	var count int
 	if err := s.DB().QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatalf("schema_migrations count: %v", err)

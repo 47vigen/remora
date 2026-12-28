@@ -109,6 +109,7 @@ type Cooler struct {
 	hits        map[alias.Target][]time.Time // recent 429s by Event.At, sorted
 	failures    map[alias.Target][]time.Time // recent 5xx by Event.At, sorted
 	probing     map[alias.Target]bool
+	health      map[alias.Target]*memberHealth
 	keyCooling  map[string]KeyCooling
 	keyHits     map[string][]time.Time // recent per-key 429s by row timestamp, sorted
 	keyFailures map[string]*keyFailureRing
@@ -149,6 +150,7 @@ func New(cfg Config, apply func(context.Context) error, now func() time.Time, lo
 		cooling: map[alias.Target]Cooling{}, started: map[alias.Target]time.Time{},
 		hits: map[alias.Target][]time.Time{}, failures: map[alias.Target][]time.Time{},
 		probing:     map[alias.Target]bool{},
+		health:      map[alias.Target]*memberHealth{},
 		keyCooling:  map[string]KeyCooling{},
 		keyHits:     map[string][]time.Time{},
 		keyFailures: map[string]*keyFailureRing{},
@@ -294,6 +296,7 @@ func (c *Cooler) Expire(ctx context.Context) error {
 			c.removeLocked(ctx, t, s)
 		}
 	}
+	c.expireSlowLocked(ctx, now)
 	c.expireKeysLocked(ctx, now)
 	c.mu.Unlock()
 	return c.flush(ctx)
@@ -339,12 +342,22 @@ func (c *Cooler) isBreakerLocked(t alias.Target) bool {
 	return c.cooling[alias.Target{Provider: t.Provider, Model: alias.AnyModel}].Backoff > 0
 }
 
-// Snapshot lists the cooling members, soonest back first.
+// Snapshot lists the cooling and the slow members, soonest back first.
 func (c *Cooler) Snapshot() []Cooling {
 	c.mu.Lock()
 	out := make([]Cooling, 0, len(c.cooling))
 	for _, s := range c.cooling {
 		out = append(out, s)
+	}
+	for t, h := range c.health {
+		if _, listed := c.cooling[t]; listed {
+			continue
+		}
+		for limit, v := range h.verdicts {
+			if v.out {
+				out = append(out, Cooling{Target: t, Until: v.until, Reason: slowPrefix + limit.String()})
+			}
+		}
 	}
 	c.mu.Unlock()
 	slices.SortFunc(out, func(x, y Cooling) int {
