@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.0](https://github.com/47vigen/remora/compare/v0.13.2...v0.14.0) (2026-12-28)
+
+
+### Features
+
+* **alias:** time limit per member, and leave out slow members ([#133](https://github.com/47vigen/remora/issues/133)) ([becfe1c](https://github.com/47vigen/remora/commit/becfe1cced11cfcb9d37ce320889806d1da4aa5c))
+
 ## [0.13.2](https://github.com/47vigen/remora/compare/v0.13.1...v0.13.2) (2026-12-04)
 
 
