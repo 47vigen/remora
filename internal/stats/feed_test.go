@@ -353,7 +353,8 @@ func TestFeedReplayDoesNotDoubleDaily(t *testing.T) {
 	mainStore, pricer := openMainStoreForFeed(t)
 	sink := realCostSink{pricer: pricer, store: mainStore}
 
-	at := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	// A first backfill reads only the last eight days.
+	at := time.Now().UTC().Truncate(time.Minute).Add(-time.Hour)
 	usage := &bifrost.TokenUsage{PromptTokens: 1000, CompletionTokens: 100, TotalTokens: 1100}
 	src := &feedLogs{rows: []bifrost.Log{
 		{ID: "r1", Timestamp: at, Status: "success", Provider: "up-a", Model: "gpt-x1", SelectedKeyID: "k1", TokenUsage: usage},
@@ -475,7 +476,8 @@ func TestFeedRebuildReusesPersistedCosts(t *testing.T) {
 	must(t, pricer.Refresh(ctx))
 	sink := realCostSink{pricer: pricer, store: mainStore}
 
-	at := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	// A first backfill reads only the last eight days.
+	at := time.Now().UTC().Truncate(time.Minute).Add(-time.Hour)
 	usage := &bifrost.TokenUsage{PromptTokens: 1000, CompletionTokens: 100, TotalTokens: 1100}
 	src := &feedLogs{rows: []bifrost.Log{
 		{ID: "m1", Timestamp: at, Status: "success", Provider: "up-a", Model: "gpt-x1", SelectedKeyID: "k1", TokenUsage: usage},
